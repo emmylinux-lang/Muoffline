@@ -184,7 +184,6 @@ namespace Client.Main.Scenes
             Cursor.BringToFront();
 
             if (VirtualJoystickControl.IsSupportedPlatform)
-            if (VirtualJoystickControl.IsSupportedPlatform)
             {
                 _virtualJoystick = new VirtualJoystickControl();
                 Controls.Add(_virtualJoystick);
@@ -193,11 +192,18 @@ namespace Client.Main.Scenes
                 _mobileHud = new MobileHudControl();
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
+                _mobileHud.LeftQuickSlotPressed += slotIndex =>
+                {
+                    if (slotIndex == 0) // Slot 0: HP Potion / Q action
+                        _logger?.LogInformation("Quick slot 0 (Q / HP Potion) triggered");
+                    else if (slotIndex == 1) // Slot 1: MP Potion / W action
+                        _logger?.LogInformation("Quick slot 1 (W / MP Potion) triggered");
+                    else if (slotIndex == 2) // Slot 2: E action
+                        _logger?.LogInformation("Quick slot 2 (E action) triggered");
+                    else if (slotIndex == 3) // Slot 3: R action
+                        _logger?.LogInformation("Quick slot 3 (R action) triggered");
+                };
             }
-
-            {
-                _virtualJoystick = new VirtualJoystickControl();
-                Controls.Add(_virtualJoystick);
                 _virtualJoystick.BringToFront();
             }
 

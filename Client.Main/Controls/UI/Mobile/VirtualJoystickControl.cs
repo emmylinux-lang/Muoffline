@@ -348,8 +348,61 @@ namespace Client.Main.Controls.UI.Mobile
             sb.Draw(_cachedBaseTexture, baseRect, Color.White * baseAlpha);
             sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 0.95f : 0.78f));
 
+            // Draw four small square '+' quick-slot buttons horizontally above VirtualJoystickControl
+            DrawQuickSlots(sb, center);
+
             // Temporary 1-line debug overlay above joystick (remove after iOS verification).
             DrawDebugLine(sb, center);
+        }
+
+        private void DrawQuickSlots(SpriteBatch sb, Vector2 center)
+        {
+            SpriteFont font = GraphicsManager.Instance.Font;
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null)
+                return;
+
+            const int count = 4;
+            const float size = 36f;
+            const float spacing = 6f;
+            float totalWidth = count * size + (count - 1) * spacing;
+            
+            // Align horizontally centered with VirtualJoystickControl (center.X)
+            float startX = center.X - totalWidth * 0.5f;
+            // Position directly above joystick outer circle
+            float posY = center.Y - OuterRadius - size - 8f;
+
+            for (int i = 0; i < count; i++)
+            {
+                float x = startX + i * (size + spacing);
+                var rect = new Rectangle((int)MathF.Round(x), (int)MathF.Round(posY), (int)size, (int)size);
+
+                // Minimal dark semi-transparent background
+                sb.Draw(pixel, rect, new Color(15, 17, 22, 190));
+
+                // Crisp border (warm gold/slate)
+                var top = new Rectangle(rect.X, rect.Y, rect.Width, 1);
+                var bottom = new Rectangle(rect.X, rect.Y + rect.Height - 1, rect.Width, 1);
+                var left = new Rectangle(rect.X, rect.Y, 1, rect.Height);
+                var right = new Rectangle(rect.X + rect.Width - 1, rect.Y, 1, rect.Height);
+                Color borderColor = new Color(212, 175, 85, 200);
+                sb.Draw(pixel, top, borderColor);
+                sb.Draw(pixel, bottom, borderColor);
+                sb.Draw(pixel, left, borderColor);
+                sb.Draw(pixel, right, borderColor);
+
+                // Centered '+' label
+                if (font != null)
+                {
+                    string label = "+";
+                    const float scale = 0.5f;
+                    Vector2 stringSize = font.MeasureString(label) * scale;
+                    Vector2 textPos = new Vector2(
+                        rect.X + (rect.Width - stringSize.X) * 0.5f,
+                        rect.Y + (rect.Height - stringSize.Y) * 0.5f - 1f);
+                    sb.DrawString(font, label, textPos, new Color(228, 202, 132, 230), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                }
+            }
         }
 
         private void DrawDebugLine(SpriteBatch sb, Vector2 center)
