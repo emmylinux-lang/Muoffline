@@ -198,7 +198,7 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        public override void Draw(SpriteBatch sb)
+        public override void Draw(GameTime gameTime, SpriteBatch sb)
         {
             if (!Visible || !Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
                 return;

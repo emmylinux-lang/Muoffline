@@ -32,6 +32,8 @@ using Client.Main.Graphics;
 using Client.Main.Helpers;
 using VirtualJoystickControl = Client.Main.Controls.UI.Game.VirtualJoystickControl;
 
+using Client.Main.Controls.UI.Mobile;
+
 namespace Client.Main.Scenes
 {
     public class GameScene : BaseScene
