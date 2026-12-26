@@ -198,12 +198,15 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        public override void Draw(GameTime gameTime, SpriteBatch sb)
+        public override void Draw(GameTime gameTime)
         {
             if (!Visible || !Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
                 return;
 
-            base.Draw(sb);
+            base.Draw(gameTime);
+
+            using var scope = new SpriteBatchScope(GraphicsManager.Instance.Sprite, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, transform: UiScaler.SpriteTransform);
+            SpriteBatch sb = GraphicsManager.Instance.Sprite;
 
             Vector2 viewSize = UiScaler.VirtualSize;
             float joystickCenterX = 56f + 78f;
