@@ -1917,6 +1917,15 @@ namespace Client.Main.Objects.Player
             }
 
             MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
+            
+            // 1. Normalize joystick movement speed: use consistent constant MoveSpeed rather than scaling unevenly with small drag magnitudes.
+            // 2. Lock locomotion PlaySpeed strictly to match that constant MoveSpeed so stride looks steady and smooth.
+            if (IsMoving)
+            {
+                Speed = MoveSpeed;
+                PlaySpeed = speedUnits >= BaseRunSpeedUnits ? 0.34f : 0.38f;
+            }
+
             return _runFrames >= RunActivationFrames;
         }
 
