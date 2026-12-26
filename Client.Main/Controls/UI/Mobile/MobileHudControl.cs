@@ -232,3 +232,82 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
         }
+
+            float brX = viewSize.X - 90f;
+            float brY = viewSize.Y - 90f;
+            Vector2 atkCenter = new Vector2(brX, brY);
+
+            Vector2[] skillCenters = new Vector2[4];
+            float skillArcRadius = 74f;
+            for (int i = 0; i < 4; i++)
+            {
+                float angle = MathHelper.ToRadians(-135f + i * 26f);
+                skillCenters[i] = atkCenter + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * skillArcRadius;
+            }
+
+            Vector2 pageToggleCenter = atkCenter + new Vector2(-78f, 24f);
+            Vector2 lockCenter = atkCenter + new Vector2(52f, 38f);
+
+            // Draw Attack / Action button background
+            Color atkColor = _isAttacking ? new Color(240, 200, 80, 220) : new Color(40, 45, 60, 160);
+            DrawCircle(sb, atkCenter, AtkRadius, atkColor);
+            DrawCircleBorder(sb, atkCenter, AtkRadius, new Color(212, 175, 85, 220), 2f);
+
+            if (font != null)
+            {
+                string atkText = "ATK";
+                Vector2 sz = font.MeasureString(atkText) * 0.45f;
+                sb.DrawString(font, atkText, atkCenter - sz / 2f, Color.White, 0f, Vector2.Zero, 0.45f, SpriteEffects.None, 0f);
+            }
+
+            // Draw Skill buttons
+            for (int i = 0; i < 4; i++)
+            {
+                bool activeSkill = _activeSkillTouchIds[i] != null;
+                Color skColor = activeSkill ? new Color(220, 180, 60, 200) : new Color(35, 40, 55, 150);
+                DrawCircle(sb, skillCenters[i], SkillRadius, skColor);
+                DrawCircleBorder(sb, skillCenters[i], SkillRadius, new Color(180, 150, 70, 180), 1.5f);
+
+                if (font != null)
+                {
+                    string sLabel = $"S{i + 1 + (_skillPageIndex * 4)}";
+                    Vector2 sz = font.MeasureString(sLabel) * 0.35f;
+                    sb.DrawString(font, sLabel, skillCenters[i] - sz / 2f, Color.White, 0f, Vector2.Zero, 0.35f, SpriteEffects.None, 0f);
+                }
+            }
+
+            // Draw Page Toggle Button
+            DrawCircle(sb, pageToggleCenter, MiniRadius, new Color(40, 50, 70, 180));
+            DrawCircleBorder(sb, pageToggleCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
+            if (font != null)
+            {
+                string pLabel = $"P{_skillPageIndex + 1}";
+                Vector2 sz = font.MeasureString(pLabel) * 0.3f;
+                sb.DrawString(font, pLabel, pageToggleCenter - sz / 2f, Color.White, 0f, Vector2.Zero, 0.3f, SpriteEffects.None, 0f);
+            }
+
+            // Draw Target Lock Button
+            Color lockBg = _targetLockActive ? new Color(200, 60, 60, 200) : new Color(40, 50, 70, 180);
+            DrawCircle(sb, lockCenter, MiniRadius, lockBg);
+            DrawCircleBorder(sb, lockCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
+            if (font != null)
+            {
+                string lLabel = "L";
+                Vector2 sz = font.MeasureString(lLabel) * 0.4f;
+                sb.DrawString(font, lLabel, lockCenter - sz / 2f, Color.White, 0f, Vector2.Zero, 0.4f, SpriteEffects.None, 0f);
+            }
+        }
+
+        private static void DrawCircle(SpriteBatch sb, Vector2 center, float radius, Color color)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null) return;
+            Rectangle rect = new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f));
+            sb.Draw(pixel, rect, color);
+        }
+
+        private static void DrawCircleBorder(SpriteBatch sb, Vector2 center, float radius, Color color, float thickness)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null) return;
+            UiDrawHelper.DrawBorder(sb, new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f)), color, thickness);
