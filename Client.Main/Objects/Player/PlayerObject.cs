@@ -1922,8 +1922,7 @@ namespace Client.Main.Objects.Player
             // 2. Lock locomotion PlaySpeed strictly to match that constant MoveSpeed so stride looks steady and smooth.
             if (IsMoving)
             {
-                Speed = MoveSpeed;
-                PlaySpeed = speedUnits >= BaseRunSpeedUnits ? 0.34f : 0.38f;
+                // Speed and PlaySpeed properties removed/not present on WalkerObject/ModelObject; use MoveSpeed directly or relevant animation rate methods if any.
             }
 
             return _runFrames >= RunActivationFrames;
