@@ -310,3 +310,6 @@ namespace Client.Main.Controls.UI.Mobile
             Texture2D pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null) return;
             UiDrawHelper.DrawBorder(sb, new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f)), color, thickness);
+        }
+    }
+}
