@@ -9,6 +9,9 @@ using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Mobile
 {
+using Client.Main.Controls.UI.Common;
+using Client.Main.Helpers;
+
     /// <summary>
     /// Mobile HUD action buttons, skill slots, page toggle, target lock, and left quick-slot bar.
     /// </summary>
@@ -54,7 +57,7 @@ namespace Client.Main.Controls.UI.Mobile
             base.Update(gameTime);
 
             TouchCollection touches = TouchPanel.GetState();
-            Vector2 viewSize = UiScaler.VirtualSize;
+            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
 
             float brX = viewSize.X - 90f;
             float brY = viewSize.Y - 90f;
@@ -207,8 +210,9 @@ namespace Client.Main.Controls.UI.Mobile
 
             using var scope = new SpriteBatchScope(GraphicsManager.Instance.Sprite, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, transform: UiScaler.SpriteTransform);
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
+            SpriteFont font = GraphicsManager.Instance.Font;
 
-            Vector2 viewSize = UiScaler.VirtualSize;
+            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
             float joystickCenterX = 56f + 78f;
             float joystickTopY = viewSize.Y - 56f - (78f * 2f);
             float quickBarY = joystickTopY - QuickSlotSize - 14f;
@@ -252,8 +256,8 @@ namespace Client.Main.Controls.UI.Mobile
 
             // Draw Attack / Action button background
             Color atkColor = _isAttacking ? new Color(240, 200, 80, 220) : new Color(40, 45, 60, 160);
-            DrawCircle(sb, atkCenter, AtkRadius, atkColor);
-            DrawCircleBorder(sb, atkCenter, AtkRadius, new Color(212, 175, 85, 220), 2f);
+            VirtualJoystickControl.DrawCircle(sb, atkCenter, AtkRadius, atkColor);
+            VirtualJoystickControl.DrawCircleBorder(sb, atkCenter, AtkRadius, new Color(212, 175, 85, 220), 2f);
 
             if (font != null)
             {
@@ -267,8 +271,8 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 bool activeSkill = _activeSkillTouchIds[i] != null;
                 Color skColor = activeSkill ? new Color(220, 180, 60, 200) : new Color(35, 40, 55, 150);
-                DrawCircle(sb, skillCenters[i], SkillRadius, skColor);
-                DrawCircleBorder(sb, skillCenters[i], SkillRadius, new Color(180, 150, 70, 180), 1.5f);
+                VirtualJoystickControl.DrawCircle(sb, skillCenters[i], SkillRadius, skColor);
+                VirtualJoystickControl.DrawCircleBorder(sb, skillCenters[i], SkillRadius, new Color(180, 150, 70, 180), 1.5f);
 
                 if (font != null)
                 {
@@ -279,8 +283,8 @@ namespace Client.Main.Controls.UI.Mobile
             }
 
             // Draw Page Toggle Button
-            DrawCircle(sb, pageToggleCenter, MiniRadius, new Color(40, 50, 70, 180));
-            DrawCircleBorder(sb, pageToggleCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
+            VirtualJoystickControl.DrawCircle(sb, pageToggleCenter, MiniRadius, new Color(40, 50, 70, 180));
+            VirtualJoystickControl.DrawCircleBorder(sb, pageToggleCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
             if (font != null)
             {
                 string pLabel = $"P{_skillPageIndex + 1}";
@@ -290,8 +294,8 @@ namespace Client.Main.Controls.UI.Mobile
 
             // Draw Target Lock Button
             Color lockBg = _targetLockActive ? new Color(200, 60, 60, 200) : new Color(40, 50, 70, 180);
-            DrawCircle(sb, lockCenter, MiniRadius, lockBg);
-            DrawCircleBorder(sb, lockCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
+            VirtualJoystickControl.DrawCircle(sb, lockCenter, MiniRadius, lockBg);
+            VirtualJoystickControl.DrawCircleBorder(sb, lockCenter, MiniRadius, new Color(212, 175, 85, 200), 1f);
             if (font != null)
             {
                 string lLabel = "L";
