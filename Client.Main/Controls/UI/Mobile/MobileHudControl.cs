@@ -206,6 +206,7 @@ namespace Client.Main.Controls.UI.Mobile
             base.Draw(sb, font);
 
             Vector2 viewSize = UiScaler.VirtualSize;
+            float joystickCenterX = 56f + 78f;
             float joystickTopY = viewSize.Y - 56f - (78f * 2f);
             float quickBarY = joystickTopY - QuickSlotSize - 14f;
             float quickBarStartX = joystickCenterX - ((QuickSlotSize * 4f + QuickSlotSpacing * 3f) / 2f) + (QuickSlotSize / 2f);
@@ -228,106 +229,6 @@ namespace Client.Main.Controls.UI.Mobile
                     Vector2 textSize = font.MeasureString(qLabel) * 0.38f;
                     Vector2 textPos = new Vector2(rect.X + (rect.Width - textSize.X) / 2f, rect.Y + (rect.Height - textSize.Y) / 2f);
                     sb.DrawString(font, qLabel, textPos, Color.White, 0f, Vector2.Zero, 0.38f, SpriteEffects.None, 0f);
-                }
-            }
-        }
-
-        private static void DrawCircleButton(SpriteBatch sb, SpriteFont font, Vector2 center, float radius, string label, Color baseColor, float alpha)
-        {
-            var rect = new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f));
-            Texture2D tex = _cachedCircleTexture;
-            if (tex != null)
-                sb.Draw(tex, rect, baseColor * alpha);
-
-            if (font != null && !string.IsNullOrEmpty(label))
-            {
-                float scale = radius > 40f ? 0.55f : 0.40f;
-                Vector2 size = font.MeasureString(label) * scale;
-                Vector2 pos = center - size / 2f;
-                sb.DrawString(font, label, pos, Color.White, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            }
-        }
-
-        private static void EnsureTexture(GraphicsDevice device)
-        {
-            if (_cachedGraphicsDevice == device && _cachedCircleTexture != null && !_cachedCircleTexture.IsDisposed)
-                return;
-
-            _cachedCircleTexture?.Dispose();
-            const int size = 128;
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
-            var pixels = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float r = size * 0.46f;
-            float border = size * 0.06f;
-
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = x - half;
-                    float dy = y - half;
-                    float dist = MathF.Sqrt(dx * dx + dy * dy);
-                    if (dist > r + 1f)
-                    {
-                        pixels[y * size + x] = Color.Transparent;
-                        continue;
-                    }
-
-                    float edge = Math.Clamp(r + 1f - dist, 0f, 1f);
-                    if (dist >= r - border)
-                        pixels[y * size + x] = new Color(212, 175, 85, (byte)(255f * edge));
-                    else
-                        pixels[y * size + x] = new Color(25, 28, 38, (byte)(200f * edge));
-                }
-            }
-
-            texture.SetData(pixels);
-            _cachedCircleTexture = texture;
-            _cachedGraphicsDevice = device;
-        }
-
-            if (pageHitThisFrame && _activePageTouchId == null)
-            {
-                _activePageTouchId = 1;
-                _skillPageIndex = 1 - _skillPageIndex;
-                PageTogglePressed?.Invoke();
-            }
-            else if (!pageHitThisFrame)
-            {
-                _activePageTouchId = null;
-            }
-            {
-                _activePageTouchId = 1;
-                _skillPageIndex = 1 - _skillPageIndex;
-                PageTogglePressed?.Invoke();
-            }
-            else if (!pageHitThisFrame)
-            {
-                _activePageTouchId = null;
-            }
-
-            if (lockHitThisFrame && _activeLockTouchId == null)
-            {
-                _activeLockTouchId = 1;
-                _targetLockActive = !_targetLockActive;
-                TargetLockPressed?.Invoke();
-            }
-            else if (!lockHitThisFrame)
-            {
-                _activeLockTouchId = null;
-            }
-
-            for (int i = 0; i < 4; i++)
-            {
-                if (quickHits[i] && _activeQuickTouchIds[i] == null)
-                {
-                    _activeQuickTouchIds[i] = 1;
-                    LeftQuickSlotPressed?.Invoke(i);
-                }
-                else if (!quickHits[i])
-                {
-                    _activeQuickTouchIds[i] = null;
                 }
             }
         }
