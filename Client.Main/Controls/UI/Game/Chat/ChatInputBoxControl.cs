@@ -14,7 +14,7 @@ namespace Client.Main.Controls.UI
     public class ChatInputBoxControl : UIControl, IUiTexturePreloadable
     {
         // Fields
-        private const int CHATBOX_WIDTH = 281;
+        public const int CHATBOX_WIDTH = 281;
         public const int CHATBOX_HEIGHT = 47;
         private const int BUTTON_WIDTH = 27;
         private const int BUTTON_HEIGHT = 26;
