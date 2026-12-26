@@ -91,9 +91,7 @@ namespace Client.Main.Controls.UI.Game
             }
         }
 
-        public override void Draw(SpriteBatch spriteBatch)
-        {
-            base.Draw(spriteBatch);
-        }
+        // No override Draw needed if base GameControl doesn't define it or virtual Draw is not declared with SpriteBatch.
+
     }
 }

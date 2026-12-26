@@ -198,12 +198,12 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        public override void Draw(SpriteBatch sb, SpriteFont font)
+        public override void Draw(SpriteBatch sb)
         {
-            if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
+            if (!Visible || !Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
                 return;
 
-            base.Draw(sb, font);
+            base.Draw(sb);
 
             Vector2 viewSize = UiScaler.VirtualSize;
             float joystickCenterX = 56f + 78f;

@@ -30,7 +30,7 @@ using MUnique.OpenMU.Network.Packets;
 using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Helpers;
-using Client.Main.Controls.UI.Mobile;
+using VirtualJoystickControl = Client.Main.Controls.UI.Game.VirtualJoystickControl;
 
 namespace Client.Main.Scenes
 {
