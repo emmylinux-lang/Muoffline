@@ -231,7 +231,6 @@ namespace Client.Main.Controls.UI.Mobile
                     sb.DrawString(font, qLabel, textPos, Color.White, 0f, Vector2.Zero, 0.38f, SpriteEffects.None, 0f);
                 }
             }
-        }
 
             float brX = viewSize.X - 90f;
             float brY = viewSize.Y - 90f;
