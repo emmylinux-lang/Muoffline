@@ -196,6 +196,8 @@ namespace Client.Main.Controls.UI.Mobile
                     _activeQuickTouchIds[i] = null;
                 }
             }
+        }
+
         public override void Draw(SpriteBatch sb, SpriteFont font)
         {
             if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
