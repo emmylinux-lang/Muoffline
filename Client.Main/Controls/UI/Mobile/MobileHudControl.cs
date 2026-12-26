@@ -285,6 +285,16 @@ namespace Client.Main.Controls.UI.Mobile
             _cachedGraphicsDevice = device;
         }
 
+            if (pageHitThisFrame && _activePageTouchId == null)
+            {
+                _activePageTouchId = 1;
+                _skillPageIndex = 1 - _skillPageIndex;
+                PageTogglePressed?.Invoke();
+            }
+            else if (!pageHitThisFrame)
+            {
+                _activePageTouchId = null;
+            }
             {
                 _activePageTouchId = 1;
                 _skillPageIndex = 1 - _skillPageIndex;
