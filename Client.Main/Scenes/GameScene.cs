@@ -40,6 +40,7 @@ namespace Client.Main.Scenes
         private readonly HeroObject _hero;
         private readonly MainControl _main;
         private VirtualJoystickControl _virtualJoystick;
+        private MobileHudControl _mobileHud;
         private GameSceneMapController _mapController;
         private MapListControl _mapListControl;
         private ChatLogWindow _chatLog;
@@ -139,8 +140,8 @@ namespace Client.Main.Scenes
 
             _chatInput = new ChatInputBoxControl(_chatLog, MuGame.AppLoggerFactory)
             {
-                X = 5,
-                Y = UiScaler.VirtualSize.Y - 65 - ChatInputBoxControl.CHATBOX_HEIGHT
+                X = (UiScaler.VirtualSize.X - ChatInputBoxControl.CHATBOX_WIDTH) / 2,
+                Y = UiScaler.VirtualSize.Y - 25 - ChatInputBoxControl.CHATBOX_HEIGHT
             };
             Controls.Add(_chatInput);
             _duelController = new GameSceneDuelController(this, _chatLog, _logger);
@@ -183,6 +184,17 @@ namespace Client.Main.Scenes
             Cursor.BringToFront();
 
             if (VirtualJoystickControl.IsSupportedPlatform)
+            if (VirtualJoystickControl.IsSupportedPlatform)
+            {
+                _virtualJoystick = new VirtualJoystickControl();
+                Controls.Add(_virtualJoystick);
+                _virtualJoystick.BringToFront();
+
+                _mobileHud = new MobileHudControl();
+                Controls.Add(_mobileHud);
+                _mobileHud.BringToFront();
+            }
+
             {
                 _virtualJoystick = new VirtualJoystickControl();
                 Controls.Add(_virtualJoystick);
