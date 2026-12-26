@@ -204,8 +204,7 @@ namespace Client.Main.Scenes
                         _logger?.LogInformation("Quick slot 3 (R action) triggered");
                 };
             }
-                _virtualJoystick.BringToFront();
-            }
+
 
             // Pause/ESC menu
             _pauseMenu = new PauseMenuControl();

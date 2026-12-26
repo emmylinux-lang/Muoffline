@@ -196,10 +196,14 @@ namespace Client.Main.Controls.UI.Mobile
                     _activeQuickTouchIds[i] = null;
                 }
             }
-        }
+        public override void Draw(SpriteBatch sb, SpriteFont font)
+        {
+            if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
+                return;
 
+            base.Draw(sb, font);
 
-            float joystickCenterX = 56f + 78f;
+            Vector2 viewSize = UiScaler.VirtualSize;
             float joystickTopY = viewSize.Y - 56f - (78f * 2f);
             float quickBarY = joystickTopY - QuickSlotSize - 14f;
             float quickBarStartX = joystickCenterX - ((QuickSlotSize * 4f + QuickSlotSpacing * 3f) / 2f) + (QuickSlotSize / 2f);
