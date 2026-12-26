@@ -1326,6 +1326,12 @@ namespace Client.Main.Scenes
             _currentCharacterIndex = matchedIndex;
             _characterController?.SetActiveCharacter(_currentCharacterIndex);
 
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                CharacterSelected(_characters[matchedIndex].Name);
+                return;
+            }
+
             ClientConnectionState currentState = _networkManager.CurrentState;
             bool canSelect = currentState == ClientConnectionState.ConnectedToGameServer ||
                              currentState == ClientConnectionState.SelectingCharacter;
