@@ -2,6 +2,7 @@ using System;
 using Client.Main.Controllers;
 using Client.Main.Models;
 using Client.Main.Objects.Player;
+using Client.Main.Controls.UI.Common;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -615,6 +616,21 @@ namespace Client.Main.Controls.UI.Mobile
 
             texture.SetData(pixels);
             return texture;
+        }
+
+        public static void DrawCircle(SpriteBatch sb, Vector2 center, float radius, Color color)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null) return;
+            Rectangle rect = new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f));
+            sb.Draw(pixel, rect, color);
+        }
+
+        public static void DrawCircleBorder(SpriteBatch sb, Vector2 center, float radius, Color color, float thickness)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null) return;
+            UiDrawHelper.DrawBorder(sb, new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f)), color, (int)thickness);
         }
     }
 }

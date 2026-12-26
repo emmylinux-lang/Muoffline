@@ -227,7 +227,7 @@ using Client.Main.Helpers;
                 if (pixel != null)
                 {
                     sb.Draw(pixel, rect, new Color(20, 22, 30, 180));
-                    UiDrawHelper.DrawBorder(sb, rect, new Color(212, 175, 85, 200), 1f);
+                    UiDrawHelper.DrawBorder(sb, rect, new Color(212, 175, 85, 200), (int)1f);
                 }
 
                 if (font != null)
@@ -302,21 +302,6 @@ using Client.Main.Helpers;
                 Vector2 sz = font.MeasureString(lLabel) * 0.4f;
                 sb.DrawString(font, lLabel, lockCenter - sz / 2f, Color.White, 0f, Vector2.Zero, 0.4f, SpriteEffects.None, 0f);
             }
-        }
-
-        private static void DrawCircle(SpriteBatch sb, Vector2 center, float radius, Color color)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-            Rectangle rect = new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f));
-            sb.Draw(pixel, rect, color);
-        }
-
-        private static void DrawCircleBorder(SpriteBatch sb, Vector2 center, float radius, Color color, float thickness)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-            UiDrawHelper.DrawBorder(sb, new Rectangle((int)(center.X - radius), (int)(center.Y - radius), (int)(radius * 2f), (int)(radius * 2f)), color, thickness);
         }
     }
 }
