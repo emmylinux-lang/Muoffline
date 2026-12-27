@@ -101,34 +101,38 @@ namespace Client.Main.Controls.UI.Mobile
 
         private static MenuLayout ComputeLayout(Point virtualSize)
         {
+            Vector2 viewSize = virtualSize.ToVector2();
             Rectangle miniMapBounds = MiniMapControl.ComputeMobileDockedBounds(virtualSize);
-            int rightLimit = miniMapBounds.X - GapToMiniMap;
+            Rectangle statusBounds = PlayerStatusHudControl.ComputeMobileBounds(virtualSize);
 
-            // Keep strictly clear of top-left PlayerStatusHudControl (Margin.Left = 10, width = 256).
-            int leftLimit = 10 + PlayerStatusHudControl.HUD_WIDTH + GapFromHpHud;
+            int rightLimit = miniMapBounds.X - GapToMiniMap;
+            int leftLimit = statusBounds.Right + GapFromHpHud;
             int availWidth = Math.Max(0, rightLimit - leftLimit);
 
-            int gap = DefaultButtonGap;
-            int btnSize = DefaultButtonSize;
-            int requiredWidth = ButtonCount * btnSize + (ButtonCount - 1) * gap;
+            float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
+            int gap = Math.Max(3, (int)MathF.Round(DefaultButtonGap * y2x));
+            int btnH = Math.Clamp((int)MathF.Round(viewSize.Y * 0.055f), MinButtonSize, DefaultButtonSize);
+            int btnW = Math.Max(MinButtonSize, (int)MathF.Round(btnH * y2x));
+            int requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
 
             if (availWidth < requiredWidth && availWidth > 0)
             {
                 gap = Math.Max(2, availWidth / 40);
-                btnSize = Math.Clamp((availWidth - (ButtonCount - 1) * gap) / ButtonCount, MinButtonSize, DefaultButtonSize);
-                requiredWidth = ButtonCount * btnSize + (ButtonCount - 1) * gap;
+                btnW = Math.Clamp((availWidth - (ButtonCount - 1) * gap) / ButtonCount, 20, btnW);
+                btnH = Math.Clamp((int)MathF.Round(btnW / y2x), MinButtonSize, DefaultButtonSize);
+                requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
             }
 
             int startX = Math.Max(leftLimit, rightLimit - requiredWidth);
-            int y = TopMargin;
+            int y = miniMapBounds.Y;
 
-            int step = btnSize + gap;
+            int step = btnW + gap;
             return new MenuLayout(
-                new Rectangle(startX + step * 0, y, btnSize, btnSize),
-                new Rectangle(startX + step * 1, y, btnSize, btnSize),
-                new Rectangle(startX + step * 2, y, btnSize, btnSize),
-                new Rectangle(startX + step * 3, y, btnSize, btnSize),
-                new Rectangle(startX + step * 4, y, btnSize, btnSize));
+                new Rectangle(startX + step * 0, y, btnW, btnH),
+                new Rectangle(startX + step * 1, y, btnW, btnH),
+                new Rectangle(startX + step * 2, y, btnW, btnH),
+                new Rectangle(startX + step * 3, y, btnW, btnH),
+                new Rectangle(startX + step * 4, y, btnW, btnH));
         }
 
         /// <summary>
@@ -281,12 +285,13 @@ namespace Client.Main.Controls.UI.Mobile
                 Texture2D icon = GetIconTexture(i);
                 if (icon != null)
                 {
-                    int iconSize = (int)MathF.Round(rect.Width * 0.62f);
+                    int iconW = (int)MathF.Round(rect.Width * 0.62f);
+                    int iconH = (int)MathF.Round(rect.Height * 0.62f);
                     var iconRect = new Rectangle(
-                        rect.X + (rect.Width - iconSize) / 2,
-                        rect.Y + (rect.Height - iconSize) / 2,
-                        iconSize,
-                        iconSize);
+                        rect.X + (rect.Width - iconW) / 2,
+                        rect.Y + (rect.Height - iconH) / 2,
+                        iconW,
+                        iconH);
                     sb.Draw(icon, iconRect, iconColor);
                 }
             }

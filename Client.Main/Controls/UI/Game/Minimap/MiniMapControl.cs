@@ -27,20 +27,35 @@ namespace Client.Main.Controls.UI.Game
         private const float MAX_ZOOM = 3000f;
         private const int TOOLTIP_HOVER_RADIUS_SQ = 10 * 10; // Squared radius for tooltip hover
 
-        // --- Mobile Docked Constants (single source of truth shared with MobileTopMenuControl) ---
-        public const int MOBILE_MAP_SIZE = 128;
-        public const int MOBILE_FRAME_BORDER = 4;
-        public const int MOBILE_HEADER_HEIGHT = 24;
+        // --- Mobile Docked Geometry (computed dynamically at 8% screen width inside safe area) ---
+        public const int MOBILE_FRAME_BORDER = 3;
         public const int MOBILE_HEADER_GAP = 2;
         public const int MOBILE_MARGIN_TOP = 8;
         public const int MOBILE_MARGIN_RIGHT = 10;
-        public const int MOBILE_TOTAL_WIDTH = MOBILE_MAP_SIZE + MOBILE_FRAME_BORDER * 2;
-        public const int MOBILE_TOTAL_HEIGHT = MOBILE_HEADER_HEIGHT + MOBILE_HEADER_GAP + MOBILE_MAP_SIZE + MOBILE_FRAME_BORDER * 2;
 
-        private const float MOBILE_NAME_SCALE = 0.36f;
-        private const float MOBILE_COORDS_SCALE = 0.34f;
-        private const int MOBILE_HEADER_PAD_X = 6;
-        private const int MOBILE_HEADER_TEXT_GAP = 6;
+        private const float MOBILE_HEADER_HEIGHT_RATIO = 0.032f;
+        private const float MOBILE_NAME_SCALE = 0.31f;
+        private const float MOBILE_COORDS_SCALE = 0.29f;
+        private const int MOBILE_HEADER_PAD_X = 4;
+        private const int MOBILE_HEADER_TEXT_GAP = 4;
+
+        public readonly struct MobileDockedLayout
+        {
+            public readonly Rectangle Bounds;
+            public readonly Rectangle HeaderRect;
+            public readonly Rectangle MapRect;
+            public readonly int FrameBorder;
+            public readonly int HeaderHeight;
+
+            public MobileDockedLayout(Rectangle bounds, Rectangle headerRect, Rectangle mapRect, int frameBorder, int headerHeight)
+            {
+                Bounds = bounds;
+                HeaderRect = headerRect;
+                MapRect = mapRect;
+                FrameBorder = frameBorder;
+                HeaderHeight = headerHeight;
+            }
+        }
 
         private static class MobileTheme
         {
@@ -116,13 +131,36 @@ namespace Client.Main.Controls.UI.Game
         }
 
         /// <summary>
+        /// Computes full virtual-space layout for the docked mobile minimap (8% screen width, inside safe area).
+        /// </summary>
+        public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize)
+        {
+            Vector2 viewSize = virtualSize.ToVector2();
+            Mobile.MobileHudMetrics.SafeInsets safe = Mobile.MobileHudMetrics.GetSafeInsets(viewSize);
+            float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
+
+            int border = MOBILE_FRAME_BORDER;
+            int totalW = Math.Max(72, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.MiniMapWidthRatio));
+            int mapW = Math.Max(32, totalW - border * 2);
+            int mapH = Math.Max(32, (int)MathF.Round(mapW / y2x));
+            int headerH = Math.Max(18, (int)MathF.Round(viewSize.Y * MOBILE_HEADER_HEIGHT_RATIO));
+            int totalH = headerH + MOBILE_HEADER_GAP + mapH + border * 2;
+
+            int x = Math.Max(0, (int)MathF.Round(viewSize.X - safe.Right - totalW));
+            int y = (int)MathF.Round(safe.Top);
+
+            var bounds = new Rectangle(x, y, totalW, totalH);
+            var headerRect = new Rectangle(x, y, totalW, headerH);
+            var mapRect = new Rectangle(x + border, y + headerH + MOBILE_HEADER_GAP + border, mapW, mapH);
+            return new MobileDockedLayout(bounds, headerRect, mapRect, border, headerH);
+        }
+
+        /// <summary>
         /// Computes the virtual-space bounding rectangle for the docked mobile minimap at the top-right corner.
         /// </summary>
         public static Rectangle ComputeMobileDockedBounds(Point virtualSize)
         {
-            int x = Math.Max(0, virtualSize.X - MOBILE_MARGIN_RIGHT - MOBILE_TOTAL_WIDTH);
-            int y = MOBILE_MARGIN_TOP;
-            return new Rectangle(x, y, MOBILE_TOTAL_WIDTH, MOBILE_TOTAL_HEIGHT);
+            return ComputeMobileDockedLayout(virtualSize).Bounds;
         }
 
         /// <summary>
@@ -134,8 +172,6 @@ namespace Client.Main.Controls.UI.Game
             Align = ControlAlign.None;
             Margin = Margin.Empty;
             AutoViewSize = false;
-            ViewSize = new Point(MOBILE_TOTAL_WIDTH, MOBILE_TOTAL_HEIGHT);
-            ControlSize = ViewSize;
             ApplyMobileDockedPosition();
 
             if (_exitButton != null)
@@ -159,6 +195,8 @@ namespace Client.Main.Controls.UI.Game
             Rectangle bounds = ComputeMobileDockedBounds(UiScaler.VirtualSize);
             X = bounds.X;
             Y = bounds.Y;
+            ViewSize = new Point(bounds.Width, bounds.Height);
+            ControlSize = ViewSize;
         }
 
         public bool ContainsScreenPoint(Vector2 screenPoint)
@@ -336,8 +374,6 @@ namespace Client.Main.Controls.UI.Game
         {
             if (_mobileDockedMode)
             {
-                ViewSize = new Point(MOBILE_TOTAL_WIDTH, MOBILE_TOTAL_HEIGHT);
-                ControlSize = ViewSize;
                 ApplyMobileDockedPosition();
                 return;
             }
@@ -564,11 +600,7 @@ namespace Client.Main.Controls.UI.Game
         {
             if (_mobileDockedMode)
             {
-                return new Rectangle(
-                    DisplayRectangle.X + MOBILE_FRAME_BORDER,
-                    DisplayRectangle.Y + MOBILE_HEADER_HEIGHT + MOBILE_HEADER_GAP + MOBILE_FRAME_BORDER,
-                    MOBILE_MAP_SIZE,
-                    MOBILE_MAP_SIZE);
+                return ComputeMobileDockedLayout(UiScaler.VirtualSize).MapRect;
             }
 
             // Calculate the rectangle on the screen where the map itself is displayed
@@ -588,7 +620,7 @@ namespace Client.Main.Controls.UI.Game
             if (pixel == null)
                 return;
 
-            var headerRect = new Rectangle(DisplayRectangle.X, DisplayRectangle.Y, MOBILE_TOTAL_WIDTH, MOBILE_HEADER_HEIGHT);
+            Rectangle headerRect = ComputeMobileDockedLayout(UiScaler.VirtualSize).HeaderRect;
 
             using (new SpriteBatchScope(
                 spriteBatch,
@@ -606,7 +638,7 @@ namespace Client.Main.Controls.UI.Game
                 spriteBatch.Draw(pixel, topBand, MobileTheme.BgDark);
 
                 UiDrawHelper.DrawBorder(spriteBatch, inner, MobileTheme.BorderInner, 1);
-                UiDrawHelper.DrawCornerAccents(spriteBatch, headerRect, MobileTheme.Accent * 0.8f, size: 6, thickness: 1);
+                UiDrawHelper.DrawCornerAccents(spriteBatch, headerRect, MobileTheme.Accent * 0.8f, size: 5, thickness: 1);
 
                 if (font != null)
                 {
@@ -623,7 +655,7 @@ namespace Client.Main.Controls.UI.Game
                         inner.Right - MOBILE_HEADER_PAD_X - coordsSize.X,
                         inner.Y + (inner.Height - coordsSize.Y) * 0.5f);
 
-                    float maxNameW = MathF.Max(20f, coordsPos.X - (inner.X + MOBILE_HEADER_PAD_X) - MOBILE_HEADER_TEXT_GAP);
+                    float maxNameW = MathF.Max(14f, coordsPos.X - (inner.X + MOBILE_HEADER_PAD_X) - MOBILE_HEADER_TEXT_GAP);
                     float nameScale = MOBILE_NAME_SCALE;
                     Vector2 nameSize = font.MeasureString(_headerMapName) * nameScale;
                     if (nameSize.X > maxNameW && nameSize.X > 0f)
