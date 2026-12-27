@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic; // Added for Dictionary
 using System.IO;
@@ -24,6 +24,9 @@ namespace Client.Main.Content
 
         // Cache: Key -> Resolved Full Path (or empty if not found)
         private readonly ConcurrentDictionary<string, string> _pathResolutionCache = new();
+
+        // Cache: DXT format -> whether current GraphicsDevice supports native upload
+        private readonly ConcurrentDictionary<TextureSurfaceFormat, bool> _compressedFormatSupport = new();
 
         private readonly CancellationTokenSource _cleanupCts = new();
         private readonly TimeSpan _cleanupInterval = TimeSpan.FromSeconds(60);
@@ -59,7 +62,14 @@ namespace Client.Main.Content
             Task.Run(() => CleanupLoopAsync(_cleanupCts.Token));
         }
 
-        public void SetGraphicsDevice(GraphicsDevice graphicsDevice) => _graphicsDevice = graphicsDevice;
+        public void SetGraphicsDevice(GraphicsDevice graphicsDevice)
+        {
+            if (!ReferenceEquals(_graphicsDevice, graphicsDevice))
+            {
+                _graphicsDevice = graphicsDevice;
+                _compressedFormatSupport.Clear();
+            }
+        }
 
         public Task<TextureData> Prepare(string path)
         {
@@ -287,44 +297,90 @@ namespace Client.Main.Content
 
             Touch(clientTexture);
 
+            if (clientTexture.LoadFailed)
+                return null;
+
             if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
                 return clientTexture.Texture;
 
-            var textureInfo = clientTexture.Info;
-            if (textureInfo?.Width == 0 || textureInfo?.Height == 0 || textureInfo.Data == null)
+            if (_graphicsDevice == null || _graphicsDevice.IsDisposed)
                 return null;
 
+            var textureInfo = clientTexture.Info;
+            if (textureInfo == null || textureInfo.Width <= 0 || textureInfo.Height <= 0 || textureInfo.Data == null)
+            {
+                clientTexture.LoadFailed = true;
+                return null;
+            }
+
+            Texture2D texture = null;
             // Ensure we create texture on Main Thread if possible, usually MonoGame handles this,
             // but Thread safety is good. Here we assume we are in Draw/Update or don't care.
             try
             {
-                Texture2D texture;
                 bool isCompressed = textureInfo.IsCompressed;
 
-                if (CustomDecompressFunction != null && isCompressed)
+                if (isCompressed)
                 {
-                    var data = CustomDecompressFunction(textureInfo);
-                    texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, SurfaceFormat.Color);
-                    texture.SetData(data);
-                    clientTexture.Texture = texture;
-                    return texture;
-                }
-                else if (isCompressed)
-                {
-                    texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, textureInfo.Format.ToXNA());
-                    texture.SetData(textureInfo.Data);
+                    if (CustomDecompressFunction != null)
+                    {
+                        var data = CustomDecompressFunction(textureInfo);
+                        if (data == null || data.Length == 0)
+                        {
+                            clientTexture.LoadFailed = true;
+                            _logger?.LogError("Custom decompressor returned empty data for {Path} ({Format})", path, textureInfo.Format);
+                            return null;
+                        }
+
+                        texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, SurfaceFormat.Color);
+                        texture.SetData(data);
+                    }
+                    else if (!IsCompressedFormatSupported(textureInfo.Format))
+                    {
+                        texture = CreateDecompressedTexture(textureInfo);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, textureInfo.Format.ToXNA());
+                            texture.SetData(textureInfo.Data);
+                        }
+                        catch (Exception ex) when (IsFormatNotSupportedException(ex) ||
+                                                   (ex is ArgumentException && ((textureInfo.Width & 3) != 0 || (textureInfo.Height & 3) != 0)))
+                        {
+                            texture?.Dispose();
+                            texture = null;
+
+                            if (IsFormatNotSupportedException(ex) &&
+                                ex.Message != null &&
+                                ex.Message.Contains("SurfaceFormat", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _compressedFormatSupport[textureInfo.Format] = false;
+                            }
+
+                            _logger?.LogWarning(
+                                "GPU failed to upload {Format} texture for {Path} ({Message}); falling back to CPU decompression.",
+                                textureInfo.Format, path, ex.Message);
+                            MuGame.DiagnosticLog?.Invoke(
+                                $"[TextureLoader] GPU upload failed for {textureInfo.Format} ({path}): {ex.Message}; falling back to CPU decompression.");
+
+                            texture = CreateDecompressedTexture(textureInfo);
+                        }
+                    }
                 }
                 else
                 {
-                    texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height);
-                    int pixelCount = texture.Width * texture.Height;
                     int components = textureInfo.Components;
-
                     if (components != 3 && components != 4)
                     {
+                        clientTexture.LoadFailed = true;
                         _logger?.LogDebug("Unsupported texture components: {Components} for texture {Path}", components, path);
                         return null;
                     }
+
+                    texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height);
+                    int pixelCount = texture.Width * texture.Height;
 
                     var pool = System.Buffers.ArrayPool<Color>.Shared;
                     Color[] pixelData = pool.Rent(pixelCount);
@@ -356,8 +412,73 @@ namespace Client.Main.Content
             }
             catch (Exception ex)
             {
+                texture?.Dispose();
+                clientTexture.LoadFailed = true;
                 _logger?.LogError(ex, "Failed creating Texture2D for {Path}", path);
                 return null;
+            }
+        }
+
+        private bool IsCompressedFormatSupported(TextureSurfaceFormat format)
+        {
+            if (_compressedFormatSupport.TryGetValue(format, out bool supported))
+                return supported;
+
+            supported = ProbeCompressedFormatSupport(format);
+            _compressedFormatSupport[format] = supported;
+            return supported;
+        }
+
+        private bool ProbeCompressedFormatSupport(TextureSurfaceFormat format)
+        {
+            if (format is not (TextureSurfaceFormat.Dxt1 or TextureSurfaceFormat.Dxt3 or TextureSurfaceFormat.Dxt5))
+                return false;
+
+            try
+            {
+                using var probe = new Texture2D(_graphicsDevice, 4, 4, false, format.ToXNA());
+                int blockSize = format == TextureSurfaceFormat.Dxt1 ? 8 : 16;
+                probe.SetData(new byte[blockSize]);
+                return true;
+            }
+            catch (Exception ex) when (IsFormatNotSupportedException(ex))
+            {
+                _logger?.LogWarning(
+                    "GPU does not support {Format} ({Message}); using CPU decompression to SurfaceFormat.Color.",
+                    format, ex.Message);
+                MuGame.DiagnosticLog?.Invoke(
+                    $"[TextureLoader] GPU does not support {format} ({ex.Message}); using CPU decompression to SurfaceFormat.Color.");
+                return false;
+            }
+        }
+
+        private static bool IsFormatNotSupportedException(Exception ex) =>
+            ex is NotSupportedException ||
+            (ex.Message != null && ex.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase));
+
+        private Texture2D CreateDecompressedTexture(TextureData textureInfo)
+        {
+            byte[] decompressedData = textureInfo.Format switch
+            {
+                TextureSurfaceFormat.Dxt1 => DxtDecoder.DecompressDXT1(textureInfo.Data, textureInfo.Width, textureInfo.Height),
+                TextureSurfaceFormat.Dxt3 => DxtDecoder.DecompressDXT3(textureInfo.Data, textureInfo.Width, textureInfo.Height),
+                TextureSurfaceFormat.Dxt5 => DxtDecoder.DecompressDXT5(textureInfo.Data, textureInfo.Width, textureInfo.Height),
+                _ => throw new NotSupportedException($"Unsupported compressed texture format for CPU decompression: {textureInfo.Format}")
+            };
+
+            if (decompressedData.Length == 0)
+                throw new InvalidOperationException($"CPU decompression returned empty data for {textureInfo.Format} ({textureInfo.Width}x{textureInfo.Height}).");
+
+            var texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, SurfaceFormat.Color);
+            try
+            {
+                texture.SetData(decompressedData);
+                return texture;
+            }
+            catch
+            {
+                texture.Dispose();
+                throw;
             }
         }
 

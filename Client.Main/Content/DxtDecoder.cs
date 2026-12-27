@@ -14,6 +14,9 @@ namespace Client.Main.Content
         /// </summary>
         public static byte[] DecompressDXT1(byte[] data, int width, int height)
         {
+            if (data == null || width <= 0 || height <= 0)
+                return [];
+
             byte[] rgba = new byte[width * height * 4];
             int offset = 0;
 
@@ -21,7 +24,10 @@ namespace Client.Main.Content
             {
                 for (int x = 0; x < width; x += 4)
                 {
-                    DecompressBlockDXT1(x, y, data, offset, rgba, width);
+                    if (offset + 8 > data.Length)
+                        return rgba;
+
+                    DecompressBlockDXT1(x, y, data, offset, rgba, width, height);
                     offset += 8; // DXT1 block is 8 bytes
                 }
             }
@@ -33,6 +39,9 @@ namespace Client.Main.Content
         /// </summary>
         public static byte[] DecompressDXT3(byte[] data, int width, int height)
         {
+            if (data == null || width <= 0 || height <= 0)
+                return [];
+
             byte[] rgba = new byte[width * height * 4];
             int offset = 0;
 
@@ -40,7 +49,10 @@ namespace Client.Main.Content
             {
                 for (int x = 0; x < width; x += 4)
                 {
-                    DecompressBlockDXT3(x, y, data, offset, rgba, width);
+                    if (offset + 16 > data.Length)
+                        return rgba;
+
+                    DecompressBlockDXT3(x, y, data, offset, rgba, width, height);
                     offset += 16; // DXT3 block is 16 bytes (8 alpha + 8 color)
                 }
             }
@@ -52,6 +64,9 @@ namespace Client.Main.Content
         /// </summary>
         public static byte[] DecompressDXT5(byte[] data, int width, int height)
         {
+            if (data == null || width <= 0 || height <= 0)
+                return [];
+
             byte[] rgba = new byte[width * height * 4];
             int offset = 0;
 
@@ -59,31 +74,34 @@ namespace Client.Main.Content
             {
                 for (int x = 0; x < width; x += 4)
                 {
-                    DecompressBlockDXT5(x, y, data, offset, rgba, width);
+                    if (offset + 16 > data.Length)
+                        return rgba;
+
+                    DecompressBlockDXT5(x, y, data, offset, rgba, width, height);
                     offset += 16; // DXT5 block is 16 bytes (8 alpha + 8 color)
                 }
             }
             return rgba;
         }
 
-        private static void DecompressBlockDXT1(int x, int y, byte[] data, int offset, byte[] rgba, int width)
+        private static void DecompressBlockDXT1(int x, int y, byte[] data, int offset, byte[] rgba, int width, int height)
         {
             ushort c0 = BitConverter.ToUInt16(data, offset);
             ushort c1 = BitConverter.ToUInt16(data, offset + 2);
             uint lookup = BitConverter.ToUInt32(data, offset + 4);
 
-            Color[] colors = new Color[4];
+            Span<Color> colors = stackalloc Color[4];
             colors[0] = Unpack565(c0);
             colors[1] = Unpack565(c1);
 
             if (c0 > c1)
             {
-                colors[2] = Lerp(colors[0], colors[1], 1f / 3f);
-                colors[3] = Lerp(colors[0], colors[1], 2f / 3f);
+                colors[2] = LerpOneThird(colors[0], colors[1]);
+                colors[3] = LerpOneThird(colors[1], colors[0]);
             }
             else
             {
-                colors[2] = Lerp(colors[0], colors[1], 0.5f);
+                colors[2] = LerpHalf(colors[0], colors[1]);
                 colors[3] = new Color(0, 0, 0, 0); // Transparent
             }
 
@@ -94,13 +112,12 @@ namespace Client.Main.Content
                     int code = (int)(lookup & 3);
                     lookup >>= 2;
 
-                    Color final = colors[code];
-                    SetPixel(rgba, x + bx, y + by, width, final);
+                    SetPixel(rgba, x + bx, y + by, width, height, colors[code]);
                 }
             }
         }
 
-        private static void DecompressBlockDXT3(int x, int y, byte[] data, int offset, byte[] rgba, int width)
+        private static void DecompressBlockDXT3(int x, int y, byte[] data, int offset, byte[] rgba, int width, int height)
         {
             // Alpha block (8 bytes) - 4-bit alpha per pixel
             ulong alphaData = BitConverter.ToUInt64(data, offset);
@@ -111,11 +128,11 @@ namespace Client.Main.Content
             ushort c1 = BitConverter.ToUInt16(data, colorOffset + 2);
             uint lookup = BitConverter.ToUInt32(data, colorOffset + 4);
 
-            Color[] colors = new Color[4];
+            Span<Color> colors = stackalloc Color[4];
             colors[0] = Unpack565(c0);
             colors[1] = Unpack565(c1);
-            colors[2] = Lerp(colors[0], colors[1], 1f / 3f);
-            colors[3] = Lerp(colors[0], colors[1], 2f / 3f);
+            colors[2] = LerpOneThird(colors[0], colors[1]);
+            colors[3] = LerpOneThird(colors[1], colors[0]);
 
             for (int by = 0; by < 4; by++)
             {
@@ -132,31 +149,31 @@ namespace Client.Main.Content
                     Color final = colors[code];
                     final.A = (byte)alpha8;
 
-                    SetPixel(rgba, x + bx, y + by, width, final);
+                    SetPixel(rgba, x + bx, y + by, width, height, final);
                 }
             }
         }
 
-        private static void DecompressBlockDXT5(int x, int y, byte[] data, int offset, byte[] rgba, int width)
+        private static void DecompressBlockDXT5(int x, int y, byte[] data, int offset, byte[] rgba, int width, int height)
         {
             // Alpha block (8 bytes) - interpolated alpha
             byte a0 = data[offset];
             byte a1 = data[offset + 1];
             ulong alphaLookup = BitConverter.ToUInt64(data, offset) >> 16; // Skip a0, a1
 
-            float[] alphas = new float[8];
+            Span<byte> alphas = stackalloc byte[8];
             alphas[0] = a0;
             alphas[1] = a1;
 
             if (a0 > a1)
             {
                 for (int i = 2; i < 8; i++)
-                    alphas[i] = ((8 - i) * a0 + (i - 1) * a1) / 7f;
+                    alphas[i] = (byte)(((8 - i) * a0 + (i - 1) * a1 + 3) / 7);
             }
             else
             {
                 for (int i = 2; i < 6; i++)
-                    alphas[i] = ((6 - i) * a0 + (i - 1) * a1) / 5f;
+                    alphas[i] = (byte)(((6 - i) * a0 + (i - 1) * a1 + 2) / 5);
                 alphas[6] = 0;
                 alphas[7] = 255;
             }
@@ -167,11 +184,11 @@ namespace Client.Main.Content
             ushort c1 = BitConverter.ToUInt16(data, colorOffset + 2);
             uint colorLookup = BitConverter.ToUInt32(data, colorOffset + 4);
 
-            Color[] colors = new Color[4];
+            Span<Color> colors = stackalloc Color[4];
             colors[0] = Unpack565(c0);
             colors[1] = Unpack565(c1);
-            colors[2] = Lerp(colors[0], colors[1], 1f / 3f);
-            colors[3] = Lerp(colors[0], colors[1], 2f / 3f);
+            colors[2] = LerpOneThird(colors[0], colors[1]);
+            colors[3] = LerpOneThird(colors[1], colors[0]);
 
             for (int by = 0; by < 4; by++)
             {
@@ -184,45 +201,54 @@ namespace Client.Main.Content
                     colorLookup >>= 2;
 
                     Color final = colors[colorCode];
-                    final.A = (byte)alphas[alphaCode];
+                    final.A = alphas[alphaCode];
 
-                    SetPixel(rgba, x + bx, y + by, width, final);
+                    SetPixel(rgba, x + bx, y + by, width, height, final);
                 }
             }
         }
 
         /// <summary>
-        /// Unpacks RGB565 format to Color (RGBA8888).
+        /// Unpacks RGB565 format to Color (RGBA8888) with bit replication for exact 0..255 endpoints.
         /// </summary>
         private static Color Unpack565(ushort c)
         {
+            int r = (c >> 11) & 0x1F;
+            int g = (c >> 5) & 0x3F;
+            int b = c & 0x1F;
             return new Color(
-                (c & 0xF800) >> 8,  // Red: bits 11-15
-                (c & 0x07E0) >> 3,  // Green: bits 5-10
-                (c & 0x001F) << 3   // Blue: bits 0-4
+                (r << 3) | (r >> 2),
+                (g << 2) | (g >> 4),
+                (b << 3) | (b >> 2)
+            );
+        }
+
+        private static Color LerpOneThird(Color c0, Color c1)
+        {
+            return new Color(
+                (2 * c0.R + c1.R + 1) / 3,
+                (2 * c0.G + c1.G + 1) / 3,
+                (2 * c0.B + c1.B + 1) / 3
+            );
+        }
+
+        private static Color LerpHalf(Color c0, Color c1)
+        {
+            return new Color(
+                (c0.R + c1.R) >> 1,
+                (c0.G + c1.G) >> 1,
+                (c0.B + c1.B) >> 1
             );
         }
 
         /// <summary>
-        /// Linear interpolation between two colors.
+        /// Sets a pixel in the RGBA output buffer, clipping padded 4x4 block edges.
         /// </summary>
-        private static Color Lerp(Color c1, Color c2, float amount)
+        private static void SetPixel(byte[] rgba, int x, int y, int width, int height, Color c)
         {
-            float inv = 1f - amount;
-            return new Color(
-                (int)(c1.R * inv + c2.R * amount),
-                (int)(c1.G * inv + c2.G * amount),
-                (int)(c1.B * inv + c2.B * amount)
-            );
-        }
+            if ((uint)x >= (uint)width || (uint)y >= (uint)height)
+                return;
 
-        /// <summary>
-        /// Sets a pixel in the RGBA output buffer.
-        /// </summary>
-        private static void SetPixel(byte[] rgba, int x, int y, int width, Color c)
-        {
-            // DXT works on 4x4 blocks, so textures might be padded
-            // We assume width/height passed here match the texture dimensions
             int idx = (y * width + x) * 4;
             if (idx + 3 < rgba.Length)
             {
