@@ -166,7 +166,7 @@ namespace Client.Main.Controls.UI.Mobile
         {
             _lastTouchStartedInside = false;
 
-            if (!Visible || !IsSupportedPlatform)
+            if (!Visible || !IsSupportedPlatform || TextFieldControl.ShouldBlockGameTouch)
             {
                 Reset();
                 return;

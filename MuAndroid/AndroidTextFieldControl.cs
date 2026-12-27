@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls.UI;
+using Client.Main.Controls.UI;
 using Microsoft.CodeAnalysis;
 using Microsoft.Xna.Framework.Input;
 using System;
@@ -10,23 +10,18 @@ namespace MuAndroid
 {
     public class AndroidTextFieldControl : TextFieldControl
     {
+        public static Task<string> ShowKeyboardAsync(MobileKeyboardRequest request)
+        {
+            return KeyboardInput.Show(
+                title: request.Title,
+                description: request.Placeholder,
+                defaultText: request.DefaultText,
+                usePasswordMode: request.IsPassword);
+        }
+
         public override void OnFocus()
         {
             base.OnFocus();
-
-            Task.Run(async () =>
-            {
-                var result = await KeyboardInput.Show(
-                    title: Label,
-                    description: Placeholder,
-                    defaultText: Value,
-                    usePasswordMode: MaskValue
-                );
-
-                if (result != null)
-                    Value = result;
-            }).ConfigureAwait(false);
-
 
             //// Subscribe to Android text input event (Critical for soft keyboard and scrcpy)
             //AndroidKeyboard.TextInput += OnTextInput;

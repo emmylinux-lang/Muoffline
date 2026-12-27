@@ -200,6 +200,7 @@ namespace MuAndroid
             base.OnCreate(bundle);
             Constants.SETTINGS_PATH = EnsureAndroidConfig();
             TextFieldControl.ControlType = typeof(AndroidTextFieldControl);
+            TextFieldControl.PlatformKeyboardHandler = AndroidTextFieldControl.ShowKeyboardAsync;
 
             ApplyAndroidDefaults();
             Instance = this;

@@ -1278,7 +1278,10 @@ namespace Client.Main.Scenes
             if (_chatInput.Visible)
                 _chatInput.Hide();
             else
+            {
                 _chatInput.Show();
+                _chatInput.OpenChatKeyboard();
+            }
 
             UpdateMobileChatPositions();
         }

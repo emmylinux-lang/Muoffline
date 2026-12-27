@@ -57,7 +57,7 @@ namespace Client.Main.Controls.UI.Common
         {
             base.Update(gameTime);
 
-            if (_isFocused)
+            if (_isFocused && !TextFieldControl.IsMobileKeyboardOpen)
             {
                 // Update cursor blink
                 _cursorBlinkTimer += gameTime.ElapsedGameTime.TotalSeconds;
@@ -172,7 +172,44 @@ namespace Client.Main.Controls.UI.Common
             _isFocused = true;
             _cursorVisible = true;
             _cursorBlinkTimer = 0;
+
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                OpenMobileKeyboard();
+            }
+
             return base.OnClick();
+        }
+
+        private void OpenMobileKeyboard()
+        {
+            if (TextFieldControl.PlatformKeyboardHandler == null || TextFieldControl.IsMobileKeyboardOpen)
+                return;
+
+            var request = new MobileKeyboardRequest(
+                title: PlaceholderText,
+                placeholder: PlaceholderText,
+                defaultText: Text,
+                isPassword: false,
+                submitOnConfirm: false,
+                maxLength: MaxLength);
+
+            _ = PromptMobileKeyboardAsync(request);
+        }
+
+        private async System.Threading.Tasks.Task PromptMobileKeyboardAsync(MobileKeyboardRequest request)
+        {
+            string result = await TextFieldControl.ShowMobileKeyboardAsync(request).ConfigureAwait(false);
+            if (result == null)
+                return;
+
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (Status == GameControlStatus.Disposed)
+                    return;
+
+                Text = result;
+            });
         }
 
         public override void Draw(GameTime gameTime)

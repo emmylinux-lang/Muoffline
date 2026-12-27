@@ -179,6 +179,13 @@ namespace Client.Main.Controls.UI.Mobile
 
             base.Update(gameTime);
 
+            if (TextFieldControl.ShouldBlockGameTouch)
+            {
+                for (int i = 0; i < ButtonCount; i++)
+                    _wasPressed[i] = false;
+                return;
+            }
+
             MenuLayout layout = ComputeLayout(UiScaler.VirtualSize);
             Span<bool> hitNow = stackalloc bool[ButtonCount];
 

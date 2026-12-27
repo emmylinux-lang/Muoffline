@@ -622,6 +622,23 @@ using Client.Main.Helpers;
 
             base.Update(gameTime);
 
+            if (TextFieldControl.ShouldBlockGameTouch)
+            {
+                _activeAtkTouchId = null;
+                _isAttacking = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    _activeSkillTouchIds[i] = null;
+                    _activeQuickTouchIds[i] = null;
+                }
+                _activeSwordTouchId = null;
+                _activePageTouchId = null;
+                _activeLockTouchId = null;
+                _activeChatTouchId = null;
+                _prevMouseLeftDown = false;
+                return;
+            }
+
             Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
             HudLayout layout = ComputeLayout(viewSize);
 

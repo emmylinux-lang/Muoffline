@@ -148,6 +148,9 @@ namespace Client.Main.Controls.UI
             _chatInput.FontSize = 10f;
             _chatInput.BackgroundColor = Color.Black * 0.1f;
             _chatInput.TextColor = new Color(230, 210, 255);
+            _chatInput.Label = "Chat";
+            _chatInput.Placeholder = "Enter message";
+            _chatInput.SubmitOnKeyboardConfirm = true;
 
             _whisperIdInput = TextFieldControl.Create();
             _whisperIdInput.X = 5;
@@ -156,6 +159,8 @@ namespace Client.Main.Controls.UI
             _whisperIdInput.FontSize = 10f;
             _whisperIdInput.BackgroundColor = Color.Black * 0.1f;
             _whisperIdInput.TextColor = new Color(200, 200, 200, 255);
+            _whisperIdInput.Label = "Whisper";
+            _whisperIdInput.Placeholder = "Character name";
             _whisperIdInput.Visible = false;
 
             Controls.Add(_chatInput);
@@ -291,7 +296,7 @@ namespace Client.Main.Controls.UI
             _chatInput.Visible = true;
             _whisperIdInput.Visible = _isWhisperSendMode;
 
-            _suppressNextEnter = true;
+            _suppressNextEnter = !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid();
             foreach (var btn in GetAllButtons()) btn.Visible = true;
 
             _chatInput.Value = string.Empty; // Clear text on show.
@@ -307,6 +312,11 @@ namespace Client.Main.Controls.UI
 
             // Play sound on opening.
             SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        public void OpenChatKeyboard()
+        {
+            _chatInput?.OpenMobileKeyboard();
         }
 
         public void StartWhisperTo(string targetName)

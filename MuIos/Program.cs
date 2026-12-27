@@ -39,6 +39,7 @@ namespace MuIos
 
             try
             {
+                Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler = IosTextInput.ShowAsync;
                 IosStartupDiagnostics.Log("MuGame creating...");
                 _game = new Client.Main.MuGame();
                 var gd = _game.GraphicsDevice;

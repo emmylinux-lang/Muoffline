@@ -1,4 +1,4 @@
-﻿using Client.Main.Models;
+using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using System;
@@ -103,12 +103,16 @@ namespace Client.Main.Controls.UI.Login
             _userInput.X = 100;
             _userInput.Y = 87;
             _userInput.Skin = TextFieldSkin.NineSlice;
+            _userInput.Label = "User";
+            _userInput.Placeholder = "Enter username";
 
             _passwordInput = TextFieldControl.Create();
             _passwordInput.X = 100;
             _passwordInput.Y = 117;
             _passwordInput.MaskValue = true;
             _passwordInput.Skin = TextFieldSkin.NineSlice;
+            _passwordInput.Label = "Password";
+            _passwordInput.Placeholder = "Enter password";
 
             _passwordInput.ValueChanged += PasswordInput_EnterPressed; // Use dedicated method
             Controls.Add(_userInput);

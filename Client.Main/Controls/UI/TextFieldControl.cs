@@ -1,4 +1,4 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
 using Client.Main.Models;
@@ -9,6 +9,7 @@ using System;
 using System.Text;
 using System.Threading.Tasks;
 using System.Collections.Generic;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Controls.UI
@@ -19,9 +20,91 @@ namespace Client.Main.Controls.UI
         NineSlice
     }
 
+    public readonly struct MobileKeyboardRequest
+    {
+        public string Title { get; }
+        public string Placeholder { get; }
+        public string DefaultText { get; }
+        public bool IsPassword { get; }
+        public bool SubmitOnConfirm { get; }
+        public int MaxLength { get; }
+
+        public MobileKeyboardRequest(
+            string title,
+            string placeholder,
+            string defaultText,
+            bool isPassword,
+            bool submitOnConfirm = false,
+            int maxLength = 0)
+        {
+            Title = title ?? string.Empty;
+            Placeholder = placeholder ?? string.Empty;
+            DefaultText = defaultText ?? string.Empty;
+            IsPassword = isPassword;
+            SubmitOnConfirm = submitOnConfirm;
+            MaxLength = maxLength;
+        }
+    }
+
     public class TextFieldControl : UIControl, IUiTexturePreloadable
     {
         public static Type ControlType = typeof(TextFieldControl);
+
+        private static int _isMobileKeyboardOpen;
+        private static bool _suppressTouchUntilRelease;
+
+        /// <summary>
+        /// Platform-specific handler invoked on iOS/Android to show a native text input prompt.
+        /// Returns the entered text on OK/Send, or null on Cancel.
+        /// </summary>
+        public static Func<MobileKeyboardRequest, Task<string>> PlatformKeyboardHandler { get; set; }
+
+        /// <summary>
+        /// True while a native mobile keyboard prompt is currently open.
+        /// </summary>
+        public static bool IsMobileKeyboardOpen => Volatile.Read(ref _isMobileKeyboardOpen) != 0;
+
+        /// <summary>
+        /// True while a mobile keyboard is open or until the closing touch/pointer is released.
+        /// </summary>
+        public static bool ShouldBlockGameTouch => IsMobileKeyboardOpen || Volatile.Read(ref _suppressTouchUntilRelease);
+
+        public static void UpdateMobileTouchGuard(bool anyPointerDown)
+        {
+            if (!IsMobileKeyboardOpen && Volatile.Read(ref _suppressTouchUntilRelease) && !anyPointerDown)
+            {
+                Volatile.Write(ref _suppressTouchUntilRelease, false);
+            }
+        }
+
+        public static async Task<string> ShowMobileKeyboardAsync(MobileKeyboardRequest request)
+        {
+            if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+                return null;
+
+            var handler = PlatformKeyboardHandler;
+            if (handler == null)
+                return null;
+
+            if (Interlocked.CompareExchange(ref _isMobileKeyboardOpen, 1, 0) != 0)
+                return null;
+
+            Volatile.Write(ref _suppressTouchUntilRelease, true);
+            try
+            {
+                return await handler(request).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Mobile keyboard prompt failed.");
+                return null;
+            }
+            finally
+            {
+                Volatile.Write(ref _suppressTouchUntilRelease, true);
+                Volatile.Write(ref _isMobileKeyboardOpen, 0);
+            }
+        }
 
         public static TextFieldControl Create()
         {
@@ -50,6 +133,8 @@ namespace Client.Main.Controls.UI
         public bool IsFocused { get; private set; }
         public string Label { get; set; }
         public string Placeholder { get; set; }
+        public int MaxLength { get; set; }
+        public bool SubmitOnKeyboardConfirm { get; set; }
 
         public string Value
         {
@@ -97,6 +182,65 @@ namespace Client.Main.Controls.UI
                     _nineSlice[i] = await TextureLoader.Instance.PrepareAndGetTexture($"Interface/GFx/textbg{s_nineSliceSuffixes[i]}.ozd");
                 }
             }
+        }
+
+        public override bool OnClick()
+        {
+            bool handled = base.OnClick();
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                Scene?.FocusControlIfInteractive(this);
+                OnFocus();
+                OpenMobileKeyboard();
+                return true;
+            }
+
+            return handled;
+        }
+
+        public bool OpenMobileKeyboard()
+        {
+            if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+                return false;
+
+            if (PlatformKeyboardHandler == null || IsMobileKeyboardOpen)
+                return false;
+
+            string title = !string.IsNullOrWhiteSpace(Label) ? Label : Placeholder;
+            var request = new MobileKeyboardRequest(
+                title: title,
+                placeholder: Placeholder,
+                defaultText: Value,
+                isPassword: MaskValue,
+                submitOnConfirm: SubmitOnKeyboardConfirm,
+                maxLength: MaxLength);
+
+            _ = PromptMobileKeyboardAsync(request);
+            return true;
+        }
+
+        private async Task PromptMobileKeyboardAsync(MobileKeyboardRequest request)
+        {
+            string result = await ShowMobileKeyboardAsync(request).ConfigureAwait(false);
+            if (result == null)
+                return;
+
+            if (MaxLength > 0 && result.Length > MaxLength)
+                result = result.Substring(0, MaxLength);
+
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (Status == GameControlStatus.Disposed)
+                    return;
+
+                Value = result;
+                OnValueChanged();
+
+                if (SubmitOnKeyboardConfirm)
+                {
+                    OnEnterKeyPressed();
+                }
+            });
         }
 
         public override void OnFocus()
@@ -206,7 +350,7 @@ namespace Client.Main.Controls.UI
         {
             base.Update(gameTime);
 
-            if (!IsFocused || !Visible) return;
+            if (!IsFocused || !Visible || IsMobileKeyboardOpen) return;
 
 #if !ANDROID
             // On non-Android platforms (Windows, Linux, Mac), use keyboard polling

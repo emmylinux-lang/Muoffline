@@ -824,6 +824,41 @@ namespace Client.Main
             Keyboard = Microsoft.Xna.Framework.Input.Keyboard.GetState();
             Touch = touchState;
 
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                bool anyPointerDown = touchState.Count > 0 || mouseState.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed;
+                Client.Main.Controls.UI.TextFieldControl.UpdateMobileTouchGuard(anyPointerDown);
+
+                if (Client.Main.Controls.UI.TextFieldControl.ShouldBlockGameTouch)
+                {
+                    if (Client.Main.Controls.UI.TextFieldControl.IsMobileKeyboardOpen)
+                        Keyboard = new Microsoft.Xna.Framework.Input.KeyboardState();
+
+                    Touch = new TouchCollection();
+                    Mouse = new Microsoft.Xna.Framework.Input.MouseState(
+                        PrevMouseState.X,
+                        PrevMouseState.Y,
+                        0,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released);
+                    UiMousePosition = PrevUiMouseState.Position;
+                    UiTouchPosition = PrevUiMouseState.Position;
+                    UiMouseState = new Microsoft.Xna.Framework.Input.MouseState(
+                        UiMousePosition.X,
+                        UiMousePosition.Y,
+                        0,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released,
+                        Microsoft.Xna.Framework.Input.ButtonState.Released);
+                    return;
+                }
+            }
+
             // Get back buffer and window dimensions
             int backBufferWidth = GraphicsDevice.PresentationParameters.BackBufferWidth;
             int backBufferHeight = GraphicsDevice.PresentationParameters.BackBufferHeight;

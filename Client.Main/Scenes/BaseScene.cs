@@ -141,8 +141,14 @@ namespace Client.Main.Scenes
             GameControl topmostInteractiveForScroll = null;
 
             // Simulate mouse click by touch input
+            bool blockTouch = TextFieldControl.ShouldBlockGameTouch;
+            if (blockTouch)
+            {
+                IsMouseInputConsumedThisFrame = true;
+            }
+
             var touchState = MuGame.Instance.Touch;
-            if (touchState.Count > 0)
+            if (!blockTouch && touchState.Count > 0)
             {
                 var touch = touchState[0];
                 int x = (int)touch.Position.X;

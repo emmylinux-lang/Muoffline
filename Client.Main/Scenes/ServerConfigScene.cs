@@ -258,6 +258,8 @@ namespace Client.Main.Scenes
             _hostInput.ControlSize = new Point(240, 30);
             _hostInput.FontSize = 12f;
             _hostInput.Interactive = true;
+            _hostInput.Label = "Host";
+            _hostInput.Placeholder = "Server host or IP";
 
             Controls.Add(_hostInput);
 
@@ -280,6 +282,8 @@ namespace Client.Main.Scenes
             _portInput.ControlSize = new Point(120, 30);
             _portInput.FontSize = 12f;
             _portInput.Interactive = true;
+            _portInput.Label = "Port";
+            _portInput.Placeholder = "Server port";
 
             Controls.Add(_portInput);
 
