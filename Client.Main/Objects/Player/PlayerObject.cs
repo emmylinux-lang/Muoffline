@@ -1165,10 +1165,10 @@ namespace Client.Main.Objects.Player
 
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
             float speedRatio = Constants.MOVE_SPEED > 0.001f
-                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.85f, 2.0f)
+                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.25f, 2.0f)
                 : 1f;
 
-            target.PlaySpeed = Math.Clamp(baseSpeed * speedRatio, 0.33f, 0.90f);
+            target.PlaySpeed = Math.Clamp(baseSpeed * speedRatio, 0.10f, 0.90f);
         }
 
         private void SetActionSpeedRange(PlayerAction start, PlayerAction end, float speed)
@@ -1853,7 +1853,8 @@ namespace Client.Main.Objects.Player
                 hasRunItem ||
                 hasFenrir;
 
-            if (!isAboutToMove || isInSafeZone)
+            bool isSlowJoystick = _isJoystickControlled && ActiveMoveSpeedMultiplier < 0.99f;
+            if (!isAboutToMove || isInSafeZone || isSlowJoystick)
             {
                 _runFrames = 0f;
             }
@@ -1917,13 +1918,6 @@ namespace Client.Main.Objects.Player
             }
 
             MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
-            
-            // 1. Normalize joystick movement speed: use consistent constant MoveSpeed rather than scaling unevenly with small drag magnitudes.
-            // 2. Lock locomotion PlaySpeed strictly to match that constant MoveSpeed so stride looks steady and smooth.
-            if (IsMoving)
-            {
-                // Speed and PlaySpeed properties removed/not present on WalkerObject/ModelObject; use MoveSpeed directly or relevant animation rate methods if any.
-            }
 
             return _runFrames >= RunActivationFrames;
         }
