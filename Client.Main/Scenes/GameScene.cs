@@ -43,6 +43,8 @@ namespace Client.Main.Scenes
         private readonly MainControl _main;
         private VirtualJoystickControl _virtualJoystick;
         private MobileHudControl _mobileHud;
+        private MobileTopMenuControl _mobileTopMenu;
+        private MiniMapControl _miniMap;
         private GameSceneMapController _mapController;
         private MapListControl _mapListControl;
         private ChatLogWindow _chatLog;
@@ -213,6 +215,21 @@ namespace Client.Main.Scenes
                 var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
                 _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false);
                 UpdateMobileChatPositions();
+
+                _miniMap = new MiniMapControl(this);
+                _miniMap.ConfigureMobileDockedMode();
+                Controls.Add(_miniMap);
+                _miniMap.BringToFront();
+
+                _mobileTopMenu = new MobileTopMenuControl();
+                // Buttons without existing windows are intentionally left as empty handlers.
+                _mobileTopMenu.MailPressed += () => { };
+                _mobileTopMenu.GuildPressed += () => { };
+                _mobileTopMenu.ShopPressed += () => { };
+                _mobileTopMenu.SettingsPressed += OnMobileSettingsPressed;
+                _mobileTopMenu.InventoryPressed += OnMobileInventoryPressed;
+                Controls.Add(_mobileTopMenu);
+                _mobileTopMenu.BringToFront();
             }
 
 
@@ -570,6 +587,12 @@ namespace Client.Main.Scenes
                 UpdateMobileChatPositions();
             }
 
+            if (_mobileTopMenu != null)
+            {
+                _mobileTopMenu.SettingsActive = _pauseMenu?.Visible == true;
+                _mobileTopMenu.InventoryActive = _inventoryControl?.Visible == true;
+            }
+
             var currentKeyboardState = MuGame.Instance.Keyboard;
             var previousKeyboardState = MuGame.Instance.PrevKeyboard;
 
@@ -661,6 +684,41 @@ namespace Client.Main.Scenes
             UpdateMobileChatPositions();
         }
 
+        private void OnMobileSettingsPressed()
+        {
+            if (_pauseMenu == null)
+                return;
+
+            SetMouseInputConsumed();
+            bool show = !_pauseMenu.Visible;
+            _pauseMenu.Visible = show;
+            if (show)
+            {
+                _pauseMenu.BringToFront();
+                FocusControl = _pauseMenu;
+            }
+            else if (FocusControl == _pauseMenu)
+            {
+                FocusControl = null;
+            }
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileInventoryPressed()
+        {
+            if (_inventoryControl == null)
+                return;
+
+            SetMouseInputConsumed();
+            if (_inventoryControl.Visible)
+                _inventoryControl.Hide();
+            else
+                _inventoryControl.Show();
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
         private void UpdateMobileChatPositions()
         {
             if (_chatLog == null || _mobileHud == null)
@@ -693,6 +751,12 @@ namespace Client.Main.Scenes
                 return true;
 
             if (_mobileHud != null && _mobileHud.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+
+            if (_mobileTopMenu != null && _mobileTopMenu.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+
+            if (_miniMap != null && _miniMap.Visible && _miniMap.ContainsScreenPoint(screenPoint))
                 return true;
 
             if (_chatLog != null && _chatLog.MobileLayoutEnabled && _chatLog.ContainsScreenPoint(screenPoint))
