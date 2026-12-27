@@ -446,13 +446,35 @@ namespace Client.Main.Controls.UI.Game.Hud
                 int barY;
                 if (isMobile)
                 {
-                    int gapToBars = Math.Max(2, (int)MathF.Round(frame.Width * (15f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
-                    int rightPad = Math.Max(2, (int)MathF.Round(frame.Width * (15f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                    EnsureMobileTextures(gd);
+                    int gapToBars = Math.Max(4, (int)MathF.Round(frame.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                    int rightPad = Math.Max(4, (int)MathF.Round(frame.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
                     barH = Math.Max(14, (int)MathF.Round(frame.Height * (Mobile.MobileHudMetrics.StatusBarRefHeight / Mobile.MobileHudMetrics.StatusHudRefHeight)));
-                    barGap = Math.Max(1, (int)MathF.Round((frame.Height - barH * 3) * 0.25f));
+                    barGap = Math.Max(2, (int)MathF.Round(frame.Height * (4f / Mobile.MobileHudMetrics.StatusHudRefHeight)));
                     barX = avatarRect.Right + gapToBars;
                     barW = Math.Max(20, frame.Right - rightPad - barX);
                     barY = frame.Y + Math.Max(0, (frame.Height - (barH * 3 + barGap * 2)) / 2);
+
+                    DrawMobileFrame(sb, pixel, frame);
+                    DrawMobileAvatarBox(sb, pixel, avatarRect);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY, barW, barH),
+                        _hpRatio, _hpText, _hpTextSize, scale,
+                        _mobileHpGradient);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + barH + barGap, barW, barH),
+                        _mpRatio, _mpText, _mpTextSize, scale,
+                        _mobileMpGradient);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
+                        _agRatio, _agText, _agTextSize, scale,
+                        _mobileSpGradient);
                 }
                 else
                 {
@@ -461,34 +483,174 @@ namespace Client.Main.Controls.UI.Game.Hud
                     barX = avatarRect.Right + PADDING;
                     barW = Math.Max(20, frame.Right - PADDING - barX);
                     barY = frame.Y + PADDING + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
+
+                    DrawFrame(sb, pixel, frame);
+
+                    DrawAvatarBox(sb, pixel, avatarRect, scale, isMobile);
+
+                    DrawResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY, barW, barH),
+                        _hpRatio, _hpText, _hpTextSize, scale,
+                        Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
+
+                    DrawResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + barH + barGap, barW, barH),
+                        _mpRatio, _mpText, _mpTextSize, scale,
+                        Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
+
+                    DrawResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
+                        _agRatio, _agText, _agTextSize, scale,
+                        Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
                 }
-
-                DrawFrame(sb, pixel, frame);
-
-                DrawAvatarBox(sb, pixel, avatarRect, scale, isMobile);
-
-                DrawResourceBar(
-                    sb, pixel,
-                    new Rectangle(barX, barY, barW, barH),
-                    _hpRatio, _hpText, _hpTextSize, scale,
-                    Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
-
-                DrawResourceBar(
-                    sb, pixel,
-                    new Rectangle(barX, barY + barH + barGap, barW, barH),
-                    _mpRatio, _mpText, _mpTextSize, scale,
-                    Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
-
-                DrawResourceBar(
-                    sb, pixel,
-                    new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
-                    _agRatio, _agText, _agTextSize, scale,
-                    Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
             }
             finally
             {
                 scope?.Dispose();
             }
+        }
+
+        private static GraphicsDevice? _mobileTexDevice;
+        private static Texture2D? _mobilePanelTex;
+        private static Texture2D? _mobileAvatarCutoutTex;
+        private static Texture2D? _mobileHpGradient;
+        private static Texture2D? _mobileMpGradient;
+        private static Texture2D? _mobileSpGradient;
+
+        private static void EnsureMobileTextures(GraphicsDevice gd)
+        {
+            if (gd == null || gd.IsDisposed)
+                return;
+
+            if (_mobileTexDevice == gd &&
+                _mobilePanelTex != null && !_mobilePanelTex.IsDisposed &&
+                _mobileAvatarCutoutTex != null && !_mobileAvatarCutoutTex.IsDisposed &&
+                _mobileHpGradient != null && !_mobileHpGradient.IsDisposed &&
+                _mobileMpGradient != null && !_mobileMpGradient.IsDisposed &&
+                _mobileSpGradient != null && !_mobileSpGradient.IsDisposed)
+            {
+                return;
+            }
+
+            _mobilePanelTex?.Dispose();
+            _mobileAvatarCutoutTex?.Dispose();
+            _mobileHpGradient?.Dispose();
+            _mobileMpGradient?.Dispose();
+            _mobileSpGradient?.Dispose();
+
+            _mobilePanelTex = Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 256, 64, Mobile.MobileHudTheme.DefaultCornerRadius);
+            _mobileAvatarCutoutTex = CreateInvertedRoundedMask(gd, 96, 96, Mobile.MobileHudTheme.PortraitCornerRadius);
+            _mobileHpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.HpTop, Mobile.MobileHudTheme.HpBottom);
+            _mobileMpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.MpTop, Mobile.MobileHudTheme.MpBottom);
+            _mobileSpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.SpTop, Mobile.MobileHudTheme.SpBottom);
+            _mobileTexDevice = gd;
+        }
+
+        private static Texture2D CreateInvertedRoundedMask(GraphicsDevice gd, int width, int height, float radius)
+        {
+            var tex = new Texture2D(gd, width, height, false, SurfaceFormat.Color);
+            var pixels = new Color[width * height];
+            float halfW = (width - 1) * 0.5f;
+            float halfH = (height - 1) * 0.5f;
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float d = Mobile.MobileHudTheme.SdRoundedBox(x - halfW, y - halfH, halfW - 0.5f, halfH - 0.5f, radius);
+                    float outside = Math.Clamp(d + 0.5f, 0f, 1f);
+                    pixels[y * width + x] = Mobile.MobileHudTheme.AlphaPixel(outside);
+                }
+            }
+
+            tex.SetData(pixels);
+            return tex;
+        }
+
+        private void DrawMobileFrame(SpriteBatch sb, Texture2D pixel, Rectangle frame)
+        {
+            var shadowRect = new Rectangle(frame.X, frame.Y + (int)Mobile.MobileHudTheme.ShadowOffsetY, frame.Width, frame.Height);
+            if (_mobilePanelTex != null)
+            {
+                sb.Draw(_mobilePanelTex, shadowRect, Mobile.MobileHudTheme.PanelShadow * Alpha);
+                sb.Draw(_mobilePanelTex, frame, Mobile.MobileHudTheme.PanelBg * Alpha);
+            }
+            else
+            {
+                sb.Draw(pixel, shadowRect, Mobile.MobileHudTheme.PanelShadow * Alpha);
+                sb.Draw(pixel, frame, Mobile.MobileHudTheme.PanelBg * Alpha);
+            }
+        }
+
+        private void DrawMobileAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect)
+        {
+            sb.Draw(pixel, avatarRect, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
+
+            if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+            {
+                sb.Draw(_portraitTexture, avatarRect, Color.White * Alpha);
+            }
+
+            if (_avatarPressed)
+            {
+                sb.Draw(pixel, avatarRect, Mobile.MobileHudTheme.GoldText * (0.20f * Alpha));
+            }
+
+            // Mask outer square corners with panel background color so portrait looks cleanly rounded.
+            if (_mobileAvatarCutoutTex != null)
+            {
+                sb.Draw(_mobileAvatarCutoutTex, avatarRect, Mobile.MobileHudTheme.PanelBg * Alpha);
+            }
+        }
+
+        private void DrawMobileResourceBar(
+            SpriteBatch sb,
+            Texture2D pixel,
+            Rectangle rect,
+            float ratio,
+            string valueText,
+            Vector2 rawValueSize,
+            float uiScale,
+            Texture2D? gradientTex)
+        {
+            sb.Draw(pixel, rect, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
+
+            int fillWidth = (int)MathF.Round(rect.Width * MathHelper.Clamp(ratio, 0f, 1f));
+            if (fillWidth > 0 && gradientTex != null)
+            {
+                sb.Draw(gradientTex, new Rectangle(rect.X, rect.Y, fillWidth, rect.Height), Color.White * Alpha);
+            }
+
+            if (_font == null)
+                return;
+
+            float maxTextW = MathF.Max(14f, rect.Width - 6f);
+            float maxTextH = MathF.Max(6f, rect.Height - 2f);
+            float valueScale = VALUE_SCALE * Math.Max(0.82f, uiScale);
+            Vector2 valueSize = rawValueSize * valueScale;
+
+            if (valueSize.X > maxTextW && valueSize.X > 0f)
+            {
+                valueScale *= maxTextW / valueSize.X;
+                valueSize = rawValueSize * valueScale;
+            }
+            if (valueSize.Y > maxTextH && valueSize.Y > 0f)
+            {
+                valueScale *= maxTextH / valueSize.Y;
+                valueSize = rawValueSize * valueScale;
+            }
+
+            Vector2 valuePos = new(
+                rect.X + (rect.Width - valueSize.X) * 0.5f,
+                rect.Y + (rect.Height - valueSize.Y) * 0.5f);
+
+            // Clean white text without heavy black 4-way outline (subtle bold double-pass).
+            Color textCol = Mobile.MobileHudTheme.White * Alpha;
+            sb.DrawString(_font, valueText, valuePos, textCol, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
+            sb.DrawString(_font, valueText, valuePos + new Vector2(0.55f, 0f), textCol, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
         }
 
         private void DrawFrame(SpriteBatch sb, Texture2D pixel, Rectangle frame)

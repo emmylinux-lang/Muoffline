@@ -384,12 +384,13 @@ namespace Client.Main.Controls
                 return (f & mask) == 0 && (f & TWFlags.SafeZone) != 0;
             }
 
-            Color bgBlack = new(0, 0, 0, 255);
-            Color walkableFill = new(24, 26, 30, 255);
-            Color safeFill = new(34, 36, 40, 255);
-            Color safeEdge = new(115, 118, 124, 255);
-            Color diagEdge = new(158, 162, 168, 255);
-            Color wallEdge = new(224, 226, 232, 255);
+            Color bgBase = new(24, 30, 34, 232);
+            Color bgHatch = new(34, 42, 48, 232);
+            Color walkableFill = new(16, 22, 26, 238);
+            Color safeFill = new(24, 34, 38, 238);
+            Color safeEdge = new(96, 122, 128, 245);
+            Color diagEdge = new(124, 146, 152, 245);
+            Color wallEdge = new(164, 184, 190, 250);
 
             for (int v = 0; v < size; v++)
             {
@@ -401,7 +402,8 @@ namespace Client.Main.Controls
 
                     if (!IsWalkableTile(terrainWall, tileX, tileY, size, blockedMask))
                     {
-                        pixels[v * size + u] = bgBlack;
+                        bool hatch = ((u + v) & 7) < 2;
+                        pixels[v * size + u] = hatch ? bgHatch : bgBase;
                         continue;
                     }
 

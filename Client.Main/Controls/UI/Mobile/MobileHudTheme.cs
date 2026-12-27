@@ -1,0 +1,212 @@
+#nullable enable
+using System;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+
+namespace Client.Main.Controls.UI.Mobile
+{
+    /// <summary>
+    /// Single source of truth for mobile HUD design tokens (colors, alphas, corner radii,
+    /// layout typography scales) and shared cached SDF texture generators.
+    /// Sampled from the 2778x1284 reference HUD mockup.
+    /// </summary>
+    public static class MobileHudTheme
+    {
+        // Primary accent & text tokens
+        public static readonly Color GoldText = Color.FromNonPremultiplied(235, 194, 93, 255);          // #EBC25D
+        public static readonly Color GoldTextActive = Color.FromNonPremultiplied(255, 224, 138, 255);   // #FFE08A
+        public static readonly Color GoldDim = Color.FromNonPremultiplied(166, 134, 62, 235);
+        public static readonly Color White = Color.FromNonPremultiplied(255, 255, 255, 255);
+        public static readonly Color WhiteSoft = Color.FromNonPremultiplied(245, 245, 248, 245);
+        public static readonly Color MutedGray = Color.FromNonPremultiplied(162, 166, 172, 230);
+        public static readonly Color ZeroCountGray = Color.FromNonPremultiplied(158, 162, 168, 225);
+
+        // Panel / button backgrounds (#0C0A0A ~85% alpha, soft rounded corners, no bright border)
+        public static readonly Color PanelBg = Color.FromNonPremultiplied(12, 10, 10, 217);
+        public static readonly Color PanelBgActive = Color.FromNonPremultiplied(38, 30, 16, 232);
+        public static readonly Color PanelBgPressed = Color.FromNonPremultiplied(48, 42, 30, 238);
+        public static readonly Color PanelShadow = Color.FromNonPremultiplied(0, 0, 0, 110);
+        public static readonly Color PanelDivider = Color.FromNonPremultiplied(255, 255, 255, 42);
+        public static readonly Color ActionBtnBg = Color.FromNonPremultiplied(12, 10, 10, 178);
+        public static readonly Color ActionBtnBgPressed = Color.FromNonPremultiplied(44, 40, 36, 218);
+        public static readonly Color ActionBtnRing = Color.FromNonPremultiplied(178, 178, 182, 195);
+        public static readonly Color ActionBtnRingPressed = Color.FromNonPremultiplied(235, 194, 93, 240);
+
+        // Player status bar gradients (matte, no glossy highlight)
+        public static readonly Color BarTrackNeutral = Color.FromNonPremultiplied(28, 26, 28, 225);
+        public static readonly Color HpTop = Color.FromNonPremultiplied(201, 64, 74, 255);              // #C9404A
+        public static readonly Color HpBottom = Color.FromNonPremultiplied(126, 39, 45, 255);           // #7E272D
+        public static readonly Color MpTop = Color.FromNonPremultiplied(21, 91, 192, 255);              // #155BC0
+        public static readonly Color MpBottom = Color.FromNonPremultiplied(12, 56, 128, 255);           // #0C3880
+        public static readonly Color SpTop = Color.FromNonPremultiplied(144, 74, 153, 255);             // #904A99
+        public static readonly Color SpBottom = Color.FromNonPremultiplied(93, 48, 103, 255);           // #5D3067
+
+        // Top-bar circular utility buttons (no colored border, white icon)
+        public static readonly Color UtilityBatteryBg = Color.FromNonPremultiplied(28, 99, 50, 226);    // #1C6332
+        public static readonly Color UtilityChestBg = Color.FromNonPremultiplied(105, 87, 39, 226);     // #695727
+        public static readonly Color UtilityCalendarBg = Color.FromNonPremultiplied(39, 80, 90, 226);    // #27505A
+        public static readonly Color UtilityBatteryBgActive = Color.FromNonPremultiplied(42, 134, 68, 242);
+        public static readonly Color UtilityChestBgActive = Color.FromNonPremultiplied(138, 114, 52, 242);
+        public static readonly Color UtilityCalendarBgActive = Color.FromNonPremultiplied(54, 110, 122, 242);
+
+        // Toggle switch next to minimap
+        public static readonly Color ToggleTrackOn = Color.FromNonPremultiplied(138, 117, 72, 232);     // #8A7548
+        public static readonly Color ToggleTrackOff = Color.FromNonPremultiplied(72, 62, 42, 215);
+        public static readonly Color ToggleKnob = Color.FromNonPremultiplied(255, 243, 207, 255);       // #FFF3CF
+
+        // Chat panel & header
+        public static readonly Color ChatHeaderBg = Color.FromNonPremultiplied(34, 80, 92, 208);        // #22505C
+        public static readonly Color ChatHeaderBgHover = Color.FromNonPremultiplied(44, 100, 114, 224);
+        public static readonly Color ChatBodyBg = Color.FromNonPremultiplied(12, 10, 10, 178);
+        public static readonly Color ChatTextPlayer = Color.FromNonPremultiplied(255, 255, 255, 255);
+        public static readonly Color ChatTextSystem = Color.FromNonPremultiplied(106, 184, 255, 255);
+        public static readonly Color ChatInputFieldBg = Color.FromNonPremultiplied(18, 16, 16, 220);
+
+        // Minimap palette
+        public static readonly Color MinimapHeaderBg = PanelBg;
+        public static readonly Color MinimapZoomBg = Color.FromNonPremultiplied(12, 10, 10, 168);
+        public static readonly Color MinimapZoomBgPressed = Color.FromNonPremultiplied(46, 42, 34, 218);
+        public static readonly Color MinimapZoomGlyph = Color.FromNonPremultiplied(238, 240, 244, 240);
+        public static readonly Color MinimapPlayerDot = Color.FromNonPremultiplied(72, 232, 112, 255);
+        public static readonly Color MinimapPlayerHalo = Color.FromNonPremultiplied(72, 232, 112, 115);
+
+        // Bottom status strip colors
+        public static readonly Color StatusGood = Color.FromNonPremultiplied(74, 214, 104, 255);
+        public static readonly Color StatusWarn = GoldText;
+        public static readonly Color StatusBad = Color.FromNonPremultiplied(240, 88, 76, 255);
+        public static readonly Color StatusOfflineIcon = Color.FromNonPremultiplied(166, 174, 184, 225);
+
+        // Shared target-lock active colors
+        public static readonly Color TargetLockActiveBg = Color.FromNonPremultiplied(140, 38, 42, 200);
+        public static readonly Color TargetLockActiveRing = Color.FromNonPremultiplied(235, 118, 112, 235);
+        public static readonly Color TargetLockIcon = GoldText;
+        public static readonly Color TargetLockIconActive = GoldTextActive;
+
+        // Shared geometry tokens (reference 2778x1284)
+        public const float DefaultCornerRadius = 12f;
+        public const float SmallCornerRadius = 8f;
+        public const float PortraitCornerRadius = 10f;
+        public const float BarCornerRadius = 3f;
+        public const float ShadowOffsetY = 2f;
+
+        /// <summary>
+        /// Signed distance to a rounded rectangle centered at the origin.
+        /// </summary>
+        public static float SdRoundedBox(float px, float py, float halfW, float halfH, float radius)
+        {
+            float r = MathF.Min(radius, MathF.Min(halfW, halfH));
+            float dx = MathF.Max(MathF.Abs(px) - (halfW - r), 0f);
+            float dy = MathF.Max(MathF.Abs(py) - (halfH - r), 0f);
+            float ox = MathF.Min(MathF.Max(MathF.Abs(px) - (halfW - r), MathF.Abs(py) - (halfH - r)), 0f);
+            return MathF.Sqrt(dx * dx + dy * dy) + ox - r;
+        }
+
+        /// <summary>
+        /// Signed distance from point (px, py) to segment (ax, ay)-(bx, by).
+        /// </summary>
+        public static float SdSegment(float px, float py, float ax, float ay, float bx, float by)
+        {
+            float pax = px - ax, pay = py - ay;
+            float bax = bx - ax, bay = by - ay;
+            float denom = bax * bax + bay * bay;
+            float h = denom > 1e-6f ? Math.Clamp((pax * bax + pay * bay) / denom, 0f, 1f) : 0f;
+            float dx = pax - bax * h;
+            float dy = pay - bay * h;
+            return MathF.Sqrt(dx * dx + dy * dy);
+        }
+
+        /// <summary>
+        /// Returns a premultiplied white pixel with the given alpha in [0, 1].
+        /// </summary>
+        public static Color AlphaPixel(float alpha)
+        {
+            byte v = (byte)(Math.Clamp(alpha, 0f, 1f) * 255f);
+            return new Color(v, v, v, v);
+        }
+
+        /// <summary>
+        /// Creates a white premultiplied rounded-rectangle fill mask texture for tinting with SpriteBatch.
+        /// </summary>
+        public static Texture2D CreateRoundedRectTexture(
+            GraphicsDevice device,
+            int width,
+            int height,
+            float radius,
+            bool roundTopLeft = true,
+            bool roundTopRight = true,
+            bool roundBottomLeft = true,
+            bool roundBottomRight = true)
+        {
+            var tex = new Texture2D(device, width, height, false, SurfaceFormat.Color);
+            var pixels = new Color[width * height];
+            float halfW = (width - 1) * 0.5f;
+            float halfH = (height - 1) * 0.5f;
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float px = x - halfW;
+                    float py = y - halfH;
+                    bool applyRound =
+                        (px < 0f && py < 0f && roundTopLeft) ||
+                        (px >= 0f && py < 0f && roundTopRight) ||
+                        (px < 0f && py >= 0f && roundBottomLeft) ||
+                        (px >= 0f && py >= 0f && roundBottomRight);
+                    float d = SdRoundedBox(px, py, halfW - 0.5f, halfH - 0.5f, applyRound ? radius : 0f);
+                    pixels[y * width + x] = AlphaPixel(0.5f - d);
+                }
+            }
+
+            tex.SetData(pixels);
+            return tex;
+        }
+
+        /// <summary>
+        /// Creates a white premultiplied rounded-rectangle border texture for tinting with SpriteBatch.
+        /// </summary>
+        public static Texture2D CreateRoundedRectBorderTexture(
+            GraphicsDevice device,
+            int width,
+            int height,
+            float radius,
+            float thickness)
+        {
+            var tex = new Texture2D(device, width, height, false, SurfaceFormat.Color);
+            var pixels = new Color[width * height];
+            float halfW = (width - 1) * 0.5f;
+            float halfH = (height - 1) * 0.5f;
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    float dOuter = SdRoundedBox(x - halfW, y - halfH, halfW - 0.5f, halfH - 0.5f, radius);
+                    float outerAlpha = Math.Clamp(0.5f - dOuter, 0f, 1f);
+                    float innerAlpha = Math.Clamp(dOuter + thickness + 0.5f, 0f, 1f);
+                    pixels[y * width + x] = AlphaPixel(outerAlpha * innerAlpha);
+                }
+            }
+
+            tex.SetData(pixels);
+            return tex;
+        }
+
+        /// <summary>
+        /// Creates a smooth vertical gradient texture (1xH) for matte HP/MP/SP bars.
+        /// </summary>
+        public static Texture2D CreateVerticalGradientTexture(GraphicsDevice device, int height, Color top, Color bottom)
+        {
+            int h = Math.Max(2, height);
+            var tex = new Texture2D(device, 1, h, false, SurfaceFormat.Color);
+            var pixels = new Color[h];
+            for (int y = 0; y < h; y++)
+            {
+                float t = y / (float)(h - 1);
+                pixels[y] = Color.Lerp(top, bottom, t);
+            }
+            tex.SetData(pixels);
+            return tex;
+        }
+    }
+}

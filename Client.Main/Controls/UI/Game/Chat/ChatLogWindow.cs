@@ -35,12 +35,12 @@ namespace Client.Main.Controls.UI
         private const int SCROLL_WHEEL_STEP = 120; // standard mouse wheel delta
         private const float LINE_HEIGHT_FALLBACK = 15f;
 
-        private static readonly Color MobileHeaderFill = Color.FromNonPremultiplied(16, 48, 112, 225);
-        private static readonly Color MobileBgFill = Color.FromNonPremultiplied(0, 0, 0, 128);
-        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(72, 108, 168, 130);
-        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(110, 155, 225, 110);
-        private static readonly Color MobileToggleIconColor = Color.FromNonPremultiplied(245, 248, 255, 245);
-        private static readonly Color MobileUnreadDotColor = Color.FromNonPremultiplied(255, 208, 64, 255);
+        private static Color MobileHeaderFill => MobileHudTheme.ChatHeaderBg;
+        private static Color MobileBgFill => MobileHudTheme.ChatBodyBg;
+        private static Color MobileToggleIconColor => MobileHudTheme.White;
+        private static Color MobileUnreadDotColor => MobileHudTheme.GoldText;
+        private readonly Dictionary<string, float> _measuredWidthCache = new(128, StringComparer.Ordinal);
+        private SpriteFont _cachedWidthFont;
 
         // --- UI Textures ---
         private Texture2D _texScrollTop;
@@ -544,7 +544,36 @@ namespace Client.Main.Controls.UI
 
         private Rectangle GetMobileHeaderRect()
         {
-            return new Rectangle(DisplayRectangle.X, DisplayRectangle.Y, DisplayRectangle.Width, MOBILE_HEADER_HEIGHT);
+            Rectangle bounds = DisplayRectangle;
+            int tabW = Math.Clamp(
+                (int)MathF.Round(MobileHudMetrics.RefX(UiScaler.VirtualSize.ToVector2(), MobileHudMetrics.ChatHeaderRefWidth)),
+                Math.Min(120, bounds.Width),
+                bounds.Width);
+            int tabX = bounds.X + (bounds.Width - tabW) / 2;
+            return new Rectangle(tabX, bounds.Y, tabW, MOBILE_HEADER_HEIGHT);
+        }
+
+        private float MeasureWidthCached(SpriteFont font, string text)
+        {
+            if (font == null || string.IsNullOrEmpty(text))
+                return 0f;
+
+            if (!ReferenceEquals(_cachedWidthFont, font))
+            {
+                _cachedWidthFont = font;
+                _measuredWidthCache.Clear();
+            }
+            else if (_measuredWidthCache.Count > 256)
+            {
+                _measuredWidthCache.Clear();
+            }
+
+            if (!_measuredWidthCache.TryGetValue(text, out float width))
+            {
+                width = font.MeasureString(text).X;
+                _measuredWidthCache[text] = width;
+            }
+            return width;
         }
 
         private void HandleMobileToggleInput()
@@ -681,21 +710,12 @@ namespace Client.Main.Controls.UI
 
                 if (!_isCollapsed)
                 {
-                    spriteBatch.Draw(pixel, bounds, MobileBgFill);
+                    var bodyRect = new Rectangle(bounds.X, headerRect.Bottom, bounds.Width, Math.Max(0, bounds.Bottom - headerRect.Bottom));
+                    spriteBatch.Draw(pixel, bodyRect, MobileBgFill);
                 }
 
+                // Narrower teal collapse/expand tab above body, NO blue border.
                 spriteBatch.Draw(pixel, headerRect, MobileHeaderFill);
-
-                if (!_isCollapsed)
-                {
-                    spriteBatch.Draw(
-                        pixel,
-                        new Rectangle(bounds.X + 1, headerRect.Bottom - 1, Math.Max(0, bounds.Width - 2), 1),
-                        MobileDividerColor);
-                }
-
-                // Dark blue drag/toggle bar at top with subtle border and centered arrow (no "Chat" title)
-                DrawThinBorder(spriteBatch, pixel, bounds, MobileBorderColor);
 
                 int cx = headerRect.Center.X;
                 int cy = headerRect.Center.Y;
@@ -738,11 +758,10 @@ namespace Client.Main.Controls.UI
                     var txtCol = GetMessageColor(msg.Type);
                     var bgCol = GetMessageBackgroundColor(msg.Type, _showFrame || _mobileLayoutEnabled);
 
-                    // Draw message background if any
+                    // Draw message background if any (cached width avoids per-frame MeasureString cost)
                     if (!_mobileLayoutEnabled && bgCol.A > 0)
                     {
-                        // MeasureString can be slow, consider caching or estimating
-                        float textWidth = font.MeasureString(text).X * _fontScale;
+                        float textWidth = MeasureWidthCached(font, text) * _fontScale;
                         float bgWidth = Math.Min(clientWidth, textWidth);
                         spriteBatch.Draw(pixel,
                                 new Rectangle((int)textPos.X, (int)textPos.Y, (int)bgWidth, (int)_lineHeight),
@@ -750,8 +769,7 @@ namespace Client.Main.Controls.UI
                     }
                     else if (_mobileLayoutEnabled && msg.Type != MessageType.Chat && msg.Type != MessageType.System && msg.Type != MessageType.Error && msg.Type != MessageType.Info && bgCol.A > 0)
                     {
-                        // Keep pill background only for bright-background/black-text message types (whisper/party/guild/union/gens/GM)
-                        float textWidth = font.MeasureString(text).X * _fontScale;
+                        float textWidth = MeasureWidthCached(font, text) * _fontScale;
                         float bgWidth = Math.Min(clientWidth, textWidth);
                         spriteBatch.Draw(pixel,
                                 new Rectangle((int)textPos.X, (int)textPos.Y, (int)bgWidth, (int)_lineHeight),
@@ -1085,9 +1103,9 @@ namespace Client.Main.Controls.UI
             switch (type)
             {
                 case MessageType.Whisper: return Color.Black;
-                case MessageType.System: return _mobileLayoutEnabled ? new Color(80, 165, 255) : new Color(100, 150, 255);
+                case MessageType.System: return _mobileLayoutEnabled ? MobileHudTheme.ChatTextSystem : new Color(100, 150, 255);
                 case MessageType.Error: return new Color(255, 30, 0);
-                case MessageType.Chat: return _mobileLayoutEnabled ? Color.White : new Color(205, 220, 239);
+                case MessageType.Chat: return _mobileLayoutEnabled ? MobileHudTheme.ChatTextPlayer : new Color(205, 220, 239);
                 case MessageType.Party: return Color.Black;
                 case MessageType.Guild: return Color.Black;
                 case MessageType.Union: return Color.Black;

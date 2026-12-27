@@ -35,20 +35,20 @@ using Client.Main.Helpers;
         private const int IconTextureSize = 64;
         private const int ChatIconTextureSize = 128;
 
-        // Precomputed theme colors (premultiplied via Color.FromNonPremultiplied).
-        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(0, 0, 0, 128);
-        private static readonly Color BtnFillAtkNormal = Color.FromNonPremultiplied(0, 0, 0, 128);
-        private static readonly Color BtnFillPressed = Color.FromNonPremultiplied(48, 48, 48, 195);
-        private static readonly Color BtnFillLockActive = Color.FromNonPremultiplied(165, 42, 42, 190);
-        private static readonly Color BtnBorderGray = Color.FromNonPremultiplied(160, 160, 160, 210);
-        private static readonly Color BtnBorderPressed = Color.FromNonPremultiplied(220, 220, 220, 235);
-        private static readonly Color BtnBorderLockActive = Color.FromNonPremultiplied(235, 110, 110, 235);
-        private static readonly Color PlusLabelColor = Color.FromNonPremultiplied(225, 225, 225, 235);
-        private static readonly Color IconColorNormal = Color.FromNonPremultiplied(245, 245, 245, 245);
-        private static readonly Color IconColorPressed = Color.FromNonPremultiplied(255, 255, 255, 255);
-        private static readonly Color CrosshairGold = Color.FromNonPremultiplied(255, 208, 64, 255);
-        private static readonly Color CrosshairGoldActive = Color.FromNonPremultiplied(255, 236, 132, 255);
-        private static readonly Color ChatBubbleShadow = Color.FromNonPremultiplied(0, 0, 0, 115);
+        // Precomputed theme colors from shared MobileHudTheme.
+        private static Color BtnFillNormal => MobileHudTheme.ActionBtnBg;
+        private static Color BtnFillAtkNormal => MobileHudTheme.ActionBtnBg;
+        private static Color BtnFillPressed => MobileHudTheme.ActionBtnBgPressed;
+        private static Color BtnFillLockActive => MobileHudTheme.TargetLockActiveBg;
+        private static Color BtnBorderGray => MobileHudTheme.ActionBtnRing;
+        private static Color BtnBorderPressed => MobileHudTheme.ActionBtnRingPressed;
+        private static Color BtnBorderLockActive => MobileHudTheme.TargetLockActiveRing;
+        private static Color PlusLabelColor => MobileHudTheme.WhiteSoft;
+        private static Color IconColorNormal => MobileHudTheme.WhiteSoft;
+        private static Color IconColorPressed => MobileHudTheme.White;
+        private static Color CrosshairGold => MobileHudTheme.TargetLockIcon;
+        private static Color CrosshairGoldActive => MobileHudTheme.TargetLockIconActive;
+        private static Color ChatBubbleShadow => MobileHudTheme.PanelShadow;
 
         public enum QuickSlotIconType
         {
@@ -298,66 +298,50 @@ using Client.Main.Helpers;
         private static HudLayout ComputeLayout(Vector2 viewSize)
         {
             MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
-            float y2x = MobileHudMetrics.HeightToWidthAspectFactor;
-            float h = viewSize.Y;
 
-            float atkRadiusH = MobileHudMetrics.AtkDiameterHeightRatio * 0.5f;
-            float skillRadiusH = MobileHudMetrics.SkillDiameterHeightRatio * 0.5f;
-            float utilityRadiusH = MobileHudMetrics.UtilityButtonDiameterHeightRatio * 0.5f;
-
-            float minFromRightH = float.MaxValue;
-            float maxFromRightH = float.MinValue;
-            float minFromBottomH = float.MaxValue;
-            float maxFromBottomH = float.MinValue;
-
-            ExtendClusterBounds(AtkFromBottomRight, atkRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(Skill0FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(Skill1FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(Skill2FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(Skill3FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(SwordFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(PageToggleFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-            ExtendClusterBounds(TargetLockFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
-
-            float clusterW = (maxFromRightH - minFromRightH) * h * y2x;
-            float clusterH = (maxFromBottomH - minFromBottomH) * h;
-            float availW = MathF.Max(viewSize.X - safe.Left - safe.Right, 1f);
-            float availH = MathF.Max(viewSize.Y - safe.Top - safe.Bottom, 1f);
-            float scale = MathF.Min(1f, MathF.Min(availW / MathF.Max(clusterW, 1f), availH / MathF.Max(clusterH, 1f)));
-
-            // Shift the cluster minimally inward only if any button edge enters the safe-area margin.
-            float shiftX = MathF.Max(0f, safe.Right - minFromRightH * h * y2x * scale);
-            float shiftY = MathF.Max(0f, safe.Bottom - minFromBottomH * h * scale);
-            float originX = MathF.Max(viewSize.X - shiftX, safe.Left + maxFromRightH * h * y2x * scale);
-            float originY = MathF.Max(viewSize.Y - shiftY, safe.Top + maxFromBottomH * h * scale);
-
-            static CircleButton MakeButton(
-                float ox,
-                float oy,
-                Vector2 fromBottomRightH,
-                float radiusH,
-                float screenH,
-                float aspectX,
-                float s)
+            static CircleButton MakeRefButton(Vector2 vs, float cx, float cy, float diameter, ref float maxRight, ref float maxBottom, ref float minLeft, ref float minTop)
             {
-                float rY = radiusH * screenH * s;
-                float rX = rY * aspectX;
-                Vector2 center = new Vector2(
-                    ox - fromBottomRightH.X * screenH * aspectX * s,
-                    oy - fromBottomRightH.Y * screenH * s);
-                return new CircleButton(center, rX, rY);
+                Vector2 radii = MobileHudMetrics.RefCircleRadii(vs, diameter);
+                Vector2 center = new(MobileHudMetrics.RefX(vs, cx), MobileHudMetrics.RefY(vs, cy));
+                minLeft = MathF.Min(minLeft, center.X - radii.X);
+                maxRight = MathF.Max(maxRight, center.X + radii.X);
+                minTop = MathF.Min(minTop, center.Y - radii.Y);
+                maxBottom = MathF.Max(maxBottom, center.Y + radii.Y);
+                return new CircleButton(center, radii.X, radii.Y);
             }
 
-            var atk = MakeButton(originX, originY, AtkFromBottomRight, atkRadiusH, h, y2x, scale);
-            var skill0 = MakeButton(originX, originY, Skill0FromBottomRight, skillRadiusH, h, y2x, scale);
-            var skill1 = MakeButton(originX, originY, Skill1FromBottomRight, skillRadiusH, h, y2x, scale);
-            var skill2 = MakeButton(originX, originY, Skill2FromBottomRight, skillRadiusH, h, y2x, scale);
-            var skill3 = MakeButton(originX, originY, Skill3FromBottomRight, skillRadiusH, h, y2x, scale);
-            var sword = MakeButton(originX, originY, SwordFromBottomRight, utilityRadiusH, h, y2x, scale);
-            var pageToggle = MakeButton(originX, originY, PageToggleFromBottomRight, utilityRadiusH, h, y2x, scale);
-            var targetLock = MakeButton(originX, originY, TargetLockFromBottomRight, utilityRadiusH, h, y2x, scale);
-            Vector2 targetLockRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.TargetLockRefDiameter);
-            targetLock = new CircleButton(targetLock.Center, targetLockRadii.X * scale, targetLockRadii.Y * scale);
+            float minLeft = float.MaxValue, maxRight = float.MinValue;
+            float minTop = float.MaxValue, maxBottom = float.MinValue;
+
+            var atk = MakeRefButton(viewSize, MobileHudMetrics.AtkRefCenterX, MobileHudMetrics.AtkRefCenterY, MobileHudMetrics.AtkRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill0 = MakeRefButton(viewSize, MobileHudMetrics.Skill0RefCenterX, MobileHudMetrics.Skill0RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill1 = MakeRefButton(viewSize, MobileHudMetrics.Skill1RefCenterX, MobileHudMetrics.Skill1RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill2 = MakeRefButton(viewSize, MobileHudMetrics.Skill2RefCenterX, MobileHudMetrics.Skill2RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill3 = MakeRefButton(viewSize, MobileHudMetrics.Skill3RefCenterX, MobileHudMetrics.Skill3RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var sword = MakeRefButton(viewSize, MobileHudMetrics.SwordRefCenterX, MobileHudMetrics.SwordRefCenterY, MobileHudMetrics.SwordRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var pageToggle = MakeRefButton(viewSize, MobileHudMetrics.PageToggleRefCenterX, MobileHudMetrics.PageToggleRefCenterY, MobileHudMetrics.PageToggleRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var targetLock = MakeRefButton(viewSize, MobileHudMetrics.TargetLockRefCenterX, MobileHudMetrics.TargetLockRefCenterY, MobileHudMetrics.TargetLockRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+
+            // Shift minimally inward only when real TitleSafeArea / edge margin would clip any button.
+            float shiftX = MathF.Min(0f, (viewSize.X - safe.Right) - maxRight);
+            float shiftY = MathF.Min(0f, (viewSize.Y - safe.Bottom) - maxBottom);
+            if (minLeft + shiftX < safe.Left)
+                shiftX += safe.Left - (minLeft + shiftX);
+            if (minTop + shiftY < safe.Top)
+                shiftY += safe.Top - (minTop + shiftY);
+
+            if (shiftX != 0f || shiftY != 0f)
+            {
+                Vector2 delta = new(shiftX, shiftY);
+                atk = new CircleButton(atk.Center + delta, atk.RadiusX, atk.RadiusY);
+                skill0 = new CircleButton(skill0.Center + delta, skill0.RadiusX, skill0.RadiusY);
+                skill1 = new CircleButton(skill1.Center + delta, skill1.RadiusX, skill1.RadiusY);
+                skill2 = new CircleButton(skill2.Center + delta, skill2.RadiusX, skill2.RadiusY);
+                skill3 = new CircleButton(skill3.Center + delta, skill3.RadiusX, skill3.RadiusY);
+                sword = new CircleButton(sword.Center + delta, sword.RadiusX, sword.RadiusY);
+                pageToggle = new CircleButton(pageToggle.Center + delta, pageToggle.RadiusX, pageToggle.RadiusY);
+                targetLock = new CircleButton(targetLock.Center + delta, targetLock.RadiusX, targetLock.RadiusY);
+            }
 
             // Left quick-slot bar: 4 square 96x96 potion slots centered at x=232, 362, 493, 623, y=630 on 2778x1284.
             Vector2 slotRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.QuickSlotRefSize);
@@ -1276,27 +1260,27 @@ using Client.Main.Helpers;
                     float u = (nx - ny) * invSqrt2;
                     float v = (nx + ny) * invSqrt2;
 
-                    // Blade body + tapered tip.
+                    // Blade body + tapered tip (bolder silhouette matching reference HUD).
                     float bladeDist = float.MaxValue;
-                    if (v >= -0.10f && v <= 0.80f)
+                    if (v >= -0.10f && v <= 0.86f)
                     {
-                        float halfW = v <= 0.46f
-                            ? 0.115f
-                            : 0.115f * Math.Clamp((0.76f - v) / 0.30f, 0f, 1f);
-                        bladeDist = MathF.Max(MathF.Abs(u) - halfW, MathF.Max(-0.08f - v, v - 0.76f));
+                        float halfW = v <= 0.50f
+                            ? 0.145f
+                            : 0.145f * Math.Clamp((0.84f - v) / 0.34f, 0f, 1f);
+                        bladeDist = MathF.Max(MathF.Abs(u) - halfW, MathF.Max(-0.08f - v, v - 0.84f));
                     }
 
                     // Crossguard.
-                    float guardDist = SdBox(u, v + 0.14f, 0.34f, 0.065f);
+                    float guardDist = SdBox(u, v + 0.14f, 0.40f, 0.08f);
 
                     // Grip / hilt.
-                    float gripDist = SdBox(u, v + 0.38f, 0.068f, 0.19f);
+                    float gripDist = SdBox(u, v + 0.40f, 0.085f, 0.21f);
 
                     // Pommel.
-                    float pommelDist = MathF.Sqrt(u * u + (v + 0.62f) * (v + 0.62f)) - 0.11f;
+                    float pommelDist = MathF.Sqrt(u * u + (v + 0.65f) * (v + 0.65f)) - 0.135f;
 
                     float dist = MathF.Min(MathF.Min(bladeDist, guardDist), MathF.Min(gripDist, pommelDist));
-                    float alpha = Math.Clamp(0.5f - dist * (half * 0.65f), 0f, 1f);
+                    float alpha = Math.Clamp(0.5f - dist * (half * 0.68f), 0f, 1f);
                     if (alpha <= 0f)
                     {
                         pixels[y * size + x] = Color.Transparent;
@@ -1307,7 +1291,7 @@ using Client.Main.Helpers;
                     float shade = 1f;
                     if (bladeDist <= guardDist && bladeDist <= gripDist && bladeDist <= pommelDist)
                     {
-                        shade = u >= 0f ? 1f : 0.80f;
+                        shade = u >= 0f ? 1f : 0.84f;
                     }
 
                     byte rgb = (byte)(alpha * shade * 255f);
@@ -1334,18 +1318,15 @@ using Client.Main.Helpers;
                     float ny = (y - half) / half;
                     float r = MathF.Sqrt(nx * nx + ny * ny);
 
-                    // Outer reticle ring.
-                    float ringDist = MathF.Abs(r - 0.52f) - 0.065f;
+                    // Two concentric rings + 4 cardinal ticks matching reference HUD.
+                    float outerRing = MathF.Abs(r - 0.62f) - 0.055f;
+                    float innerRing = MathF.Abs(r - 0.30f) - 0.050f;
 
-                    // 4 cardinal ticks.
-                    float tickH = SdBox(MathF.Abs(nx) - 0.58f, ny, 0.24f, 0.055f);
-                    float tickV = SdBox(nx, MathF.Abs(ny) - 0.58f, 0.055f, 0.24f);
+                    float tickH = SdBox(MathF.Abs(nx) - 0.64f, ny, 0.22f, 0.050f);
+                    float tickV = SdBox(nx, MathF.Abs(ny) - 0.64f, 0.050f, 0.22f);
 
-                    // Center dot.
-                    float dotDist = r - 0.12f;
-
-                    float dist = MathF.Min(MathF.Min(ringDist, dotDist), MathF.Min(tickH, tickV));
-                    float alpha = Math.Clamp(0.5f - dist * (half * 0.7f), 0f, 1f);
+                    float dist = MathF.Min(MathF.Min(outerRing, innerRing), MathF.Min(tickH, tickV));
+                    float alpha = Math.Clamp(0.5f - dist * (half * 0.72f), 0f, 1f);
                     byte v = (byte)(alpha * 255f);
                     pixels[y * size + x] = new Color(v, v, v, v);
                 }
@@ -1502,7 +1483,7 @@ using Client.Main.Helpers;
                         Vector2 countPos = new Vector2(
                             rect.Right - countSize.X - padX,
                             rect.Bottom - countSize.Y - padY);
-                        Color countColor = count > 0 ? IconColorPressed : new Color(185, 130, 130, 220);
+                        Color countColor = count > 0 ? IconColorPressed : MobileHudTheme.ZeroCountGray;
                         sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                         sb.DrawString(font, countText, countPos, countColor, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                     }
@@ -1538,13 +1519,13 @@ using Client.Main.Helpers;
                 }
             }
 
-            // Large ATK button (10% H, thin ~2px gray ring, black alpha 0.5 fill, ATK text height 36 on 2778x1284)
+            // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
             float atkLabelScale = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.AtkLabelRefHeight) / atkRawHeight;
             DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
 
-            // 4 Skill buttons (10% H, thin ~2px gray ring, black alpha 0.5 fill) arranged in an arc left and above ATK
+            // 4 Skill buttons (d128 on 2778x1284) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
                 CircleButton skBtn = layout.GetSkill(i);
@@ -1558,22 +1539,22 @@ using Client.Main.Helpers;
                     DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f * skScale);
             }
 
-            // Sword button (7% H, thin ~2px gray ring, black alpha 0.5 fill) to the right of ATK
+            // Sword button (d91 at 2699,938 on 2778x1284) to the right of ATK
             bool swordActive = _activeSwordTouchId != null;
             DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.64f, swordActive ? IconColorPressed : IconColorNormal);
+            DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.72f, swordActive ? IconColorPressed : IconColorNormal);
 
-            // Page toggle button (7% H, thin ~2px gray ring, "1/2" / "2/2") below ATK
+            // Page toggle button (d90 at 2456,1183 on 2778x1284, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
             float pageScale = layout.PageToggle.RadiusY / 22f;
             DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
             DrawCenteredLabel(sb, font, in layout.PageToggle, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, 0.34f * pageScale);
 
-            // Target lock button (d90 on 2778x1284, thin ~2px gray ring, large gold crosshair icon)
+            // Target lock button (d91 at 2638,1119 on 2778x1284, same size as Sword, gold 2-ring crosshair)
             Color lockFill = _targetLockActive ? BtnFillLockActive : BtnFillNormal;
             Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGray;
             DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.78f, _targetLockActive ? CrosshairGoldActive : CrosshairGold);
+            DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.84f, _targetLockActive ? CrosshairGoldActive : CrosshairGold);
 
             // Borderless floating chat icon (2 white speech bubbles, d110 at 2606,569 on 2778x1284)
             bool chatPressedOrActive = _activeChatTouchId != null || _chatActive;

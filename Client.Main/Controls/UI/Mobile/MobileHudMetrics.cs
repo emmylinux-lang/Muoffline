@@ -57,10 +57,10 @@ namespace Client.Main.Controls.UI.Mobile
         public const float HelperBoxRefWidth = 1320f - 1148f;
         public const float HelperBoxRefHeight = 126f - 40f;
 
-        // Five menu buttons (92x94 each) spanning x=1725..2285 (gap = 25px).
+        // Five menu buttons (94x94 each) spanning x=1725..2285.
         public const float MenuRefStartX = 1725f;
         public const float MenuRefEndX = 2285f;
-        public const float MenuRefBtnWidth = 92f;
+        public const float MenuRefBtnWidth = 94f;
         public const float MenuRefBtnHeight = 94f;
         public const float MenuRefY = TopUtilityCenterYRef - MenuRefBtnHeight * 0.5f; // 36f -> center 83f
 
@@ -79,7 +79,7 @@ namespace Client.Main.Controls.UI.Mobile
         public const float MiniMapHeaderRefHeight = MiniMapHeaderRefBottom - MiniMapHeaderRefY; // 91f
         public const float MiniMapBodyRefWidth = 340f;
         public const float MiniMapBodyRefHeight = 272f;
-        public const float MiniMapZoomBtnRefSize = 44f;
+        public const float MiniMapZoomBtnRefSize = 38f;
         public const float MiniMapZoomBtnRefInset = 8f;
 
         // Virtual joystick (diameter 460, knob diameter 155, center 415,933 on 2778x1284).
@@ -93,19 +93,40 @@ namespace Client.Main.Controls.UI.Mobile
         public const float QuickSlotRefCenterY = 630f;
         public static readonly float[] QuickSlotRefCentersX = { 232f, 362f, 493f, 623f };
 
-        // Bottom-right cluster & chat layout constants on 2778x1284 reference.
+        // Bottom-right combat cluster exact centers & diameters on 2778x1284 reference.
+        public const float AtkRefCenterX = 2481f;
+        public const float AtkRefCenterY = 964f;
+        public const float AtkRefDiameter = 128f;
+        public const float SkillRefDiameter = 128f;
+        public const float Skill0RefCenterX = 2294f; // Bottom-left skill slot
+        public const float Skill0RefCenterY = 1082f;
+        public const float Skill1RefCenterX = 2273f; // Mid-left "+"
+        public const float Skill1RefCenterY = 892f;
+        public const float Skill2RefCenterX = 2408f; // Top-left "+"
+        public const float Skill2RefCenterY = 756f;
+        public const float Skill3RefCenterX = 2597f; // Top-right "+"
+        public const float Skill3RefCenterY = 778f;
+        public const float SwordRefCenterX = 2699f;
+        public const float SwordRefCenterY = 938f;
+        public const float SwordRefDiameter = 91f;
+        public const float TargetLockRefCenterX = 2638f;
+        public const float TargetLockRefCenterY = 1119f;
+        public const float TargetLockRefDiameter = 91f;
+        public const float PageToggleRefCenterX = 2456f;
+        public const float PageToggleRefCenterY = 1183f;
+        public const float PageToggleRefDiameter = 90f;
         public const float AtkLabelRefHeight = 36f;
-        public const float TargetLockRefDiameter = 90f;
 
-        // Chat box (x=925..1869, y=952..1284 on 2778x1284) with 24px font height.
-        public const float ChatRefX = 925f;
-        public const float ChatRefRight = 1869f;
+        // Chat box (~930px wide centered at x=932..1862, y=952..1284 on 2778x1284) with narrower ~645px teal header tab.
+        public const float ChatRefX = 932f;
+        public const float ChatRefRight = 1862f;
         public const float ChatRefWidth = ChatRefRight - ChatRefX;
+        public const float ChatHeaderRefWidth = 645f;
         public const float ChatRefY = 952f;
         public const float ChatRefBottom = 1284f;
         public const float ChatRefHeight = ChatRefBottom - ChatRefY;
         public const float ChatFontRefHeight = 24f;
-        public const float ChatHeaderRefHeight = 34f;
+        public const float ChatHeaderRefHeight = 32f;
 
         // Floating chat button (2 white speech bubbles, d=110, center 2606,569 on 2778x1284).
         public const float ChatBtnRefCenterX = 2606f;
@@ -119,11 +140,12 @@ namespace Client.Main.Controls.UI.Mobile
         // Visual model scale multiplier for players, NPCs, and humanoid monsters on mobile.
         public const float WalkerVisualScale = 1.4f;
 
-        // Minimum landscape safe-area margins as fractions of screen size (used when TitleSafeArea is full-screen).
-        private const float MinSafeLeftWidthRatio = 0.04f;
-        private const float MinSafeRightWidthRatio = 0.04f;
-        private const float MinSafeTopHeightRatio = 0.025f;
-        private const float MinSafeBottomHeightRatio = 0.04f;
+        // Minimal fallback edge margins when Viewport.TitleSafeArea equals the full screen.
+        // Real device notch/home-indicator insets are applied automatically via TitleSafeArea.
+        private const float MinSafeLeftWidthRatio = 0.005f;
+        private const float MinSafeRightWidthRatio = 0.005f;
+        private const float MinSafeTopHeightRatio = 0.008f;
+        private const float MinSafeBottomHeightRatio = 0.006f;
 
         public readonly struct SafeInsets
         {

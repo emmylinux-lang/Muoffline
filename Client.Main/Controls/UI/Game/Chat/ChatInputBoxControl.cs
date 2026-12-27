@@ -695,10 +695,117 @@ namespace Client.Main.Controls.UI
             yield return _transparencyButton;
         }
 
+        private static Texture2D _mobilePanelTex;
+        private static Texture2D _mobileBtnTex;
+        private static GraphicsDevice _mobileTexDevice;
+        private static readonly string[] s_mobileBtnGlyphs = { "N", "P", "G", "Gn", "W", "S", "C", "F", "Sz", "A" };
+
+        private static void EnsureMobileTextures(GraphicsDevice gd)
+        {
+            if (gd == null || gd.IsDisposed)
+                return;
+
+            if (_mobileTexDevice == gd &&
+                _mobilePanelTex != null && !_mobilePanelTex.IsDisposed &&
+                _mobileBtnTex != null && !_mobileBtnTex.IsDisposed)
+            {
+                return;
+            }
+
+            _mobilePanelTex?.Dispose();
+            _mobileBtnTex?.Dispose();
+            _mobilePanelTex = Client.Main.Controls.UI.Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 128, 48, 8f);
+            _mobileBtnTex = Client.Main.Controls.UI.Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
+            _mobileTexDevice = gd;
+        }
+
         private static void DrawDisabledOverlay(SpriteControl btn)
         {
             var sb = GraphicsManager.Instance.Sprite;
             sb.Draw(GraphicsManager.Instance.Pixel, btn.DisplayRectangle, Color.Black * 0.55f);
+        }
+
+        private void DrawMobileToolbar(GameTime gameTime, SpriteBatch sb, Texture2D pixel, SpriteFont font)
+        {
+            Rectangle frame = DisplayRectangle;
+            if (_mobilePanelTex != null)
+                sb.Draw(_mobilePanelTex, frame, Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBg);
+            else
+                sb.Draw(pixel, frame, Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBg);
+
+            // Draw rounded flat toolbar buttons with gold highlight for active states.
+            int idx = 0;
+            foreach (var btn in GetAllButtons())
+            {
+                if (btn == null || !btn.Visible)
+                {
+                    idx++;
+                    continue;
+                }
+
+                bool active = idx switch
+                {
+                    0 => _currentInputType == InputMessageType.Chat,
+                    1 => _currentInputType == InputMessageType.Party,
+                    2 => _currentInputType == InputMessageType.Guild,
+                    3 => _currentInputType == InputMessageType.Gens,
+                    4 => _isWhisperLocked,
+                    5 => _chatLogWindowRef.IsSysMsgVisible,
+                    6 => _chatLogWindowRef.IsChatLogVisible,
+                    7 => _chatLogWindowRef.IsFrameVisible,
+                    _ => false
+                };
+
+                Rectangle r = btn.DisplayRectangle;
+                var inset = new Rectangle(r.X + 1, r.Y + 1, Math.Max(4, r.Width - 2), Math.Max(4, r.Height - 2));
+                Color bg = active
+                    ? Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBgActive
+                    : Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg;
+                Color fg = active
+                    ? Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText
+                    : Client.Main.Controls.UI.Mobile.MobileHudTheme.MutedGray;
+
+                if (_mobileBtnTex != null)
+                    sb.Draw(_mobileBtnTex, inset, bg);
+                else
+                    sb.Draw(pixel, inset, bg);
+
+                if (font != null && (uint)idx < (uint)s_mobileBtnGlyphs.Length)
+                {
+                    string glyph = s_mobileBtnGlyphs[idx];
+                    float scale = 0.40f;
+                    Vector2 sz = font.MeasureString(glyph) * scale;
+                    Vector2 pos = new(inset.X + (inset.Width - sz.X) * 0.5f, inset.Y + (inset.Height - sz.Y) * 0.5f);
+                    sb.DrawString(font, glyph, pos, fg, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                }
+
+                idx++;
+            }
+
+            // Rounded input field backdrops + subtle gold bottom line when focused.
+            if (_chatInput != null && _chatInput.Visible)
+            {
+                Rectangle ci = _chatInput.DisplayRectangle;
+                if (_mobileBtnTex != null)
+                    sb.Draw(_mobileBtnTex, ci, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
+                else
+                    sb.Draw(pixel, ci, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
+                if (Scene?.FocusControl == _chatInput)
+                    sb.Draw(pixel, new Rectangle(ci.X + 2, ci.Bottom - 1, Math.Max(1, ci.Width - 4), 1), Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText);
+                _chatInput.Draw(gameTime);
+            }
+
+            if (_whisperIdInput != null && _whisperIdInput.Visible)
+            {
+                Rectangle wi = _whisperIdInput.DisplayRectangle;
+                if (_mobileBtnTex != null)
+                    sb.Draw(_mobileBtnTex, wi, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
+                else
+                    sb.Draw(pixel, wi, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
+                if (Scene?.FocusControl == _whisperIdInput)
+                    sb.Draw(pixel, new Rectangle(wi.X + 2, wi.Bottom - 1, Math.Max(1, wi.Width - 4), 1), Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText);
+                _whisperIdInput.Draw(gameTime);
+            }
         }
 
         public override void Draw(GameTime gameTime)
@@ -706,9 +813,16 @@ namespace Client.Main.Controls.UI
             if (!Visible)
                 return;
 
-            base.Draw(gameTime);
-
             var sb = GraphicsManager.Instance.Sprite;
+            var pixel = GraphicsManager.Instance.Pixel;
+            if (Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
+            {
+                EnsureMobileTextures(GraphicsManager.Instance.GraphicsDevice);
+                DrawMobileToolbar(gameTime, sb, pixel, GraphicsManager.Instance.Font);
+                return;
+            }
+
+            base.Draw(gameTime);
 
             for (int i = 0; i < _typeButtons.Length; i++)
             {
@@ -724,7 +838,7 @@ namespace Client.Main.Controls.UI
             if (!_isWhisperSendMode && _whisperIdInput != null)
             {
                 sb.Draw(
-                    GraphicsManager.Instance.Pixel,
+                    pixel,
                     _whisperIdInput.DisplayRectangle,
                     Color.Black * 0.5f);
             }

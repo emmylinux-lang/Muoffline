@@ -429,8 +429,8 @@ namespace Client.Main.Controls.UI.Mobile
         {
             const float apex = 0.84f;
             const float wingPos = 0.72f;
-            const float halfWidth = 0.115f;
-            const float strokeHalf = 0.013f;
+            const float halfWidth = 0.12f;
+            const float strokeHalf = 0.017f;
             float aa = MathF.Max(1.0f / MathF.Max(outerR, 1f), 0.004f);
 
             // Up (^)
@@ -461,16 +461,16 @@ namespace Client.Main.Controls.UI.Mobile
 
             float half = (size - 1) * 0.5f;
             float outerR = half - 1.5f;
-            const float ringThickness = 1.6f;
+            const float ringThickness = 2.0f;
 
-            // Nearly transparent fill, very faint thin border, muted brownish-gold chevrons.
-            const float baseFillAlpha = 0.08f;
-            const float ringGray = 205f;
-            const float ringTargetA = 0.22f;
-            const float arrowR = 186f;
-            const float arrowG = 148f;
-            const float arrowB = 88f;
-            const float arrowTargetA = 0.52f;
+            // Subtle dark translucent base fill, thin muted ring, crisp 4-way muted-gold chevrons.
+            const float baseFillAlpha = 0.10f;
+            const float ringGray = 212f;
+            const float ringTargetA = 0.30f;
+            const float arrowR = 214f;
+            const float arrowG = 178f;
+            const float arrowB = 104f;
+            const float arrowTargetA = 0.78f;
 
             for (int y = 0; y < size; y++)
             {

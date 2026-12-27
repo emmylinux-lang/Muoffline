@@ -35,14 +35,14 @@ namespace Client.Main.Controls.UI.Game.Hud
         private static readonly Color TickDark = Color.FromNonPremultiplied(0, 0, 0, 225);
         private static readonly Color TickLight = Color.FromNonPremultiplied(255, 255, 255, 42);
 
-        // Info strip text & icon colors.
-        private static readonly Color TextPrimary = Color.FromNonPremultiplied(238, 242, 248, 240);
-        private static readonly Color TextMuted = Color.FromNonPremultiplied(190, 200, 214, 225);
+        // Info strip text & icon colors from MobileHudTheme.
+        private static Color TextGold => MobileHudTheme.GoldText;
+        private static Color TextMuted => MobileHudTheme.MutedGray;
         private static readonly Color TextShadow = Color.FromNonPremultiplied(0, 0, 0, 225);
-        private static readonly Color GoodColor = Color.FromNonPremultiplied(92, 224, 120, 245);
-        private static readonly Color WarnColor = Color.FromNonPremultiplied(248, 216, 78, 245);
-        private static readonly Color BadColor = Color.FromNonPremultiplied(242, 92, 74, 245);
-        private static readonly Color OfflineIconColor = Color.FromNonPremultiplied(195, 205, 218, 225);
+        private static Color GoodColor => MobileHudTheme.StatusGood;
+        private static Color WarnColor => MobileHudTheme.StatusWarn;
+        private static Color BadColor => MobileHudTheme.StatusBad;
+        private static Color OfflineIconColor => MobileHudTheme.StatusOfflineIcon;
 
         private static Texture2D? _cachedWifiTexture;
         private static Texture2D? _cachedBatteryTexture;
@@ -56,27 +56,35 @@ namespace Client.Main.Controls.UI.Game.Hud
         // Cached strings avoid per-frame allocations.
         private ushort _lastLevel = ushort.MaxValue;
         private int _lastTenths = -1;
+        private string _lastServerLabel = string.Empty;
         private ulong _lastCurExp = ulong.MaxValue;
         private ulong _lastNeedExp = ulong.MaxValue;
         private int _lastFps = -1;
         private int _lastPingKey = int.MinValue;
+        private int _lastBatteryKey = int.MinValue;
         private int? _pingMs;
+        private string? _serverLabelOverride;
 
         private SpriteFont? _cachedMeasureFont;
         private float _zeroTextHeight;
         private Vector2 _expTextSize;
         private Vector2 _fpsTextSize;
+        private Vector2 _sepTextSize;
         private Vector2 _pingTextSize;
+        private Vector2 _batteryTextSize;
         private Vector2 _rightStatusTextSize;
         private bool _expSizeDirty = true;
         private bool _fpsSizeDirty = true;
         private bool _pingSizeDirty = true;
+        private bool _batterySizeDirty = true;
         private bool _rightStatusSizeDirty = true;
 
         private string _expText = "0 / 100";
-        private string _fpsText = "FPS 0";
-        private string _pingText = " | -- ms";
-        private string _rightStatusText = "S | Lv.1 | 0.0%";
+        private string _fpsText = "0FPS";
+        private const string SepText = " | ";
+        private string _pingText = "--MS";
+        private string _batteryText = string.Empty;
+        private string _rightStatusText = "Lv 1 | 0%";
 
         public ExperienceBarControl(CharacterState characterState)
         {
@@ -117,6 +125,14 @@ namespace Client.Main.Controls.UI.Game.Hud
         public void SetPingMs(int? pingMs)
         {
             _pingMs = pingMs;
+        }
+
+        /// <summary>
+        /// Updates the server prefix shown on the right of the bottom status strip (e.g., "S16" or "Offline").
+        /// </summary>
+        public void SetServerLabel(string? serverLabel)
+        {
+            _serverLabelOverride = serverLabel;
         }
 
         protected override void OnScreenSizeChanged()
@@ -161,15 +177,29 @@ namespace Client.Main.Controls.UI.Game.Hud
                 : MathHelper.Lerp(_displayRatio, _targetRatio, t);
         }
 
+        private string ResolveServerLabel()
+        {
+            if (!string.IsNullOrWhiteSpace(_serverLabelOverride))
+                return _serverLabelOverride!;
+
+            ushort? serverId = MuGame.Network?.SelectedServerId;
+            if (serverId.HasValue)
+                return $"S{serverId.Value}";
+
+            return MuGame.AppSettings?.OfflineMode == true ? "Offline" : "S?";
+        }
+
         private void UpdateCachedTexts(float ratio, ulong curExp, ulong needExp, int fps)
         {
             ushort level = _characterState.Level;
             int tenths = Math.Clamp((int)MathF.Floor(MathHelper.Clamp(ratio, 0f, 1f) * 1000f + 0.0001f), 0, 1000);
-            if (level != _lastLevel || tenths != _lastTenths)
+            string serverLabel = ResolveServerLabel();
+            if (level != _lastLevel || tenths != _lastTenths || !string.Equals(serverLabel, _lastServerLabel, StringComparison.Ordinal))
             {
                 _lastLevel = level;
                 _lastTenths = tenths;
-                _rightStatusText = $"S | Lv.{level} | {tenths / 10}.{tenths % 10}%";
+                _lastServerLabel = serverLabel;
+                _rightStatusText = $"{serverLabel} | Lv {level} | {tenths / 10}.{tenths % 10}%";
                 _rightStatusSizeDirty = true;
             }
 
@@ -184,7 +214,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             if (fps != _lastFps)
             {
                 _lastFps = fps;
-                _fpsText = $"FPS {fps}";
+                _fpsText = $"{fps}FPS";
                 _fpsSizeDirty = true;
             }
 
@@ -192,8 +222,17 @@ namespace Client.Main.Controls.UI.Game.Hud
             if (pingKey != _lastPingKey)
             {
                 _lastPingKey = pingKey;
-                _pingText = _pingMs.HasValue ? $" | {_pingMs.Value} ms" : " | -- ms";
+                _pingText = _pingMs.HasValue ? $"{_pingMs.Value}MS" : "--MS";
                 _pingSizeDirty = true;
+            }
+
+            int? batteryPct = MuGame.PlatformBatteryLevelProvider?.Invoke();
+            int batteryKey = batteryPct.HasValue ? Math.Clamp(batteryPct.Value, 0, 100) : -1;
+            if (batteryKey != _lastBatteryKey)
+            {
+                _lastBatteryKey = batteryKey;
+                _batteryText = batteryKey >= 0 ? $"{batteryKey}%" : string.Empty;
+                _batterySizeDirty = true;
             }
         }
 
@@ -376,16 +415,18 @@ namespace Client.Main.Controls.UI.Game.Hud
                         sb.Draw(pixel, new Rectangle(tickX + 1, innerY, 1, innerH), TickLight * Alpha);
                 }
 
-                // 2. Bottom info row right above the EXP bar (all clear of chat x=925..1869 on 2778x1284).
+                // 2. Bottom info row right above the EXP bar (all clear of chat x=932..1862 on 2778x1284).
                 if (font != null)
                 {
                     if (!ReferenceEquals(_cachedMeasureFont, font))
                     {
                         _cachedMeasureFont = font;
                         _zeroTextHeight = font.MeasureString("0").Y;
+                        _sepTextSize = font.MeasureString(SepText);
                         _expSizeDirty = true;
                         _fpsSizeDirty = true;
                         _pingSizeDirty = true;
+                        _batterySizeDirty = true;
                         _rightStatusSizeDirty = true;
                     }
                     if (_expSizeDirty)
@@ -402,6 +443,11 @@ namespace Client.Main.Controls.UI.Game.Hud
                     {
                         _pingTextSize = font.MeasureString(_pingText);
                         _pingSizeDirty = false;
+                    }
+                    if (_batterySizeDirty)
+                    {
+                        _batteryTextSize = string.IsNullOrEmpty(_batteryText) ? Vector2.Zero : font.MeasureString(_batteryText);
+                        _batterySizeDirty = false;
                     }
                     if (_rightStatusSizeDirty)
                     {
@@ -422,42 +468,48 @@ namespace Client.Main.Controls.UI.Game.Hud
 
                     float padX = isMobile ? MobileHudMetrics.RefX(viewSize, 18f) : EDGE_PAD_X;
 
-                    // Left: current / next level EXP
+                    // Left: current / next level EXP (bold gold)
                     Vector2 expSize = _expTextSize * scale;
                     Vector2 expPos = new(padX, stripTop + (stripH - expSize.Y) * 0.5f);
-                    DrawShadowedText(sb, font, _expText, expPos, TextPrimary, scale, Alpha);
+                    DrawShadowedText(sb, font, _expText, expPos, TextGold, scale, Alpha);
+                    DrawShadowedText(sb, font, _expText, expPos + new Vector2(0.5f, 0f), TextGold, scale, Alpha);
 
-                    // Center-left: "FPS | ms" (anchored at 25% width, left of chat x=925)
+                    // Center-left: "60FPS | 106MS" (FPS green, ping gold)
                     Vector2 fpsSize = _fpsTextSize * scale;
+                    Vector2 sepSize = _sepTextSize * scale;
                     Vector2 pingSize = _pingTextSize * scale;
-                    float fpsTotalW = fpsSize.X + pingSize.X;
+                    float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
                     float fpsCenterX = viewSize.X * 0.25f;
                     float fpsX = MathF.Max(expPos.X + expSize.X + 10f, fpsCenterX - fpsTotalW * 0.5f);
                     float fpsY = stripTop + (stripH - fpsSize.Y) * 0.5f;
                     Color fpsColor = _lastFps >= 50 ? GoodColor : _lastFps >= 30 ? WarnColor : BadColor;
                     DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
-                    DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
+                    DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
+                    DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);
 
-                    // Right: "S | Lv | %"
+                    // Right: "S16 | Lv 1 | 0%" (bold gold)
                     Vector2 rightSize = _rightStatusTextSize * scale;
                     Vector2 rightPos = new(
                         MathF.Max(0f, viewSize.X - padX - rightSize.X),
                         stripTop + (stripH - rightSize.Y) * 0.5f);
-                    DrawShadowedText(sb, font, _rightStatusText, rightPos, TextPrimary, scale, Alpha);
+                    DrawShadowedText(sb, font, _rightStatusText, rightPos, TextGold, scale, Alpha);
+                    DrawShadowedText(sb, font, _rightStatusText, rightPos + new Vector2(0.5f, 0f), TextGold, scale, Alpha);
 
-                    // Center-right: WiFi + Battery icons (anchored at 75% width, right of chat x=1869)
-                    int iconH = Math.Max(10, (int)MathF.Round(stripH * 0.72f));
+                    // Center-right: larger green WiFi + Battery icons + battery % (anchored at 75% width, right of chat x=1862)
+                    int iconH = Math.Max(12, (int)MathF.Round(stripH * 0.88f));
                     int iconW = isMobile
-                        ? Math.Max(10, (int)MathF.Round(iconH * MobileHudMetrics.HeightToWidthAspectFactor))
+                        ? Math.Max(12, (int)MathF.Round(iconH * MobileHudMetrics.HeightToWidthAspectFactor))
                         : iconH;
-                    int iconGap = Math.Max(4, (int)MathF.Round(iconW * 0.45f));
-                    int iconsTotalW = iconW * 2 + iconGap;
-                    float iconsCenterX = viewSize.X * 0.75f;
+                    int iconGap = Math.Max(5, (int)MathF.Round(iconW * 0.45f));
+                    Vector2 battTextSize = _batteryTextSize * scale;
+                    int battTextGap = battTextSize.X > 0f ? Math.Max(4, iconGap / 2) : 0;
+                    int iconsTotalW = iconW * 2 + iconGap + battTextGap + (int)MathF.Ceiling(battTextSize.X);
+                    float iconsCenterX = viewSize.X * 0.72f;
                     int iconsX = (int)MathF.Round(MathF.Min(rightPos.X - iconsTotalW - 10f, iconsCenterX - iconsTotalW * 0.5f));
                     int iconsY = (int)MathF.Round(stripTop + (stripH - iconH) * 0.5f);
 
                     Color wifiTint = !_pingMs.HasValue
-                        ? OfflineIconColor
+                        ? GoodColor
                         : _pingMs.Value < 120
                             ? GoodColor
                             : _pingMs.Value < 250
@@ -468,6 +520,13 @@ namespace Client.Main.Controls.UI.Game.Hud
                         sb.Draw(_cachedWifiTexture, new Rectangle(iconsX, iconsY, iconW, iconH), wifiTint * Alpha);
                     if (_cachedBatteryTexture != null)
                         sb.Draw(_cachedBatteryTexture, new Rectangle(iconsX + iconW + iconGap, iconsY, iconW, iconH), GoodColor * Alpha);
+                    if (!string.IsNullOrEmpty(_batteryText))
+                    {
+                        Vector2 battPos = new(
+                            iconsX + iconW * 2 + iconGap + battTextGap,
+                            stripTop + (stripH - battTextSize.Y) * 0.5f);
+                        DrawShadowedText(sb, font, _batteryText, battPos, GoodColor, scale, Alpha);
+                    }
                 }
             }
             finally
