@@ -109,11 +109,50 @@ namespace Client.Main.Controls.UI.Game.Hud
             BorderColor = Color.Transparent;
             BorderThickness = 0;
 
+            ApplyMobileLayoutIfNeeded();
             SyncFromState(snap: true);
+        }
+
+        /// <summary>
+        /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile (15% screen width, inside safe area).
+        /// </summary>
+        public static Rectangle ComputeMobileBounds(Point virtualSize)
+        {
+            Vector2 viewSize = virtualSize.ToVector2();
+            Mobile.MobileHudMetrics.SafeInsets safe = Mobile.MobileHudMetrics.GetSafeInsets(viewSize);
+            int width = Math.Max(120, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.StatusHudWidthRatio));
+            float scale = width / (float)HUD_WIDTH;
+            int height = Math.Max(36, (int)MathF.Round(HUD_HEIGHT * scale));
+            return new Rectangle(
+                (int)MathF.Round(safe.Left),
+                (int)MathF.Round(safe.Top),
+                width,
+                height);
+        }
+
+        private void ApplyMobileLayoutIfNeeded()
+        {
+            if (!Mobile.VirtualJoystickControl.IsSupportedPlatform)
+                return;
+
+            Rectangle bounds = ComputeMobileBounds(UiScaler.VirtualSize);
+            Align = ControlAlign.None;
+            Margin = Margin.Empty;
+            X = bounds.X;
+            Y = bounds.Y;
+            ViewSize = new Point(bounds.Width, bounds.Height);
+            ControlSize = ViewSize;
+        }
+
+        protected override void OnScreenSizeChanged()
+        {
+            base.OnScreenSizeChanged();
+            ApplyMobileLayoutIfNeeded();
         }
 
         public override void Update(GameTime gameTime)
         {
+            ApplyMobileLayoutIfNeeded();
             base.Update(gameTime);
 
             SyncFromState(snap: !_ratiosInitialized);
@@ -214,30 +253,40 @@ namespace Client.Main.Controls.UI.Game.Hud
             try
             {
                 Rectangle frame = DisplayRectangle;
+                float scale = frame.Width / (float)HUD_WIDTH;
+                bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
+                int pad = isMobile ? Math.Max(3, (int)MathF.Round(PADDING * scale)) : PADDING;
+                int avatarH = isMobile ? Math.Max(20, frame.Height - pad * 2) : AVATAR_SIZE;
+                int avatarW = isMobile
+                    ? Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor))
+                    : AVATAR_SIZE;
+                int barGap = isMobile ? Math.Max(1, (int)MathF.Round(BAR_GAP * scale)) : BAR_GAP;
+                int barH = isMobile ? Math.Max(8, (avatarH - barGap * 2) / 3) : BAR_HEIGHT;
+                int barX = frame.X + pad + avatarW + pad;
+                int barW = Math.Max(20, frame.Right - pad - barX);
+                int barY = frame.Y + pad + Math.Max(0, (avatarH - (barH * 3 + barGap * 2)) / 2);
+
                 DrawFrame(sb, pixel, frame);
 
-                var avatarRect = new Rectangle(frame.X + PADDING, frame.Y + PADDING, AVATAR_SIZE, AVATAR_SIZE);
-                DrawAvatarBox(sb, pixel, avatarRect);
-
-                int barX = frame.X + BARS_X;
-                int barY = frame.Y + PADDING;
+                var avatarRect = new Rectangle(frame.X + pad, frame.Y + pad, avatarW, avatarH);
+                DrawAvatarBox(sb, pixel, avatarRect, scale);
 
                 DrawResourceBar(
                     sb, pixel,
-                    new Rectangle(barX, barY, BARS_WIDTH, BAR_HEIGHT),
-                    _hpRatio, _hpText, "HP",
+                    new Rectangle(barX, barY, barW, barH),
+                    _hpRatio, _hpText, "HP", scale,
                     Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight, Theme.HpLabel);
 
                 DrawResourceBar(
                     sb, pixel,
-                    new Rectangle(barX, barY + BAR_HEIGHT + BAR_GAP, BARS_WIDTH, BAR_HEIGHT),
-                    _mpRatio, _mpText, "MP",
+                    new Rectangle(barX, barY + barH + barGap, barW, barH),
+                    _mpRatio, _mpText, "MP", scale,
                     Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight, Theme.MpLabel);
 
                 DrawResourceBar(
                     sb, pixel,
-                    new Rectangle(barX, barY + (BAR_HEIGHT + BAR_GAP) * 2, BARS_WIDTH, BAR_HEIGHT),
-                    _agRatio, _agText, "AG",
+                    new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
+                    _agRatio, _agText, "AG", scale,
                     Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight, Theme.AgLabel);
             }
             finally
@@ -261,10 +310,11 @@ namespace Client.Main.Controls.UI.Game.Hud
             UiDrawHelper.DrawBorder(sb, inner, Theme.BorderInner * Alpha, 1);
 
             // Gold corner accents
-            UiDrawHelper.DrawCornerAccents(sb, frame, Theme.Accent * (0.85f * Alpha), size: 8, thickness: 1);
+            int cornerSize = Math.Max(4, (int)MathF.Round(8f * (frame.Width / (float)HUD_WIDTH)));
+            UiDrawHelper.DrawCornerAccents(sb, frame, Theme.Accent * (0.85f * Alpha), size: cornerSize, thickness: 1);
         }
 
-        private void DrawAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect)
+        private void DrawAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect, float uiScale)
         {
             sb.Draw(pixel, avatarRect, Theme.BorderOuter * Alpha);
 
@@ -273,7 +323,7 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             if (_portraitTexture != null && !_portraitTexture.IsDisposed)
             {
-                var imgRect = new Rectangle(avatarRect.X + 2, avatarRect.Y + 2, AVATAR_INNER_SIZE, AVATAR_INNER_SIZE);
+                var imgRect = new Rectangle(avatarRect.X + 2, avatarRect.Y + 2, Math.Max(1, avatarRect.Width - 4), Math.Max(1, avatarRect.Height - 4));
                 sb.Draw(_portraitTexture, imgRect, Color.White * Alpha);
             }
 
@@ -282,13 +332,13 @@ namespace Client.Main.Controls.UI.Game.Hud
             // Level badge anchored cleanly along bottom inside edge of avatar box
             if (_font != null)
             {
-                const int pillH = 12;
-                var pillRect = new Rectangle(avatarRect.X + 2, avatarRect.Bottom - pillH - 2, avatarRect.Width - 4, pillH);
+                int pillH = Math.Max(9, (int)MathF.Round(12f * uiScale));
+                var pillRect = new Rectangle(avatarRect.X + 2, avatarRect.Bottom - pillH - 2, Math.Max(1, avatarRect.Width - 4), pillH);
                 sb.Draw(pixel, pillRect, Theme.LevelPillBg * Alpha);
 
-                Vector2 textSize = _font.MeasureString(_levelText) * LEVEL_SCALE;
-                float scale = LEVEL_SCALE;
-                float maxTextW = pillRect.Width - 4f;
+                float scale = LEVEL_SCALE * uiScale;
+                Vector2 textSize = _font.MeasureString(_levelText) * scale;
+                float maxTextW = MathF.Max(4f, pillRect.Width - 4f);
                 if (textSize.X > maxTextW && textSize.X > 0f)
                 {
                     scale *= maxTextW / textSize.X;
@@ -311,6 +361,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             float ratio,
             string valueText,
             string tag,
+            float uiScale,
             Color trackColor,
             Color fillTop,
             Color fillBottom,
@@ -341,20 +392,33 @@ namespace Client.Main.Controls.UI.Game.Hud
                 return;
 
             // Left tag ("HP", "MP", "AG")
-            Vector2 tagSize = _font.MeasureString(tag) * TAG_SCALE;
-            Vector2 tagPos = new(inner.X + 4, inner.Y + (inner.Height - tagSize.Y) * 0.5f);
-            sb.DrawString(_font, tag, tagPos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, TAG_SCALE, SpriteEffects.None, 0f);
-            sb.DrawString(_font, tag, tagPos, tagColor * Alpha, 0f, Vector2.Zero, TAG_SCALE, SpriteEffects.None, 0f);
+            float tagScale = TAG_SCALE * uiScale;
+            Vector2 tagSize = _font.MeasureString(tag) * tagScale;
+            float maxTagH = MathF.Max(4f, inner.Height - 1f);
+            if (tagSize.Y > maxTagH && tagSize.Y > 0f)
+            {
+                tagScale *= maxTagH / tagSize.Y;
+                tagSize = _font.MeasureString(tag) * tagScale;
+            }
+            float tagPadX = MathF.Max(2f, 4f * uiScale);
+            Vector2 tagPos = new(inner.X + tagPadX, inner.Y + (inner.Height - tagSize.Y) * 0.5f);
+            sb.DrawString(_font, tag, tagPos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
+            sb.DrawString(_font, tag, tagPos, tagColor * Alpha, 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
 
             // "current / max" centered across remaining bar space
-            float valueAreaX = inner.X + 26f;
-            float valueAreaW = MathF.Max(20f, inner.Right - valueAreaX - 4f);
+            float valueAreaX = tagPos.X + tagSize.X + MathF.Max(2f, 4f * uiScale);
+            float valueAreaW = MathF.Max(12f, inner.Right - valueAreaX - tagPadX);
 
-            float valueScale = VALUE_SCALE;
+            float valueScale = VALUE_SCALE * uiScale;
             Vector2 valueSize = _font.MeasureString(valueText) * valueScale;
             if (valueSize.X > valueAreaW && valueSize.X > 0f)
             {
                 valueScale *= valueAreaW / valueSize.X;
+                valueSize = _font.MeasureString(valueText) * valueScale;
+            }
+            if (valueSize.Y > maxTagH && valueSize.Y > 0f)
+            {
+                valueScale *= maxTagH / valueSize.Y;
                 valueSize = _font.MeasureString(valueText) * valueScale;
             }
 
