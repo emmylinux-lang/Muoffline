@@ -10,10 +10,11 @@ using Microsoft.Xna.Framework.Input.Touch;
 namespace Client.Main.Controls.UI.Mobile
 {
 using Client.Main.Controls.UI.Common;
+using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Helpers;
 
     /// <summary>
-    /// Mobile HUD action buttons, skill slots, page toggle, target lock, and left quick-slot bar.
+    /// Mobile HUD action buttons, skill slots, page toggle, target lock, chat button, and left quick-slot bar.
     /// </summary>
     public sealed class MobileHudControl : GameControl
     {
@@ -22,6 +23,10 @@ using Client.Main.Helpers;
         private const float SwordRadius = 25f;
         private const float MiniRadius = 22f;
         private const float ScreenMargin = 20f;
+        private const float ChatGapToCluster = 12f;
+        private const float ChatGapToLog = 12f;
+        private const float ChatBottomMarginAboveExp = 10f;
+        private const float ChatMinWidth = 140f;
 
         // Bottom-right cluster geometry relative to ATK center (0, 0).
         // Guarantees >= 11.56px edge gap between every pair of buttons (strictly > 8px min).
@@ -58,6 +63,7 @@ using Client.Main.Helpers;
         private static Texture2D _cachedThinRingTexture;
         private static Texture2D _cachedSwordTexture;
         private static Texture2D _cachedCrosshairTexture;
+        private static Texture2D _cachedChatIconTexture;
         private static GraphicsDevice _cachedGraphicsDevice;
 
         public event Action AtkPressed;
@@ -65,19 +71,41 @@ using Client.Main.Helpers;
         public event Action SwordPressed;
         public event Action PageTogglePressed;
         public event Action TargetLockPressed;
+        public event Action ChatPressed;
         public event Action<int> LeftQuickSlotPressed;
 
         private int _skillPageIndex;
         private bool _targetLockActive;
+        private bool _chatActive;
         private bool _isAttacking;
         private readonly int?[] _activeSkillTouchIds = new int?[4];
         private int? _activeSwordTouchId;
         private int? _activePageTouchId;
         private int? _activeLockTouchId;
+        private int? _activeChatTouchId;
         private readonly int?[] _activeQuickTouchIds = new int?[4];
 
         public bool TargetLockActive => _targetLockActive;
         public int SkillPageIndex => _skillPageIndex;
+        public bool ChatActive
+        {
+            get => _chatActive;
+            set => _chatActive = value;
+        }
+
+        public readonly struct MobileChatLayout
+        {
+            public readonly int X;
+            public readonly int Width;
+            public readonly int BottomY;
+
+            public MobileChatLayout(int x, int width, int bottomY)
+            {
+                X = x;
+                Width = width;
+                BottomY = bottomY;
+            }
+        }
 
         private readonly struct CircleButton
         {
@@ -116,6 +144,8 @@ using Client.Main.Helpers;
             public readonly CircleButton Sword;
             public readonly CircleButton PageToggle;
             public readonly CircleButton TargetLock;
+            public readonly CircleButton Chat;
+            public readonly MobileChatLayout ChatArea;
             public readonly Rectangle Quick0;
             public readonly Rectangle Quick1;
             public readonly Rectangle Quick2;
@@ -130,6 +160,8 @@ using Client.Main.Helpers;
                 CircleButton sword,
                 CircleButton pageToggle,
                 CircleButton targetLock,
+                CircleButton chat,
+                MobileChatLayout chatArea,
                 Rectangle quick0,
                 Rectangle quick1,
                 Rectangle quick2,
@@ -143,6 +175,8 @@ using Client.Main.Helpers;
                 Sword = sword;
                 PageToggle = pageToggle;
                 TargetLock = targetLock;
+                Chat = chat;
+                ChatArea = chatArea;
                 Quick0 = quick0;
                 Quick1 = quick1;
                 Quick2 = quick2;
@@ -242,7 +276,8 @@ using Client.Main.Helpers;
             float joystickCenterX = 56f + 78f;
             float joystickTopY = viewSize.Y - 56f - (78f * 2f);
             float quickBarY = joystickTopY - QuickSlotSize - 14f;
-            float quickBarStartX = joystickCenterX - ((QuickSlotSize * 4f + QuickSlotSpacing * 3f) / 2f) + (QuickSlotSize / 2f);
+            float quickBarW = QuickSlotSize * 4f + QuickSlotSpacing * 3f;
+            float quickBarStartX = joystickCenterX - (quickBarW / 2f) + (QuickSlotSize / 2f);
             int slotSz = (int)QuickSlotSize;
             int slotTop = (int)(quickBarY - QuickSlotSize * 0.5f);
 
@@ -251,9 +286,69 @@ using Client.Main.Helpers;
             var quick2 = new Rectangle((int)(quickBarStartX + 2 * (QuickSlotSize + QuickSlotSpacing) - QuickSlotSize * 0.5f), slotTop, slotSz, slotSz);
             var quick3 = new Rectangle((int)(quickBarStartX + 3 * (QuickSlotSize + QuickSlotSpacing) - QuickSlotSize * 0.5f), slotTop, slotSz, slotSz);
 
+            // Bottom-center chat log + circular chat button on its right, guaranteed clear of joystick and right cluster.
+            float joystickHitRight = joystickCenterX + 78f * 1.25f;
+            float leftSafe = MathF.Max(joystickHitRight, quickBarStartX + 3f * (QuickSlotSize + QuickSlotSpacing) + QuickSlotSize * 0.5f) + ChatGapToCluster;
+            float rightClusterLeft = atkCenter.X + minX * scale;
+            float rightSafe = rightClusterLeft - ChatGapToCluster;
+            float bottomY = viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp;
+
+            float chatRadius = MiniRadius * scale;
+            float chatDiameter = chatRadius * 2f;
+            float maxChatW = MathF.Max(ChatMinWidth, rightSafe - leftSafe - ChatGapToLog - chatDiameter);
+            float chatW = Math.Clamp(MathF.Round(viewSize.X / 3f), MathF.Min(ChatMinWidth, maxChatW), maxChatW);
+            float chatX = MathF.Round((viewSize.X - chatW) * 0.5f);
+            float maxChatX = rightSafe - chatDiameter - ChatGapToLog - chatW;
+            chatX = MathF.Max(leftSafe, MathF.Min(chatX, maxChatX));
+
+            var chatArea = new MobileChatLayout((int)MathF.Round(chatX), (int)MathF.Round(chatW), (int)MathF.Round(bottomY));
+            var chatBtn = new CircleButton(
+                new Vector2(chatArea.X + chatArea.Width + ChatGapToLog + chatRadius, bottomY - chatRadius),
+                chatRadius);
+
             return new HudLayout(
-                atk, skill0, skill1, skill2, skill3, sword, pageToggle, targetLock,
+                atk, skill0, skill1, skill2, skill3, sword, pageToggle, targetLock, chatBtn, chatArea,
                 quick0, quick1, quick2, quick3);
+        }
+
+        /// <summary>
+        /// Returns the bottom-center mobile chat log anchor guaranteed clear of the joystick and right button cluster.
+        /// </summary>
+        public static MobileChatLayout ComputeMobileChatLayout(Vector2 viewSize)
+        {
+            return ComputeLayout(viewSize).ChatArea;
+        }
+
+        /// <summary>
+        /// Returns true if the raw screen coordinate hits any mobile HUD button or quick slot.
+        /// </summary>
+        public bool ShouldConsumeScreenPoint(Vector2 screenPoint)
+        {
+            if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
+                return false;
+
+            Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+            HudLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            bool atkHit = false;
+            Span<bool> skillHits = stackalloc bool[4];
+            bool swordHit = false;
+            bool pageHit = false;
+            bool lockHit = false;
+            bool chatHit = false;
+            Span<bool> quickHits = stackalloc bool[4];
+
+            TestPointerHits(vPos, in layout, ref atkHit, skillHits, ref swordHit, ref pageHit, ref lockHit, ref chatHit, quickHits);
+
+            if (atkHit || swordHit || pageHit || lockHit || chatHit)
+                return true;
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (skillHits[i] || quickHits[i])
+                    return true;
+            }
+
+            return false;
         }
 
         private static void TestPointerHits(
@@ -264,6 +359,7 @@ using Client.Main.Helpers;
             ref bool swordHit,
             ref bool pageHit,
             ref bool lockHit,
+            ref bool chatHit,
             Span<bool> quickHits)
         {
             if (layout.Atk.Contains(vPos))
@@ -283,6 +379,9 @@ using Client.Main.Helpers;
 
             if (layout.TargetLock.Contains(vPos))
                 lockHit = true;
+
+            if (layout.Chat.Contains(vPos))
+                chatHit = true;
 
             int px = (int)vPos.X;
             int py = (int)vPos.Y;
@@ -312,6 +411,7 @@ using Client.Main.Helpers;
             bool swordHitThisFrame = false;
             bool pageHitThisFrame = false;
             bool lockHitThisFrame = false;
+            bool chatHitThisFrame = false;
             Span<bool> quickHits = stackalloc bool[4];
 
             foreach (var touch in touches)
@@ -320,13 +420,13 @@ using Client.Main.Helpers;
                     continue;
 
                 Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                TestPointerHits(vPos, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, quickHits);
+                TestPointerHits(vPos, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, ref chatHitThisFrame, quickHits);
             }
 
             if (touches.Count == 0 && mouseLeft)
             {
                 Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                TestPointerHits(mouseVirt, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, quickHits);
+                TestPointerHits(mouseVirt, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, ref chatHitThisFrame, quickHits);
             }
 
             _isAttacking = atkHitThisFrame;
@@ -378,6 +478,16 @@ using Client.Main.Helpers;
                 _activeLockTouchId = null;
             }
 
+            if (chatHitThisFrame && _activeChatTouchId == null)
+            {
+                _activeChatTouchId = 1;
+                ChatPressed?.Invoke();
+            }
+            else if (!chatHitThisFrame)
+            {
+                _activeChatTouchId = null;
+            }
+
             for (int i = 0; i < 4; i++)
             {
                 if (quickHits[i] && _activeQuickTouchIds[i] == null)
@@ -403,7 +513,8 @@ using Client.Main.Helpers;
                 _cachedThickRingTexture != null && !_cachedThickRingTexture.IsDisposed &&
                 _cachedThinRingTexture != null && !_cachedThinRingTexture.IsDisposed &&
                 _cachedSwordTexture != null && !_cachedSwordTexture.IsDisposed &&
-                _cachedCrosshairTexture != null && !_cachedCrosshairTexture.IsDisposed)
+                _cachedCrosshairTexture != null && !_cachedCrosshairTexture.IsDisposed &&
+                _cachedChatIconTexture != null && !_cachedChatIconTexture.IsDisposed)
             {
                 return;
             }
@@ -414,6 +525,7 @@ using Client.Main.Helpers;
             _cachedThinRingTexture?.Dispose();
             _cachedSwordTexture?.Dispose();
             _cachedCrosshairTexture?.Dispose();
+            _cachedChatIconTexture?.Dispose();
 
             _cachedSlotTexture = CreateRoundedSlotTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
@@ -421,7 +533,56 @@ using Client.Main.Helpers;
             _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 8.5f);
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
+            _cachedChatIconTexture = CreateChatIconTexture(device, IconTextureSize);
             _cachedGraphicsDevice = device;
+        }
+
+        private static Texture2D CreateChatIconTexture(GraphicsDevice device, int size)
+        {
+            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
+            var pixels = new Color[size * size];
+            float half = (size - 1) * 0.5f;
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = (x - half) / half;
+                    float ny = (y - half) / half;
+
+                    // Rounded speech bubble body centered slightly above origin.
+                    float bubbleDist = SdBox(nx, ny + 0.08f, 0.44f, 0.30f) - 0.22f;
+
+                    // Simple bottom-left triangular tail pointing down-left.
+                    float tailDist = float.MaxValue;
+                    if (ny >= 0.28f && ny <= 0.68f)
+                    {
+                        float t = (ny - 0.28f) / 0.40f;
+                        float left = MathHelper.Lerp(-0.36f, -0.44f, t);
+                        float right = MathHelper.Lerp(-0.04f, -0.44f, t);
+                        float dx = MathF.Max(left - nx, nx - right);
+                        tailDist = MathF.Max(dx, MathF.Max(0.28f - ny, ny - 0.68f));
+                    }
+
+                    float bodyDist = MathF.Min(bubbleDist, tailDist);
+
+                    // 3 subtle dot cutouts inside the bubble.
+                    float d0 = MathF.Sqrt((nx + 0.26f) * (nx + 0.26f) + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
+                    float d1 = MathF.Sqrt(nx * nx + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
+                    float d2 = MathF.Sqrt((nx - 0.26f) * (nx - 0.26f) + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
+                    float dotsDist = MathF.Min(d0, MathF.Min(d1, d2));
+
+                    float alpha = Math.Clamp(0.5f - bodyDist * (half * 0.7f), 0f, 1f);
+                    float dotCutout = Math.Clamp(0.5f - dotsDist * (half * 0.7f), 0f, 1f);
+                    alpha *= (1f - dotCutout);
+
+                    byte v = (byte)(alpha * 255f);
+                    pixels[y * size + x] = new Color(v, v, v, v);
+                }
+            }
+
+            texture.SetData(pixels);
+            return texture;
         }
 
         private static Texture2D CreateRoundedSlotTexture(GraphicsDevice device)
@@ -760,6 +921,11 @@ using Client.Main.Helpers;
             Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGold;
             DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
             DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.64f, _targetLockActive ? IconColorPressed : IconColorNormal);
+
+            // Circular chat button on the right side of the bottom-center chat log
+            bool chatPressedOrActive = _activeChatTouchId != null || _chatActive;
+            DrawRoundButton(sb, in layout.Chat, chatPressedOrActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
+            DrawCenteredIcon(sb, _cachedChatIconTexture, in layout.Chat, 0.60f, chatPressedOrActive ? IconColorPressed : IconColorNormal);
         }
     }
 }

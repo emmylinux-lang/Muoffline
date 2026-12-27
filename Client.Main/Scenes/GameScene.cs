@@ -208,6 +208,11 @@ namespace Client.Main.Scenes
                     else if (slotIndex == 3) // Slot 3: R action
                         _logger?.LogInformation("Quick slot 3 (R action) triggered");
                 };
+                _mobileHud.ChatPressed += OnMobileChatPressed;
+
+                var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
+                _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false);
+                UpdateMobileChatPositions();
             }
 
 
@@ -560,6 +565,10 @@ namespace Client.Main.Scenes
             }
 
             _virtualJoystick?.ProcessTouchInput();
+            if (_mobileHud != null)
+            {
+                UpdateMobileChatPositions();
+            }
 
             var currentKeyboardState = MuGame.Instance.Keyboard;
             var previousKeyboardState = MuGame.Instance.PrevKeyboard;
@@ -639,9 +648,64 @@ namespace Client.Main.Scenes
             }
         }
 
+        private void OnMobileChatPressed()
+        {
+            if (_chatInput == null)
+                return;
+
+            if (_chatInput.Visible)
+                _chatInput.Hide();
+            else
+                _chatInput.Show();
+
+            UpdateMobileChatPositions();
+        }
+
+        private void UpdateMobileChatPositions()
+        {
+            if (_chatLog == null || _mobileHud == null)
+                return;
+
+            var layout = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
+            bool inputVisible = _chatInput?.Visible == true;
+            _mobileHud.ChatActive = inputVisible;
+
+            if (_chatInput != null)
+            {
+                int inputX = (UiScaler.VirtualSize.X - ChatInputBoxControl.CHATBOX_WIDTH) / 2;
+                int inputY = layout.BottomY - ChatInputBoxControl.CHATBOX_HEIGHT;
+                if (_chatInput.X != inputX) _chatInput.X = inputX;
+                if (_chatInput.Y != inputY) _chatInput.Y = inputY;
+            }
+
+            int logBottomY = inputVisible
+                ? layout.BottomY - ChatInputBoxControl.CHATBOX_HEIGHT - 4
+                : layout.BottomY;
+
+            if (_chatLog.X != layout.X) _chatLog.X = layout.X;
+            _chatLog.SetWidth(layout.Width);
+            _chatLog.SetBottomAnchor(logBottomY);
+        }
+
         internal bool ShouldBlockWorldTouchForJoystick(Vector2 screenPoint)
         {
-            return _virtualJoystick != null && _virtualJoystick.ShouldConsumeScreenPoint(screenPoint);
+            if (_virtualJoystick != null && _virtualJoystick.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+
+            if (_mobileHud != null && _mobileHud.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+
+            if (_chatLog != null && _chatLog.MobileLayoutEnabled && _chatLog.ContainsScreenPoint(screenPoint))
+                return true;
+
+            if (_chatInput != null && _chatInput.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (_chatInput.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            return false;
         }
 
         private void UpdateJoystickMovement(GameTime gameTime)

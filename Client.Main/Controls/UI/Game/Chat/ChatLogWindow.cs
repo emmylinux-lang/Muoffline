@@ -3,16 +3,21 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Client.Main.Content;
 using Client.Main.Controllers;
+using Client.Main.Controls.UI.Mobile;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI
 {
     public class ChatLogWindow : UIControl, IUiTexturePreloadable
     {
         public const int CHATLOG_WIDTH = 281;
+        public const int MOBILE_HEADER_HEIGHT = 24;
+        private const int MOBILE_DEFAULT_SHOWING_LINES = 4;
+        private const int MIN_WIDTH = 120;
         private const int MAX_TOTAL_MESSAGES = 200;
         private const int MAX_MESSAGES_PER_TYPE = 200;
         private const int DEFAULT_SHOWING_LINES = 6;
@@ -26,8 +31,17 @@ namespace Client.Main.Controls.UI
         private const int SCROLL_BTN_WIDTH = 15;
         private const int SCROLL_BTN_HEIGHT = 30;
         private const float DEFAULT_BACK_ALPHA = 0.6f;
+        private const float MOBILE_BACK_ALPHA = 0.55f;
         private const int SCROLL_WHEEL_STEP = 120; // standard mouse wheel delta
         private const float LINE_HEIGHT_FALLBACK = 15f;
+
+        private static readonly Color MobileHeaderFill = Color.FromNonPremultiplied(16, 20, 28, 195);
+        private static readonly Color MobileBgFill = Color.FromNonPremultiplied(10, 12, 18, 140);
+        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(212, 175, 85, 130);
+        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(212, 175, 85, 70);
+        private static readonly Color MobileHeaderTextColor = Color.FromNonPremultiplied(228, 202, 132, 235);
+        private static readonly Color MobileToggleIconColor = Color.FromNonPremultiplied(245, 238, 220, 240);
+        private static readonly Color MobileUnreadDotColor = Color.FromNonPremultiplied(235, 192, 72, 255);
 
         // --- UI Textures ---
         private Texture2D _texScrollTop;
@@ -59,6 +73,13 @@ namespace Client.Main.Controls.UI
         private bool _isDraggingScrollbar = false;
         private bool _isDraggingResize = false;
         private float _dragStartOffsetY;
+        private bool _mobileLayoutEnabled;
+        private bool _isCollapsed;
+        private int _mobileBottomY;
+        private bool _hasMobileBottomAnchor;
+        private bool _hasUnreadWhileCollapsed;
+        private int? _activeToggleTouchId;
+        private bool _prevToggleMouseDown;
 
         private Rectangle _scrollBarArea;
         private Rectangle _scrollThumbArea;
@@ -69,6 +90,8 @@ namespace Client.Main.Controls.UI
         public int Width { get; private set; }
         public MessageType CurrentViewType => _currentViewType;
         public int NumberOfShowingLines => _showingLines;
+        public bool MobileLayoutEnabled => _mobileLayoutEnabled;
+        public bool IsCollapsed => _isCollapsed;
         private bool _showFrame; // Internal state for frame visibility
         private bool _isSysMsgVisible = true; // Internal state for system messages
         private bool _isChatLogVisible = true; // Internal state for chat log messages
@@ -187,6 +210,89 @@ namespace Client.Main.Controls.UI
                 UpdateScrollbar();
             }
 
+            if (_mobileLayoutEnabled && _isCollapsed)
+            {
+                _hasUnreadWhileCollapsed = true;
+            }
+        }
+
+        /// <summary>
+        /// Enables mobile-optimized bottom-center layout with translucent background and collapsible header.
+        /// </summary>
+        public void ConfigureMobileLayout(int x, int width, int bottomY, bool startCollapsed = false)
+        {
+            _mobileLayoutEnabled = true;
+            _isCollapsed = startCollapsed;
+            _showingLines = MOBILE_DEFAULT_SHOWING_LINES;
+            _backgroundAlpha = MOBILE_BACK_ALPHA;
+            _mobileBottomY = bottomY;
+            _hasMobileBottomAnchor = true;
+            _hasUnreadWhileCollapsed = false;
+            Width = Math.Max(MIN_WIDTH, width);
+            X = x;
+            UpdateLayout();
+        }
+
+        /// <summary>
+        /// Updates the window width while keeping the bottom edge anchored.
+        /// </summary>
+        public void SetWidth(int width)
+        {
+            int clamped = Math.Max(MIN_WIDTH, width);
+            if (Width == clamped)
+                return;
+
+            Width = clamped;
+            UpdateLayout();
+        }
+
+        /// <summary>
+        /// Pins the bottom edge of the chat log window to the given virtual Y coordinate.
+        /// </summary>
+        public void SetBottomAnchor(int bottomY)
+        {
+            _mobileBottomY = bottomY;
+            _hasMobileBottomAnchor = true;
+            int targetY = bottomY - ViewSize.Y;
+            if (Y != targetY)
+            {
+                Y = targetY;
+                UpdateInteractiveAreas();
+            }
+        }
+
+        /// <summary>
+        /// Collapses or expands the chat log body (used in mobile layout).
+        /// </summary>
+        public void SetCollapsed(bool collapsed)
+        {
+            if (_isCollapsed == collapsed)
+                return;
+
+            _isCollapsed = collapsed;
+            if (!collapsed)
+            {
+                _hasUnreadWhileCollapsed = false;
+                ScrollToBottom();
+            }
+            UpdateLayout();
+        }
+
+        /// <summary>
+        /// Toggles collapsed state of the chat log body.
+        /// </summary>
+        public void ToggleCollapsed() => SetCollapsed(!_isCollapsed);
+
+        /// <summary>
+        /// Returns true if the raw screen coordinate falls inside this window (or its mobile header).
+        /// </summary>
+        public bool ContainsScreenPoint(Vector2 screenPoint)
+        {
+            if (!Visible || Status != GameControlStatus.Ready)
+                return false;
+
+            Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+            return DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
         }
 
         // Add methods to control visibility state if needed (called by ChatInputBoxControl)
@@ -347,11 +453,27 @@ namespace Client.Main.Controls.UI
 
             _hoveredMessageGlobalIndex = -1; // Reset hover state
 
+            if (_mobileLayoutEnabled)
+            {
+                HandleMobileToggleInput();
+                if (_isCollapsed)
+                {
+                    if (DisplayRectangle.Contains(mouse.Position))
+                        Scene?.SetMouseInputConsumed();
+                    return;
+                }
+            }
+
             bool mouseInInteractableArea = DisplayRectangle.Contains(mouse.Position) || (_showFrame && _resizeHandleArea.Contains(mouse.Position));
 
             // --- Mouse Input Handling ---
             if (mouseInInteractableArea || _isDraggingScrollbar || _isDraggingResize)
             {
+                if (_mobileLayoutEnabled && DisplayRectangle.Contains(mouse.Position))
+                {
+                    Scene?.SetMouseInputConsumed();
+                }
+
                 // Mouse wheel (only in main window)
                 if (DisplayRectangle.Contains(mouse.Position) && mouse.ScrollWheelValue != prevMouse.ScrollWheelValue)
                 {
@@ -403,24 +525,138 @@ namespace Client.Main.Controls.UI
             }
         }
 
+        private Rectangle GetMobileHeaderRect()
+        {
+            return new Rectangle(DisplayRectangle.X, DisplayRectangle.Y, DisplayRectangle.Width, MOBILE_HEADER_HEIGHT);
+        }
+
+        private void HandleMobileToggleInput()
+        {
+            Rectangle headerRect = GetMobileHeaderRect();
+            TouchCollection touches = TouchPanel.GetState();
+
+            if (touches.Count > 0)
+            {
+                if (_activeToggleTouchId.HasValue)
+                {
+                    bool stillDown = false;
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        TouchLocation t = touches[i];
+                        if (t.Id == _activeToggleTouchId.Value &&
+                            (t.State == TouchLocationState.Pressed || t.State == TouchLocationState.Moved))
+                        {
+                            stillDown = true;
+                            break;
+                        }
+                    }
+                    if (!stillDown)
+                        _activeToggleTouchId = null;
+                }
+                else
+                {
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        TouchLocation t = touches[i];
+                        if (t.State != TouchLocationState.Pressed)
+                            continue;
+
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(t.Position);
+                        if (headerRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                        {
+                            _activeToggleTouchId = t.Id;
+                            ToggleCollapsed();
+                            Scene?.SetMouseInputConsumed();
+                            break;
+                        }
+                    }
+                }
+                _prevToggleMouseDown = false;
+                return;
+            }
+
+            _activeToggleTouchId = null;
+            MouseState rawMouse = Mouse.GetState();
+            bool mouseDown = rawMouse.LeftButton == ButtonState.Pressed;
+            if (mouseDown && !_prevToggleMouseDown)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(rawMouse.X, rawMouse.Y));
+                if (headerRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                {
+                    ToggleCollapsed();
+                    Scene?.SetMouseInputConsumed();
+                }
+            }
+            _prevToggleMouseDown = mouseDown;
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (Status != GameControlStatus.Ready || !Visible || _font == null)
                 return;
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
+            var pixel = GraphicsManager.Instance.Pixel;
             var currentMsgList = _messages[_currentViewType];
             int totalLinesInView = currentMsgList.Count;
 
-            float startY = DisplayRectangle.Y + WND_TOP_BOTTOM_EDGE;
+            int headerOffset = _mobileLayoutEnabled ? MOBILE_HEADER_HEIGHT : 0;
+            float startY = DisplayRectangle.Y + headerOffset + WND_TOP_BOTTOM_EDGE;
             float startX = DisplayRectangle.X + WND_LEFT_RIGHT_EDGE;
             float clientWidth = CalculateClientWidth();
 
-            // 1. Draw background (only when frame is visible)
-            if (_showFrame)
+            // 1. Draw background
+            if (_mobileLayoutEnabled)
+            {
+                Rectangle bounds = DisplayRectangle;
+                Rectangle headerRect = GetMobileHeaderRect();
+
+                if (!_isCollapsed)
+                {
+                    spriteBatch.Draw(pixel, bounds, MobileBgFill);
+                }
+
+                spriteBatch.Draw(pixel, headerRect, MobileHeaderFill);
+
+                if (!_isCollapsed)
+                {
+                    spriteBatch.Draw(
+                        pixel,
+                        new Rectangle(bounds.X + 1, headerRect.Bottom - 1, Math.Max(0, bounds.Width - 2), 1),
+                        MobileDividerColor);
+                }
+
+                // Subtle gold border around the whole window
+                DrawThinBorder(spriteBatch, pixel, bounds, MobileBorderColor);
+
+                // Header title ("Chat") + optional unread indicator dot when collapsed
+                const float headerTextScale = 0.34f;
+                const string headerTitle = "Chat";
+                Vector2 titleSize = _font.MeasureString(headerTitle) * headerTextScale;
+                Vector2 titlePos = new Vector2(
+                    headerRect.X + 8,
+                    headerRect.Y + (headerRect.Height - titleSize.Y) * 0.5f);
+                spriteBatch.DrawString(_font, headerTitle, titlePos, MobileHeaderTextColor, 0f, Vector2.Zero, headerTextScale, SpriteEffects.None, 0f);
+
+                if (_isCollapsed && _hasUnreadWhileCollapsed)
+                {
+                    int dotX = (int)(titlePos.X + titleSize.X + 6);
+                    int dotY = headerRect.Y + (headerRect.Height - 6) / 2;
+                    spriteBatch.Draw(pixel, new Rectangle(dotX, dotY, 6, 6), MobileUnreadDotColor);
+                }
+
+                // Crisp pixel-drawn chevron indicator on the right (up = expand, down = collapse)
+                int cx = headerRect.Right - 14;
+                int cy = headerRect.Center.Y;
+                DrawMobileChevron(spriteBatch, pixel, cx, cy, pointUp: _isCollapsed, MobileToggleIconColor);
+
+                if (_isCollapsed)
+                    return;
+            }
+            else if (_showFrame)
             {
                 Color bg = new Color(0, 0, 0) * _backgroundAlpha;
-                spriteBatch.Draw(GraphicsManager.Instance.Pixel, DisplayRectangle, bg);
+                spriteBatch.Draw(pixel, DisplayRectangle, bg);
             }
 
             // 2. Draw messages
@@ -442,15 +678,24 @@ namespace Client.Main.Controls.UI
                     var text = msg.DisplayText;
                     var textPos = new Vector2(startX, y);
                     var txtCol = GetMessageColor(msg.Type);
-                    var bgCol = GetMessageBackgroundColor(msg.Type, _showFrame);
+                    var bgCol = GetMessageBackgroundColor(msg.Type, _showFrame || _mobileLayoutEnabled);
 
                     // Draw message background if any
-                    if (bgCol.A > 0)
+                    if (!_mobileLayoutEnabled && bgCol.A > 0)
                     {
                         // MeasureString can be slow, consider caching or estimating
                         float textWidth = font.MeasureString(text).X * _fontScale;
                         float bgWidth = Math.Min(clientWidth, textWidth);
-                        spriteBatch.Draw(GraphicsManager.Instance.Pixel,
+                        spriteBatch.Draw(pixel,
+                                new Rectangle((int)textPos.X, (int)textPos.Y, (int)bgWidth, (int)_lineHeight),
+                                bgCol);
+                    }
+                    else if (_mobileLayoutEnabled && msg.Type != MessageType.Chat && msg.Type != MessageType.System && msg.Type != MessageType.Error && msg.Type != MessageType.Info && bgCol.A > 0)
+                    {
+                        // Keep pill background only for bright-background/black-text message types (whisper/party/guild/union/gens/GM)
+                        float textWidth = font.MeasureString(text).X * _fontScale;
+                        float bgWidth = Math.Min(clientWidth, textWidth);
+                        spriteBatch.Draw(pixel,
                                 new Rectangle((int)textPos.X, (int)textPos.Y, (int)bgWidth, (int)_lineHeight),
                                 bgCol);
                     }
@@ -458,11 +703,10 @@ namespace Client.Main.Controls.UI
                     // Hover effect (only when frame is visible)
                     if (_showFrame && i == _hoveredMessageGlobalIndex)
                     {
-                        // Always draw hover highlight (for testing)
                         var hoverRect = new Rectangle(
                             (int)startX, (int)y,
                             (int)clientWidth, (int)_lineHeight);
-                        spriteBatch.Draw(GraphicsManager.Instance.Pixel, hoverRect, new Color(30, 30, 30, 180));
+                        spriteBatch.Draw(pixel, hoverRect, new Color(30, 30, 30, 180));
                         txtCol = new Color(255, 128, 255); // Hover text color
                     }
 
@@ -478,6 +722,25 @@ namespace Client.Main.Controls.UI
             {
                 DrawScrollbar(spriteBatch);
                 DrawResizeHandle(spriteBatch);
+            }
+        }
+
+        private static void DrawThinBorder(SpriteBatch sb, Texture2D pixel, Rectangle rect, Color color)
+        {
+            sb.Draw(pixel, new Rectangle(rect.X, rect.Y, rect.Width, 1), color);
+            sb.Draw(pixel, new Rectangle(rect.X, rect.Bottom - 1, rect.Width, 1), color);
+            sb.Draw(pixel, new Rectangle(rect.X, rect.Y, 1, rect.Height), color);
+            sb.Draw(pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), color);
+        }
+
+        private static void DrawMobileChevron(SpriteBatch sb, Texture2D pixel, int cx, int cy, bool pointUp, Color color)
+        {
+            // 5-pixel half-span chevron drawn with crisp 2px pixel steps (zero font glyph dependency).
+            for (int i = 0; i <= 4; i++)
+            {
+                int dy = pointUp ? (i - 2) : (2 - i);
+                sb.Draw(pixel, new Rectangle(cx - i, cy + dy, 2, 2), color);
+                sb.Draw(pixel, new Rectangle(cx + i - 1, cy + dy, 2, 2), color);
             }
         }
 
@@ -575,7 +838,8 @@ namespace Client.Main.Controls.UI
             if (_lineHeight <= 0) return;
 
             float clientWidth = CalculateClientWidth();
-            float areaStartY = DisplayRectangle.Y + WND_TOP_BOTTOM_EDGE;
+            int headerOffset = _mobileLayoutEnabled ? MOBILE_HEADER_HEIGHT : 0;
+            float areaStartY = DisplayRectangle.Y + headerOffset + WND_TOP_BOTTOM_EDGE;
             float lineStartX = DisplayRectangle.X + WND_LEFT_RIGHT_EDGE;
 
             var currentMsgList = _messages[_currentViewType];
@@ -647,26 +911,50 @@ namespace Client.Main.Controls.UI
             // --- CHANGE: Remember old height ---
             int oldHeight = ViewSize.Y;
 
-            // Calculate new size based on number of lines
-            int newHeight = (int)(_lineHeight * _showingLines) + WND_TOP_BOTTOM_EDGE * 2;
+            // Calculate new size based on number of lines (or header-only when collapsed on mobile)
+            int newHeight;
+            if (_mobileLayoutEnabled)
+            {
+                newHeight = _isCollapsed
+                    ? MOBILE_HEADER_HEIGHT
+                    : MOBILE_HEADER_HEIGHT + (int)(_lineHeight * _showingLines) + WND_TOP_BOTTOM_EDGE * 2;
+            }
+            else
+            {
+                newHeight = (int)(_lineHeight * _showingLines) + WND_TOP_BOTTOM_EDGE * 2;
+            }
+
             ViewSize = new Point(Width, newHeight);
             ControlSize = ViewSize; // Sync ControlSize
 
-            // --- CHANGE: Calculate height difference ---
-            int deltaHeight = newHeight - oldHeight;
+            if (_hasMobileBottomAnchor)
+            {
+                Y = _mobileBottomY - newHeight;
+            }
+            else
+            {
+                // --- CHANGE: Calculate height difference ---
+                int deltaHeight = newHeight - oldHeight;
 
-            // --- CHANGE: Adjust Y so bottom edge remains fixed ---
-            // If height increased (deltaHeight > 0), move Y up (decrease Y)
-            // If height decreased (deltaHeight < 0), move Y down (increase Y)
-            Y -= deltaHeight; // Adjust upper-edge Y
+                // --- CHANGE: Adjust Y so bottom edge remains fixed ---
+                // If height increased (deltaHeight > 0), move Y up (decrease Y)
+                // If height decreased (deltaHeight < 0), move Y down (increase Y)
+                Y -= deltaHeight; // Adjust upper-edge Y
+            }
 
+            UpdateInteractiveAreas();
+        }
+
+        private void UpdateInteractiveAreas()
+        {
             // --- Update interactive areas (Scrollbar, Resize Handle) ---
             // These calculations already use the updated DisplayRectangle (which accounts for new Y and ViewSize)
-            if (_showFrame)
+            if (_showFrame && !(_mobileLayoutEnabled && _isCollapsed))
             {
+                int headerOffset = _mobileLayoutEnabled ? MOBILE_HEADER_HEIGHT : 0;
                 int scrollX = DisplayRectangle.X + Width - WND_LEFT_RIGHT_EDGE - SCROLL_BAR_WIDTH;
-                int scrollY = DisplayRectangle.Y + WND_TOP_BOTTOM_EDGE;
-                int scrollHeight = DisplayRectangle.Height - WND_TOP_BOTTOM_EDGE * 2;
+                int scrollY = DisplayRectangle.Y + headerOffset + WND_TOP_BOTTOM_EDGE;
+                int scrollHeight = Math.Max(0, DisplayRectangle.Height - headerOffset - WND_TOP_BOTTOM_EDGE * 2);
                 _scrollBarArea = new Rectangle(scrollX, scrollY, SCROLL_BAR_WIDTH, scrollHeight);
 
                 int resizeX = DisplayRectangle.X;
