@@ -119,6 +119,8 @@ namespace Client.Main.Controls.UI.Mobile
 
         public bool SettingsActive { get; set; }
         public bool InventoryActive { get; set; }
+        public bool BatterySaverActive { get; set; }
+        public bool HelperActive { get; set; }
         public bool TopToggleOn
         {
             get => _topToggleOn;
@@ -426,7 +428,7 @@ namespace Client.Main.Controls.UI.Mobile
             MenuLayout layout = ComputeLayout(UiScaler.VirtualSize);
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
 
-            DrawUtilityCircle(sb, pixel, layout.Battery, _cachedBatteryIcon, BatteryGreen, BatteryBorder, _wasPressed[IndexBattery]);
+            DrawUtilityCircle(sb, pixel, layout.Battery, _cachedBatteryIcon, BatteryGreen, BatteryBorder, _wasPressed[IndexBattery] || BatterySaverActive);
             DrawUtilityCircle(sb, pixel, layout.Chest, _cachedChestIcon, ChestGold, ChestBorder, _wasPressed[IndexChest]);
             DrawUtilityCircle(sb, pixel, layout.Calendar, _cachedCalendarIcon, CalendarBlue, CalendarBorder, _wasPressed[IndexCalendar]);
 
@@ -478,16 +480,18 @@ namespace Client.Main.Controls.UI.Mobile
             Rectangle box = layout.HelperBox;
             bool mainPressed = _wasPressed[IndexHelper];
             bool wrenchPressed = _wasPressed[IndexHelperSettings];
+            Color boxFill = HelperActive ? ToggleTrackOn : (mainPressed || wrenchPressed ? HelperFillPressed : HelperFillNormal);
+            Color boxBorder = HelperActive ? ToggleKnobOn : HelperBorder;
 
             if (_cachedHelperFill != null && _cachedHelperBorder != null)
             {
-                sb.Draw(_cachedHelperFill, box, mainPressed || wrenchPressed ? HelperFillPressed : HelperFillNormal);
-                sb.Draw(_cachedHelperBorder, box, HelperBorder);
+                sb.Draw(_cachedHelperFill, box, boxFill);
+                sb.Draw(_cachedHelperBorder, box, boxBorder);
             }
             else if (pixel != null)
             {
-                sb.Draw(pixel, box, mainPressed || wrenchPressed ? HelperFillPressed : HelperFillNormal);
-                UiDrawHelper.DrawBorder(sb, box, HelperBorder, 1);
+                sb.Draw(pixel, box, boxFill);
+                UiDrawHelper.DrawBorder(sb, box, boxBorder, 1);
             }
 
             // Vertical divider between "Helper" label and wrench button.
@@ -520,7 +524,7 @@ namespace Client.Main.Controls.UI.Mobile
                     layout.HelperMain.X + (layout.HelperMain.Width - textSize.X) * 0.5f,
                     layout.HelperMain.Y + (layout.HelperMain.Height - textSize.Y) * 0.5f);
 
-                Color textColor = mainPressed ? Color.White : HelperTextColor;
+                Color textColor = mainPressed ? Color.White : (HelperActive ? ToggleKnobOn : HelperTextColor);
                 sb.DrawString(font, label, pos + new Vector2(1f, 1f), Color.Black * 0.85f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
                 sb.DrawString(font, label, pos, textColor, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
             }

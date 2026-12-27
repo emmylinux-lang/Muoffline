@@ -776,9 +776,32 @@ namespace Client.Main
                 Constants.DRAW_BOUNDING_BOXES_INTERACTIVES = !Constants.DRAW_BOUNDING_BOXES_INTERACTIVES;
         }
 
+        public bool IsBatterySaverEnabled { get; private set; } = OperatingSystem.IsAndroid();
+
+        public void SetBatterySaver(bool enabled)
+        {
+            IsBatterySaverEnabled = enabled;
+            IsFixedTimeStep = true;
+            TargetElapsedTime = TimeSpan.FromSeconds(1.0 / (enabled ? 30.0 : 60.0));
+            _graphics.SynchronizeWithVerticalRetrace = true;
+            _graphics.ApplyChanges();
+        }
+
         public void ApplyGraphicsOptions()
         {
-            if (!OperatingSystem.IsAndroid() && !OperatingSystem.IsIOS())
+            if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
+            {
+                _graphics.SynchronizeWithVerticalRetrace = true;
+                IsFixedTimeStep = true;
+                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / (IsBatterySaverEnabled ? 30.0 : 60.0));
+            }
+            else if (IsBatterySaverEnabled)
+            {
+                _graphics.SynchronizeWithVerticalRetrace = true;
+                IsFixedTimeStep = true;
+                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 30.0);
+            }
+            else
             {
                 _graphics.SynchronizeWithVerticalRetrace = !Constants.UNLIMITED_FPS && !Constants.DISABLE_VSYNC;
                 IsFixedTimeStep = !Constants.UNLIMITED_FPS;

@@ -247,6 +247,10 @@ namespace Client.Main.Controls.UI.Game
                     // Warmup done in previous frame, now safe to show
                     Visible = true;
                     BringToFront();
+                    if (Scene != null)
+                    {
+                        Scene.FocusControl = this;
+                    }
                     SoundController.Instance.PlayBuffer("Sound/iCreateWindow.wav");
                     _pendingShow = false;
                     _warmupComplete = false;
@@ -451,12 +455,41 @@ namespace Client.Main.Controls.UI.Game
             InvalidateStaticSurface();
         }
 
+        public void OpenWindow()
+        {
+            EnsureCharacterState();
+            if (Visible)
+            {
+                BringToFront();
+                if (Scene != null)
+                    Scene.FocusControl = this;
+                return;
+            }
+
+            ForceAlignNow();
+            Align = ControlAlign.None;
+            _closeRequestSent = false;
+            _isDragging = false;
+            _pendingShow = true;
+            _warmupComplete = false;
+        }
+
+        public void ToggleWindow()
+        {
+            if (Visible || _pendingShow)
+                CloseWindow();
+            else
+                OpenWindow();
+        }
+
         public void CloseWindow()
         {
-            if (!Visible) return;
+            if (!Visible && !_pendingShow) return;
             Visible = false;
             HandleVisibilityLost();
             _wasVisible = false;
+            if (Scene?.FocusControl == this)
+                Scene.FocusControl = null;
         }
 
         public InventoryItem GetDraggedItem() => _draggedItem;
@@ -1294,8 +1327,11 @@ namespace Client.Main.Controls.UI.Game
         private void HandleVisibilityLost()
         {
             CancelZenInput();
-            SendCloseNpcRequest();
-            _characterState?.ClearVaultItems();
+            if (MuGame.AppSettings?.OfflineMode != true)
+            {
+                SendCloseNpcRequest();
+                _characterState?.ClearVaultItems();
+            }
             _items.Clear();
             ClearGrid();
             _itemTextureCache.Clear();
@@ -1315,6 +1351,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void SendCloseNpcRequest()
         {
+            if (MuGame.AppSettings?.OfflineMode == true) return;
             if (_closeRequestSent) return;
             _closeRequestSent = true;
             var svc = _networkManager?.GetCharacterService();

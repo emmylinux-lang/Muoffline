@@ -230,6 +230,10 @@ namespace Client.Main.Controls.UI.Game
                     // Warmup done in previous frame, now safe to show
                     Visible = true;
                     BringToFront();
+                    if (Scene != null)
+                    {
+                        Scene.FocusControl = this;
+                    }
                     SoundController.Instance.PlayBuffer("Sound/iCreateWindow.wav");
                     _pendingShow = false;
                     _warmupComplete = false;
@@ -792,7 +796,7 @@ namespace Client.Main.Controls.UI.Game
             if (_hoveredItem == null || _font == null) return;
 
             var lines = ItemUiHelper.BuildTooltipLines(_hoveredItem);
-            int buyPrice = ItemPriceCalculator.CalculateBuyPrice(_hoveredItem);
+            int buyPrice = GetEffectiveBuyPrice(_hoveredItem);
             if (buyPrice > 0)
             {
                 lines.Add(($"Buy Price: {buyPrice} Zen", Theme.TextGold));
@@ -910,7 +914,6 @@ namespace Client.Main.Controls.UI.Game
 
             // Prevent input when a modal dialog is open (e.g., sell confirmation)
             if (IsModalDialogOpen()) return;
-            if (Scene?.FocusControl != this) return;
 
             // Ignore shop clicks while dragging an item from inventory/vault (so a sell drop doesn't auto-buy a shop item)
             if (InventoryControl.Instance?.GetDraggedItem() != null || VaultControl.Instance?.GetDraggedItem() != null) return;
@@ -920,9 +923,20 @@ namespace Client.Main.Controls.UI.Game
             if (DisplayRectangle.Contains(mousePos))
             {
                 Scene?.SetMouseInputConsumed();
+                if (Scene != null && Scene.FocusControl != this)
+                {
+                    Scene.FocusControl = this;
+                }
             }
 
+            if (Scene?.FocusControl != this) return;
             if (_hoveredItem == null) return;
+
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                TryBuyItemOffline(_hoveredItem);
+                return;
+            }
 
             byte slot = (byte)(_hoveredItem.GridPosition.Y * SHOP_COLUMNS + _hoveredItem.GridPosition.X);
             var svc = MuGame.Network?.GetCharacterService();
@@ -930,6 +944,219 @@ namespace Client.Main.Controls.UI.Game
             {
                 _ = svc.SendBuyItemFromNpcRequestAsync(slot);
             }
+        }
+
+        private void TryBuyItemOffline(InventoryItem shopItem)
+        {
+            var state = _characterState ?? MuGame.Network?.GetCharacterState();
+            if (shopItem == null || state == null)
+                return;
+
+            int buyPrice = GetEffectiveBuyPrice(shopItem);
+            if (buyPrice < 0) buyPrice = 0;
+
+            if (state.InventoryZen < (uint)buyPrice)
+            {
+                NotifyPlayer("Không đủ Zen.");
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                return;
+            }
+
+            var def = shopItem.Definition;
+            int itemW = Math.Max(1, def?.Width ?? 1);
+            int itemH = Math.Max(1, def?.Height ?? 1);
+            if (!TryFindFreeInventorySlot(state, itemW, itemH, out byte targetSlot))
+            {
+                NotifyPlayer("Túi đồ đã đầy.");
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                return;
+            }
+
+            byte[] rawCopy = shopItem.RawData != null ? (byte[])shopItem.RawData.Clone() : Array.Empty<byte>();
+            state.UpdateInventoryZen(state.InventoryZen - (uint)buyPrice);
+            state.AddOrUpdateInventoryItem(targetSlot, rawCopy);
+            state.RaiseInventoryChanged();
+            MuGame.OfflineSaveService?.RequestAutoSave(state);
+
+            SoundController.Instance?.PlayBuffer("Sound/pGetItem.wav");
+            string itemName = def?.Name ?? ItemDatabase.GetItemName(rawCopy) ?? "Vật phẩm";
+            NotifyPlayer($"Đã mua {itemName} (-{buyPrice} Zen).");
+        }
+
+        private void NotifyPlayer(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            if (Scene is Scenes.GameScene gameScene)
+            {
+                gameScene.ShowNotificationMessage(MUnique.OpenMU.Network.Packets.ServerToClient.ServerMessage.MessageType.BlueNormal, message);
+                gameScene.ChatLog?.AddMessage("Shop", message, MessageType.System);
+            }
+        }
+
+        private static bool TryFindFreeInventorySlot(CharacterState state, int width, int height, out byte freeSlot)
+        {
+            freeSlot = 0;
+            bool[,] occupied = new bool[InventoryControl.Columns, InventoryControl.Rows];
+            int offset = InventoryControl.InventorySlotOffsetConstant;
+
+            foreach (var kv in state.GetInventoryItems())
+            {
+                if (kv.Key < offset || kv.Value == null)
+                    continue;
+
+                int localSlot = kv.Key - offset;
+                int startX = localSlot % InventoryControl.Columns;
+                int startY = localSlot / InventoryControl.Columns;
+                var def = ItemDatabase.GetItemDefinition(kv.Value);
+                int w = Math.Max(1, def?.Width ?? 1);
+                int h = Math.Max(1, def?.Height ?? 1);
+
+                for (int dy = 0; dy < h; dy++)
+                {
+                    for (int dx = 0; dx < w; dx++)
+                    {
+                        int gx = startX + dx;
+                        int gy = startY + dy;
+                        if (gx >= 0 && gx < InventoryControl.Columns && gy >= 0 && gy < InventoryControl.Rows)
+                        {
+                            occupied[gx, gy] = true;
+                        }
+                    }
+                }
+            }
+
+            for (int y = 0; y <= InventoryControl.Rows - height; y++)
+            {
+                for (int x = 0; x <= InventoryControl.Columns - width; x++)
+                {
+                    bool fits = true;
+                    for (int dy = 0; dy < height && fits; dy++)
+                    {
+                        for (int dx = 0; dx < width; dx++)
+                        {
+                            if (occupied[x + dx, y + dy])
+                            {
+                                fits = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (fits)
+                    {
+                        freeSlot = (byte)(offset + y * InventoryControl.Columns + x);
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static int GetEffectiveBuyPrice(InventoryItem item)
+        {
+            if (item == null)
+                return 0;
+
+            int price = ItemPriceCalculator.CalculateBuyPrice(item);
+            if (price > 0)
+                return price;
+
+            if (MuGame.AppSettings?.OfflineMode != true)
+                return 0;
+
+            if (item.RawData != null && ItemDataParser.TryGetGroupAndNumber(item.RawData, out byte group, out short number) && group == Core.OfflineItemCodec.GroupPotions)
+            {
+                return number switch
+                {
+                    0 => 30,                                              // Apple
+                    Core.OfflineItemCodec.ItemSmallHealingPotion => 50,
+                    Core.OfflineItemCodec.ItemHealingPotion => 100,
+                    Core.OfflineItemCodec.ItemLargeHealingPotion => 250,
+                    Core.OfflineItemCodec.ItemSmallManaPotion => 50,
+                    Core.OfflineItemCodec.ItemManaPotion => 100,
+                    Core.OfflineItemCodec.ItemLargeManaPotion => 250,
+                    Core.OfflineItemCodec.ItemAntidote => 80,
+                    9 => 150,                                             // Ale
+                    Core.OfflineItemCodec.ItemTownPortalScroll => 100,
+                    _ => 100
+                };
+            }
+
+            return 100;
+        }
+
+        public void OpenWindow()
+        {
+            EnsureCharacterState();
+            if (MuGame.AppSettings?.OfflineMode == true && _characterState != null && _characterState.GetShopItems().Count == 0)
+            {
+                PopulateOfflineShopItems();
+            }
+
+            if (Visible)
+            {
+                BringToFront();
+                if (Scene != null)
+                    Scene.FocusControl = this;
+                return;
+            }
+
+            ForceAlignNow();
+            Align = ControlAlign.None;
+            _closeRequestSent = false;
+            _isDragging = false;
+            _pendingShow = true;
+            _warmupComplete = false;
+        }
+
+        public void ToggleWindow()
+        {
+            if (Visible || _pendingShow)
+                CloseWindow();
+            else
+                OpenWindow();
+        }
+
+        public void CloseWindow()
+        {
+            if (!Visible && !_pendingShow) return;
+            Visible = false;
+            HandleVisibilityLost();
+            _wasVisible = false;
+        }
+
+        private void PopulateOfflineShopItems()
+        {
+            if (_characterState == null)
+                return;
+
+            _characterState.ClearShopItems();
+
+            // Row 0-1: Potions and Scrolls for offline play.
+            (byte slot, byte group, short number, byte dur)[] catalog =
+            {
+                (0, Core.OfflineItemCodec.GroupPotions, 0, 3),                                          // Apple
+                (1, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemSmallHealingPotion, 3),
+                (2, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemHealingPotion, 3),
+                (3, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemLargeHealingPotion, 3),
+                (4, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemSmallManaPotion, 3),
+                (5, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemManaPotion, 3),
+                (6, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemLargeManaPotion, 3),
+                (7, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemAntidote, 3),
+                (8, Core.OfflineItemCodec.GroupPotions, Core.OfflineItemCodec.ItemTownPortalScroll, 3),
+                (9, Core.OfflineItemCodec.GroupPotions, 9, 1)                                           // Ale
+            };
+
+            foreach (var entry in catalog)
+            {
+                byte[] encoded = Core.OfflineItemCodec.EncodeExtended(entry.group, entry.number, level: 0, durability: entry.dur);
+                _characterState.AddOrUpdateShopItem(entry.slot, encoded);
+            }
+
+            _characterState.RaiseShopItemsChanged();
         }
 
         private void UpdateHoverState()
@@ -968,7 +1195,10 @@ namespace Client.Main.Controls.UI.Game
 
         private void HandleVisibilityLost()
         {
-            SendCloseNpcRequest();
+            if (MuGame.AppSettings?.OfflineMode != true)
+            {
+                SendCloseNpcRequest();
+            }
             _characterState?.ClearShopItems();
             _items.Clear();
             _itemTextureCache.Clear();
@@ -981,6 +1211,10 @@ namespace Client.Main.Controls.UI.Game
             // Reset repair mode when closing shop
             _shopMode = ShopMode.BuyAndSell;
             _warmupComplete = false;
+            if (Scene?.FocusControl == this)
+            {
+                Scene.FocusControl = null;
+            }
         }
 
         private bool IsModalDialogOpen()
@@ -1001,6 +1235,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void SendCloseNpcRequest()
         {
+            if (MuGame.AppSettings?.OfflineMode == true) return;
             if (_closeRequestSent) return;
             _closeRequestSent = true;
             var svc = MuGame.Network?.GetCharacterService();
@@ -1046,7 +1281,12 @@ namespace Client.Main.Controls.UI.Game
                     ?? new ItemDefinition(0, ItemDatabase.GetItemName(data) ?? "Unknown Item", 1, 1, "Interface/newui_item_box.tga");
 
                 var item = new InventoryItem(def, new Point(gridX, gridY), data);
-                if (data.Length > 2)
+                byte dur = ItemDatabase.GetItemDurability(data);
+                if (dur > 0)
+                {
+                    item.Durability = dur;
+                }
+                else if (data.Length > 2)
                 {
                     item.Durability = data[2];
                 }

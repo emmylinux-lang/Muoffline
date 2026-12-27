@@ -100,6 +100,9 @@ namespace Client.Main.Scenes
         private readonly MobileQuickItemSlot[] _mobileQuickSlots = new MobileQuickItemSlot[4];
         private int _pendingMobileQuickSlotIndex = -1;
         private Core.Client.CharacterState _mobileObservedState;
+        private bool _mobileHelperEnabled;
+        private double _mobileHelperAttackCooldown;
+        private double _mobileHelperPotionCooldown;
 
         // Performance optimization fields - track object IDs for O(1) lookups
         // ───────────────────────── Properties ─────────────────────────
@@ -240,21 +243,32 @@ namespace Client.Main.Scenes
                 _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false, targetHeight: mobileChat.Height);
                 UpdateMobileChatPositions();
 
-                _miniMap = new MiniMapControl(this);
+                _miniMap = new MiniMapControl(this)
+                {
+                    InputBlocked = IsMobileCharacterModalOpen
+                };
                 _miniMap.ConfigureMobileDockedMode();
+                _miniMap.HeaderPressed += OnMobileMapHeaderPressed;
                 Controls.Add(_miniMap);
                 _miniMap.BringToFront();
 
                 _mobileTopMenu = new MobileTopMenuControl
                 {
-                    InputBlocked = IsMobileCharacterModalOpen
+                    InputBlocked = IsMobileCharacterModalOpen,
+                    TopToggleOn = true,
+                    BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false
                 };
-                // Buttons without existing windows are intentionally left as empty handlers.
-                _mobileTopMenu.MailPressed += () => { };
-                _mobileTopMenu.GuildPressed += () => { };
-                _mobileTopMenu.ShopPressed += () => { };
+                _mobileTopMenu.MailPressed += OnMobileUnsupportedPressed;
+                _mobileTopMenu.GuildPressed += OnMobileUnsupportedPressed;
+                _mobileTopMenu.ShopPressed += OnMobileShopPressed;
                 _mobileTopMenu.SettingsPressed += OnMobileSettingsPressed;
                 _mobileTopMenu.InventoryPressed += OnMobileInventoryPressed;
+                _mobileTopMenu.BatteryPressed += OnMobileBatteryPressed;
+                _mobileTopMenu.ChestPressed += OnMobileChestPressed;
+                _mobileTopMenu.CalendarPressed += OnMobileUnsupportedPressed;
+                _mobileTopMenu.HelperPressed += OnMobileHelperPressed;
+                _mobileTopMenu.HelperSettingsPressed += OnMobileHelperSettingsPressed;
+                _mobileTopMenu.TopToggleChanged += OnMobileHudToggleChanged;
                 Controls.Add(_mobileTopMenu);
                 _mobileTopMenu.BringToFront();
 
@@ -587,6 +601,12 @@ namespace Client.Main.Scenes
         {
             _logger?.LogDebug($"Player requested warp to map index: {mapIndex}");
             var mapName = mapDisplayName;
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                ShowMobileNotice($"Chưa hỗ trợ dịch chuyển offline ({mapName}).", new Color(255, 220, 120));
+                return;
+            }
+
             _chatLog.AddMessage("System", $"Warping to {mapName} (ID {mapIndex})...", MessageType.System);
 
             try
@@ -644,6 +664,8 @@ namespace Client.Main.Scenes
                     (_mobileCharacterWindow?.Visible == true &&
                      _mobileCharacterWindow.ActiveTab == MobileCharacterWindow.CharacterTab.Character) ||
                     _inventoryControl?.Visible == true;
+                _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
+                _mobileTopMenu.HelperActive = _mobileHelperEnabled;
             }
 
             var currentKeyboardState = MuGame.Instance.Keyboard;
@@ -681,6 +703,7 @@ namespace Client.Main.Scenes
             }
 
             UpdateJoystickMovement(gameTime);
+            UpdateMobileHelper(gameTime);
 
             var uiMouse = MuGame.Instance.UiMouseState;
             var prevUiMouse = MuGame.Instance.PrevUiMouseState;
@@ -1329,6 +1352,167 @@ namespace Client.Main.Scenes
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
+        private void ShowMobileNotice(string message, Color color)
+        {
+            _notificationManager?.AddNotification(message, color);
+            _chatLog?.AddMessage("System", message, MessageType.System);
+        }
+
+        private void OnMobileUnsupportedPressed()
+        {
+            SetMouseInputConsumed();
+            ShowMobileNotice("Chưa hỗ trợ", new Color(255, 220, 120));
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileChestPressed()
+        {
+            SetMouseInputConsumed();
+            if (NpcShopControl.Instance?.Visible == true)
+            {
+                NpcShopControl.Instance.CloseWindow();
+            }
+
+            VaultControl.Instance?.ToggleWindow();
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileShopPressed()
+        {
+            SetMouseInputConsumed();
+            if (VaultControl.Instance?.Visible == true)
+            {
+                VaultControl.Instance.CloseWindow();
+            }
+
+            NpcShopControl.Instance?.ToggleWindow();
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileHelperSettingsPressed()
+        {
+            if (_pauseMenu == null)
+                return;
+
+            SetMouseInputConsumed();
+            _pauseMenu.ToggleOptions();
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileMapHeaderPressed()
+        {
+            if (IsMobileCharacterModalOpen() || _moveCommandWindow == null)
+                return;
+
+            SetMouseInputConsumed();
+            _moveCommandWindow.ToggleVisibility();
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileBatteryPressed()
+        {
+            SetMouseInputConsumed();
+            bool enable = !(MuGame.Instance?.IsBatterySaverEnabled ?? false);
+            MuGame.Instance?.SetBatterySaver(enable);
+            if (_mobileTopMenu != null)
+            {
+                _mobileTopMenu.BatterySaverActive = enable;
+            }
+
+            ShowMobileNotice(
+                enable ? "Tiết kiệm pin: BẬT (30 FPS)" : "Tiết kiệm pin: TẮT (60 FPS)",
+                enable ? new Color(120, 240, 145) : new Color(220, 230, 255));
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileHudToggleChanged(bool hudVisible)
+        {
+            SetMouseInputConsumed();
+
+            if (_virtualJoystick != null)
+            {
+                _virtualJoystick.Visible = hudVisible;
+                if (!hudVisible)
+                {
+                    _virtualJoystick.Reset();
+                    Hero?.EndJoystickMovement();
+                }
+            }
+            if (_mobileHud != null) _mobileHud.Visible = hudVisible;
+            if (_miniMap != null) _miniMap.Visible = hudVisible;
+            if (_playerStatusHud != null) _playerStatusHud.Visible = hudVisible;
+            if (_experienceBar != null) _experienceBar.Visible = hudVisible;
+            if (_activeBuffsPanel != null) _activeBuffsPanel.Visible = hudVisible;
+            if (_partyPanel != null) _partyPanel.Visible = hudVisible;
+            if (_chatLog != null) _chatLog.Visible = hudVisible;
+            if (!hudVisible && _chatInput?.Visible == true)
+            {
+                _chatInput.Hide();
+            }
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileHelperPressed()
+        {
+            SetMouseInputConsumed();
+            _mobileHelperEnabled = !_mobileHelperEnabled;
+            _mobileHelperAttackCooldown = 0;
+            _mobileHelperPotionCooldown = 0;
+
+            if (_mobileTopMenu != null)
+            {
+                _mobileTopMenu.HelperActive = _mobileHelperEnabled;
+            }
+
+            ShowMobileNotice(
+                _mobileHelperEnabled ? "Helper: BẬT (tự đánh & bơm máu)" : "Helper: TẮT",
+                _mobileHelperEnabled ? new Color(142, 245, 166) : new Color(255, 215, 120));
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void UpdateMobileHelper(GameTime gameTime)
+        {
+            if (!_mobileHelperEnabled || Hero == null || Hero.IsDead || World == null || World.Status != GameControlStatus.Ready)
+                return;
+
+            double dt = gameTime.ElapsedGameTime.TotalSeconds;
+            if (_mobileHelperAttackCooldown > 0) _mobileHelperAttackCooldown -= dt;
+            if (_mobileHelperPotionCooldown > 0) _mobileHelperPotionCooldown -= dt;
+
+            // Auto use HP potion when HP < 50%.
+            var charState = MuGame.Network?.GetCharacterState();
+            if (_mobileHelperPotionCooldown <= 0 &&
+                charState != null &&
+                charState.MaximumHealth > 0 &&
+                charState.CurrentHealth > 0 &&
+                (ulong)charState.CurrentHealth * 2UL < charState.MaximumHealth)
+            {
+                if (TryFindAutoQuickSlotItem(0, charState, out byte potionSlot, out int totalCount) &&
+                    totalCount > 0 &&
+                    charState.GetInventoryItems().TryGetValue(potionSlot, out var rawData))
+                {
+                    var definition = ItemDatabase.GetItemDefinition(rawData);
+                    _inventoryControl?.ConsumeInventorySlot(potionSlot, definition);
+                    RefreshMobileQuickSlotLabels();
+                    _mobileHelperPotionCooldown = 0.75;
+                }
+            }
+
+            // Do not fight manual joystick steering.
+            if (_virtualJoystick?.IsActive == true || _mobileHelperAttackCooldown > 0)
+                return;
+
+            MonsterObject target = GetValidLockedTarget() ?? FindNearestMonster(float.MaxValue);
+            if (target == null)
+                return;
+
+            float dist = Vector2.Distance(Hero.Location, target.Location);
+            float attackRange = Hero.GetAttackRangeTiles();
+            Hero.Attack(target);
+            _mobileHelperAttackCooldown = dist <= attackRange ? 0.35 : 0.8;
+        }
+
         private void OnMobileInventoryPressed()
         {
             SetMouseInputConsumed();
@@ -1381,7 +1565,7 @@ namespace Client.Main.Scenes
 
         internal bool ShouldBlockWorldTouchForJoystick(Vector2 screenPoint)
         {
-            if (IsMobileCharacterModalOpen())
+            if (IsMobileCharacterModalOpen() || _pauseMenu?.Visible == true)
                 return true;
 
             if (_virtualJoystick != null && _virtualJoystick.ShouldConsumeScreenPoint(screenPoint))
@@ -1399,7 +1583,7 @@ namespace Client.Main.Scenes
             if (_miniMap != null && _miniMap.Visible && _miniMap.ContainsScreenPoint(screenPoint))
                 return true;
 
-            if (_chatLog != null && _chatLog.MobileLayoutEnabled && _chatLog.ContainsScreenPoint(screenPoint))
+            if (_chatLog != null && _chatLog.Visible && _chatLog.MobileLayoutEnabled && _chatLog.ContainsScreenPoint(screenPoint))
                 return true;
 
             if (_chatInput != null && _chatInput.Visible)
@@ -1420,6 +1604,27 @@ namespace Client.Main.Scenes
             {
                 Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
                 if (_inventoryControl.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            if (VaultControl.Instance != null && VaultControl.Instance.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (VaultControl.Instance.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            if (NpcShopControl.Instance != null && NpcShopControl.Instance.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (NpcShopControl.Instance.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            if (_moveCommandWindow != null && _moveCommandWindow.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (_moveCommandWindow.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
                     return true;
             }
 
@@ -1641,6 +1846,24 @@ namespace Client.Main.Scenes
                 _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
                 _mobileHud.LeftQuickSlotPressed -= OnMobileLeftQuickSlotPressed;
                 _mobileHud.ChatPressed -= OnMobileChatPressed;
+            }
+            if (_miniMap != null)
+            {
+                _miniMap.HeaderPressed -= OnMobileMapHeaderPressed;
+            }
+            if (_mobileTopMenu != null)
+            {
+                _mobileTopMenu.MailPressed -= OnMobileUnsupportedPressed;
+                _mobileTopMenu.GuildPressed -= OnMobileUnsupportedPressed;
+                _mobileTopMenu.ShopPressed -= OnMobileShopPressed;
+                _mobileTopMenu.SettingsPressed -= OnMobileSettingsPressed;
+                _mobileTopMenu.InventoryPressed -= OnMobileInventoryPressed;
+                _mobileTopMenu.BatteryPressed -= OnMobileBatteryPressed;
+                _mobileTopMenu.ChestPressed -= OnMobileChestPressed;
+                _mobileTopMenu.CalendarPressed -= OnMobileUnsupportedPressed;
+                _mobileTopMenu.HelperPressed -= OnMobileHelperPressed;
+                _mobileTopMenu.HelperSettingsPressed -= OnMobileHelperSettingsPressed;
+                _mobileTopMenu.TopToggleChanged -= OnMobileHudToggleChanged;
             }
             base.Dispose();
         }

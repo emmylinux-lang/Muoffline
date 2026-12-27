@@ -143,7 +143,11 @@ namespace Client.Main.Controls.UI.Game
         // --- References ---
         private GameScene _gameScene; // Reference to the main game scene
 
+        private bool _wasHeaderPressed;
+
         public bool MobileDockedMode => _mobileDockedMode;
+        public Func<bool> InputBlocked { get; set; }
+        public event Action HeaderPressed;
 
         public MiniMapControl(GameScene scene)
         {
@@ -658,9 +662,18 @@ namespace Client.Main.Controls.UI.Game
 
         private void HandleMobileZoomInput()
         {
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            {
+                _wasZoomInPressed = false;
+                _wasZoomOutPressed = false;
+                _wasHeaderPressed = false;
+                return;
+            }
+
             MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize);
             bool hitZoomIn = false;
             bool hitZoomOut = false;
+            bool hitHeader = false;
 
             TouchCollection touches = TouchPanel.GetState();
             for (int t = 0; t < touches.Count; t++)
@@ -674,6 +687,7 @@ namespace Client.Main.Controls.UI.Game
                 int py = (int)MathF.Round(vPos.Y);
                 if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
                 if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                if (layout.HeaderRect.Contains(px, py)) hitHeader = true;
             }
 
             if (touches.Count == 0)
@@ -686,6 +700,7 @@ namespace Client.Main.Controls.UI.Game
                     int py = (int)MathF.Round(vPos.Y);
                     if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
                     if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                    if (layout.HeaderRect.Contains(px, py)) hitHeader = true;
                 }
             }
 
@@ -697,9 +712,14 @@ namespace Client.Main.Controls.UI.Game
             {
                 _currentZoom = Math.Clamp(_currentZoom * ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
             }
+            if (hitHeader && !_wasHeaderPressed)
+            {
+                HeaderPressed?.Invoke();
+            }
 
             _wasZoomInPressed = hitZoomIn;
             _wasZoomOutPressed = hitZoomOut;
+            _wasHeaderPressed = hitHeader;
         }
 
         private void HandleInput()

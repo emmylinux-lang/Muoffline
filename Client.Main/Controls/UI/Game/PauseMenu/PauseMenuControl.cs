@@ -186,6 +186,46 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
             }
         }
 
+        public void OpenOptions()
+        {
+            if (_optionsPanel == null)
+            {
+                _optionsPanel = new OptionsPanelControl(this)
+                {
+                    Visible = false
+                };
+                Controls.Add(_optionsPanel);
+            }
+
+            Visible = true;
+            _panel.Visible = false;
+            _optionsPanel.Visible = true;
+            _optionsPanel.Refresh();
+            BringToFront();
+            _optionsPanel.BringToFront();
+            if (Scene != null)
+            {
+                Scene.FocusControl = this;
+            }
+        }
+
+        public void ToggleOptions()
+        {
+            if (Visible && _optionsPanel?.Visible == true)
+            {
+                _optionsPanel.Visible = false;
+                _panel.Visible = true;
+                Visible = false;
+                if (Scene?.FocusControl == this)
+                {
+                    Scene.FocusControl = null;
+                }
+                return;
+            }
+
+            OpenOptions();
+        }
+
         // --- Internal handlers (network-aware) ---
         private async Task HandleReturnToCharacterSelectAsync()
         {
