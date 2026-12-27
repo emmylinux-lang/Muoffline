@@ -591,22 +591,6 @@ namespace Client.Main.Scenes
 
         public void CharacterSelected(string characterName)
         {
-            if (MuGame.AppSettings?.OfflineMode == true)
-            {
-                MuGame.OfflineSaveService?.ApplyToCharacterState(MuGame.Network.GetCharacterState());
-                MuGame.Network.GetCharacterState().Name = characterName;
-                MuGame.Network.GetCharacterState().IsInGame = true;
-                _selectedCharacterInfo = _characters.FirstOrDefault(c => c.Name == characterName);
-                if (_selectedCharacterInfo.Value.Name == null)
-                {
-                    _selectedCharacterInfo = _characters.First();
-                }
-                _currentCharacterIndex = _characters.IndexOf(_selectedCharacterInfo.Value);
-                _logger.LogInformation("Offline mode: entering game as character '{CharacterName}'.", characterName);
-                _networkManager.UpdateState(ClientConnectionState.InGame);
-                MuGame.Instance.ChangeScene(new GameScene(_selectedCharacterInfo.Value, _networkManager));
-                return;
-            }
             if (_loadingScreen != null && _loadingScreen.Visible)
             {
                 _logger.LogInformation("Character selection attempted while loading screen is visible. Ignoring.");
@@ -1331,12 +1315,6 @@ namespace Client.Main.Scenes
             _selectedCharacterInfo = _characters[matchedIndex];
             _currentCharacterIndex = matchedIndex;
             _characterController?.SetActiveCharacter(_currentCharacterIndex);
-
-            if (MuGame.AppSettings?.OfflineMode == true)
-            {
-                CharacterSelected(_characters[matchedIndex].Name);
-                return;
-            }
 
             ClientConnectionState currentState = _networkManager.CurrentState;
             bool canSelect = currentState == ClientConnectionState.ConnectedToGameServer ||
