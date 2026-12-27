@@ -1,4 +1,4 @@
-﻿using Client.Main.Controllers;
+using Client.Main.Controllers;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Controls.UI.Game.Inventory;
@@ -221,16 +221,6 @@ namespace Client.Main.Controls.UI.Game
             finally
             {
                 textureScope?.Dispose();
-            }
-
-            using (new SpriteBatchScope(
-                   sb,
-                   SpriteSortMode.Deferred,
-                   BlendState.AlphaBlend,
-                   transform: UiScaler.SpriteTransform))
-            {
-                _hp.DrawLabel(gameTime);
-                _mp.DrawLabel(gameTime);
             }
         }
 

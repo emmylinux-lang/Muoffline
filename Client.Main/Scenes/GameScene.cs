@@ -167,14 +167,17 @@ namespace Client.Main.Scenes
             _characterInfoWindow = new CharacterInfoWindowControl { X = 20, Y = 50, Visible = false };
             Controls.Add(_characterInfoWindow);
 
-            _partyPanel = new PartyPanelControl();
+            _partyPanel = new PartyPanelControl
+            {
+                Margin = new Margin { Top = 128, Left = 10 }
+            };
             Controls.Add(_partyPanel);
 
             _pingLabel = new LabelControl
             {
                 Text = "Ping: --",
                 Align = ControlAlign.Bottom | ControlAlign.Right,
-                Margin = new Margin { Bottom = 5, Right = 5 },
+                Margin = new Margin { Bottom = ExperienceBarControl.BAR_HEIGHT + 2, Right = 5 },
                 FontSize = 10,
                 TextColor = Color.White
             };
@@ -224,12 +227,21 @@ namespace Client.Main.Scenes
             _skillQuickSlot.BringToFront();
             _skillController = new GameSceneSkillController(this, _skillQuickSlot, _logger, _duelController.IsDuelAttackTarget);
 
-            // Experience bar
+            // Player status HUD (top-left corner: avatar + HP/MP/AG bars)
+            var playerStatusHud = new PlayerStatusHudControl(MuGame.Network.GetCharacterState());
+            Controls.Add(playerStatusHud);
+            playerStatusHud.BringToFront();
+
+            // Experience bar (thin full-width bar flush at bottom edge)
             var experienceBar = new ExperienceBarControl(MuGame.Network.GetCharacterState());
             Controls.Add(experienceBar);
+            experienceBar.BringToFront();
 
-            // Active buffs panel (top-left corner, no border)
-            _activeBuffsPanel = new ActiveBuffsPanel(MuGame.Network.GetCharacterState());
+            // Active buffs panel (below player status HUD)
+            _activeBuffsPanel = new ActiveBuffsPanel(MuGame.Network.GetCharacterState())
+            {
+                Y = 84
+            };
             Controls.Add(_activeBuffsPanel);
             _activeBuffsPanel.BringToFront();
 
