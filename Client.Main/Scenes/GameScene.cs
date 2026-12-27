@@ -45,6 +45,7 @@ namespace Client.Main.Scenes
         private MobileHudControl _mobileHud;
         private MobileTopMenuControl _mobileTopMenu;
         private MobileCharacterWindow _mobileCharacterWindow;
+        private Client.Main.Controls.UI.Mobile.IMobileHudActionService _mobileHudActions;
         private PlayerStatusHudControl _playerStatusHud;
         private MiniMapControl _miniMap;
         private GameSceneMapController _mapController;
@@ -218,6 +219,37 @@ namespace Client.Main.Scenes
 
             if (VirtualJoystickControl.IsSupportedPlatform)
             {
+                var actionHandlers = new Client.Main.Controls.UI.Mobile.MobileHudActionHandlers
+                {
+                    HelperUnlockLevel = 20,
+                    OpenCharacter = OnMobileCharacterPressed,
+                    ToggleBatterySaver = OnMobileBatteryPressed,
+                    OpenVault = OnMobileChestPressed,
+                    ToggleHelper = OnMobileHelperPressed,
+                    OpenHelperSettings = OnMobileHelperSettingsPressed,
+                    OpenShop = OnMobileShopPressed,
+                    OpenSettings = OnMobileSettingsPressed,
+                    OpenInventory = OnMobileInventoryPressed,
+                    OpenMapWarp = OnMobileMapHeaderPressed,
+                    Attack = OnMobileAttackPressed,
+                    SwordAction = OnMobileAttackPressed,
+                    ToggleTargetLock = OnMobileTargetLockPressed,
+                    UseSkillSlot = OnMobileSkillSlotPressed,
+                    UseQuickSlot = OnMobileLeftQuickSlotPressed,
+                    ToggleChat = OnMobileChatPressed,
+                    ShowNotice = msg =>
+                    {
+                        SetMouseInputConsumed();
+                        ShowMobileNotice(msg, Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText, logToChat: false);
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                    }
+                };
+                _mobileHudActions = MuGame.AppSettings?.OfflineMode == true
+                    ? new Client.Main.Controls.UI.Mobile.OfflineMobileHudActionService(actionHandlers)
+                    : new Client.Main.Controls.UI.Mobile.OnlineMobileHudActionService(
+                        actionHandlers,
+                        () => MuGame.Network?.SelectedServerId);
+
                 _virtualJoystick = new VirtualJoystickControl
                 {
                     InputBlocked = IsMobileCharacterModalOpen
@@ -232,13 +264,13 @@ namespace Client.Main.Scenes
                 };
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
-                _mobileHud.AtkPressed += OnMobileAttackPressed;
-                _mobileHud.SwordPressed += OnMobileAttackPressed;
-                _mobileHud.TargetLockPressed += OnMobileTargetLockPressed;
-                _mobileHud.SkillSlotPressed += OnMobileSkillSlotPressed;
+                _mobileHud.AtkPressed += _mobileHudActions.Attack;
+                _mobileHud.SwordPressed += _mobileHudActions.SwordAction;
+                _mobileHud.TargetLockPressed += _mobileHudActions.ToggleTargetLock;
+                _mobileHud.SkillSlotPressed += _mobileHudActions.UseSkillSlot;
                 _mobileHud.PageTogglePressed += OnMobilePageTogglePressed;
-                _mobileHud.LeftQuickSlotPressed += OnMobileLeftQuickSlotPressed;
-                _mobileHud.ChatPressed += OnMobileChatPressed;
+                _mobileHud.LeftQuickSlotPressed += _mobileHudActions.UseQuickSlot;
+                _mobileHud.ChatPressed += _mobileHudActions.ToggleChat;
 
                 _inventoryControl.ItemSelectedForQuickSlot += OnMobileQuickSlotItemSelected;
                 _inventoryControl.QuickSlotSelectionCanceled += OnMobileQuickSlotSelectionCanceled;
@@ -259,7 +291,7 @@ namespace Client.Main.Scenes
                     InputBlocked = IsMobileCharacterModalOpen
                 };
                 _miniMap.ConfigureMobileDockedMode();
-                _miniMap.HeaderPressed += OnMobileMapHeaderPressed;
+                _miniMap.HeaderPressed += _mobileHudActions.OpenMapWarp;
                 Controls.Add(_miniMap);
                 _miniMap.BringToFront();
 
@@ -267,18 +299,19 @@ namespace Client.Main.Scenes
                 {
                     InputBlocked = IsMobileCharacterModalOpen,
                     TopToggleOn = true,
-                    BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false
+                    BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false,
+                    HelperUnlockLevel = _mobileHudActions.HelperUnlockLevel
                 };
-                _mobileTopMenu.MailPressed += OnMobileUnsupportedPressed;
-                _mobileTopMenu.GuildPressed += OnMobileUnsupportedPressed;
-                _mobileTopMenu.ShopPressed += OnMobileShopPressed;
-                _mobileTopMenu.SettingsPressed += OnMobileSettingsPressed;
-                _mobileTopMenu.InventoryPressed += OnMobileInventoryPressed;
-                _mobileTopMenu.BatteryPressed += OnMobileBatteryPressed;
-                _mobileTopMenu.ChestPressed += OnMobileChestPressed;
-                _mobileTopMenu.CalendarPressed += OnMobileUnsupportedPressed;
-                _mobileTopMenu.HelperPressed += OnMobileHelperPressed;
-                _mobileTopMenu.HelperSettingsPressed += OnMobileHelperSettingsPressed;
+                _mobileTopMenu.MailPressed += _mobileHudActions.OpenMail;
+                _mobileTopMenu.GuildPressed += _mobileHudActions.OpenGuild;
+                _mobileTopMenu.ShopPressed += _mobileHudActions.OpenShop;
+                _mobileTopMenu.SettingsPressed += _mobileHudActions.OpenSettings;
+                _mobileTopMenu.InventoryPressed += _mobileHudActions.OpenInventory;
+                _mobileTopMenu.BatteryPressed += _mobileHudActions.ToggleBatterySaver;
+                _mobileTopMenu.ChestPressed += _mobileHudActions.OpenVault;
+                _mobileTopMenu.CalendarPressed += _mobileHudActions.OpenCalendar;
+                _mobileTopMenu.HelperPressed += _mobileHudActions.ToggleHelper;
+                _mobileTopMenu.HelperSettingsPressed += _mobileHudActions.OpenHelperSettings;
                 _mobileTopMenu.TopToggleChanged += OnMobileHudToggleChanged;
                 Controls.Add(_mobileTopMenu);
                 _mobileTopMenu.BringToFront();
@@ -324,13 +357,17 @@ namespace Client.Main.Scenes
             {
                 _playerStatusHud.Joystick = _virtualJoystick;
                 _playerStatusHud.AvatarInputBlocked = IsMobileCharacterModalOpen;
-                _playerStatusHud.AvatarPressed += OnMobileCharacterPressed;
+                _playerStatusHud.AvatarPressed += _mobileHudActions.OpenCharacter;
             }
             Controls.Add(_playerStatusHud);
             _playerStatusHud.BringToFront();
 
             // Experience bar (thin full-width bar flush at bottom edge, includes bottom info strip)
             _experienceBar = new ExperienceBarControl(MuGame.Network.GetCharacterState());
+            if (_mobileHudActions != null)
+            {
+                _experienceBar.SetServerLabel(_mobileHudActions.GetServerLabel());
+            }
             Controls.Add(_experienceBar);
             _experienceBar.BringToFront();
 
@@ -1883,37 +1920,44 @@ namespace Client.Main.Scenes
                 _skillSelectionPanel.SkillAssignedToSlot -= OnMobileSkillAssignedToSlot;
                 _skillSelectionPanel.Closed -= OnMobileSkillPanelClosed;
             }
-            if (_mobileHud != null)
+            if (_mobileHudActions != null)
             {
-                _mobileHud.AtkPressed -= OnMobileAttackPressed;
-                _mobileHud.SwordPressed -= OnMobileAttackPressed;
-                _mobileHud.TargetLockPressed -= OnMobileTargetLockPressed;
-                _mobileHud.SkillSlotPressed -= OnMobileSkillSlotPressed;
-                _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
-                _mobileHud.LeftQuickSlotPressed -= OnMobileLeftQuickSlotPressed;
-                _mobileHud.ChatPressed -= OnMobileChatPressed;
+                if (_mobileHud != null)
+                {
+                    _mobileHud.AtkPressed -= _mobileHudActions.Attack;
+                    _mobileHud.SwordPressed -= _mobileHudActions.SwordAction;
+                    _mobileHud.TargetLockPressed -= _mobileHudActions.ToggleTargetLock;
+                    _mobileHud.SkillSlotPressed -= _mobileHudActions.UseSkillSlot;
+                    _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
+                    _mobileHud.LeftQuickSlotPressed -= _mobileHudActions.UseQuickSlot;
+                    _mobileHud.ChatPressed -= _mobileHudActions.ToggleChat;
+                }
+                if (_miniMap != null)
+                {
+                    _miniMap.HeaderPressed -= _mobileHudActions.OpenMapWarp;
+                }
+                if (_playerStatusHud != null)
+                {
+                    _playerStatusHud.AvatarPressed -= _mobileHudActions.OpenCharacter;
+                }
+                if (_mobileTopMenu != null)
+                {
+                    _mobileTopMenu.MailPressed -= _mobileHudActions.OpenMail;
+                    _mobileTopMenu.GuildPressed -= _mobileHudActions.OpenGuild;
+                    _mobileTopMenu.ShopPressed -= _mobileHudActions.OpenShop;
+                    _mobileTopMenu.SettingsPressed -= _mobileHudActions.OpenSettings;
+                    _mobileTopMenu.InventoryPressed -= _mobileHudActions.OpenInventory;
+                    _mobileTopMenu.BatteryPressed -= _mobileHudActions.ToggleBatterySaver;
+                    _mobileTopMenu.ChestPressed -= _mobileHudActions.OpenVault;
+                    _mobileTopMenu.CalendarPressed -= _mobileHudActions.OpenCalendar;
+                    _mobileTopMenu.HelperPressed -= _mobileHudActions.ToggleHelper;
+                    _mobileTopMenu.HelperSettingsPressed -= _mobileHudActions.OpenHelperSettings;
+                    _mobileTopMenu.TopToggleChanged -= OnMobileHudToggleChanged;
+                }
             }
             if (_chatLog != null)
             {
                 _chatLog.ChatBodyPressed -= OnMobileChatBodyPressed;
-            }
-            if (_miniMap != null)
-            {
-                _miniMap.HeaderPressed -= OnMobileMapHeaderPressed;
-            }
-            if (_mobileTopMenu != null)
-            {
-                _mobileTopMenu.MailPressed -= OnMobileUnsupportedPressed;
-                _mobileTopMenu.GuildPressed -= OnMobileUnsupportedPressed;
-                _mobileTopMenu.ShopPressed -= OnMobileShopPressed;
-                _mobileTopMenu.SettingsPressed -= OnMobileSettingsPressed;
-                _mobileTopMenu.InventoryPressed -= OnMobileInventoryPressed;
-                _mobileTopMenu.BatteryPressed -= OnMobileBatteryPressed;
-                _mobileTopMenu.ChestPressed -= OnMobileChestPressed;
-                _mobileTopMenu.CalendarPressed -= OnMobileUnsupportedPressed;
-                _mobileTopMenu.HelperPressed -= OnMobileHelperPressed;
-                _mobileTopMenu.HelperSettingsPressed -= OnMobileHelperSettingsPressed;
-                _mobileTopMenu.TopToggleChanged -= OnMobileHudToggleChanged;
             }
             base.Dispose();
         }

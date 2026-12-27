@@ -56,6 +56,7 @@ namespace Client.Main.Networking
 
         private string _currentHost = string.Empty; // Host of current connection
         private int _currentPort; // Port of current connection
+        private ushort? _selectedServerId;
 
         // Events
         public event EventHandler<ClientConnectionState> ConnectionStateChanged;
@@ -70,6 +71,7 @@ namespace Client.Main.Networking
         // Properties
         public ClientConnectionState CurrentState => _currentState;
         public bool IsConnected => _connectionManager.IsConnected;
+        public ushort? SelectedServerId => _selectedServerId;
         public CharacterState GetCharacterState() => _characterState;
         public Task SendClientReadyAfterMapChangeAsync()
             => _characterService.SendClientReadyAfterMapChangeAsync();
@@ -336,6 +338,7 @@ namespace Client.Main.Networking
                 return;
             }
 
+            _selectedServerId = serverId;
             _logger.LogInformation("Requesting connection info for Server ID: {ServerId}", serverId);
             UpdateState(ClientConnectionState.RequestingConnectionInfo);
             await _connectServerService.RequestConnectionInfoAsync(serverId);

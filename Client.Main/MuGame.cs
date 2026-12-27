@@ -63,6 +63,7 @@ namespace Client.Main
         public static Random Random { get; } = new Random();
         public static Action<string> DiagnosticLog { get; set; }
         public static Action<string, Exception> DiagnosticException { get; set; }
+        public static Func<int?> PlatformBatteryLevelProvider { get; set; }
         public static IConfiguration AppConfiguration { get; private set; }
         public static ILoggerFactory AppLoggerFactory { get; private set; }
         public static MuOnlineSettings AppSettings { get; private set; }

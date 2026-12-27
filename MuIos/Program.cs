@@ -40,6 +40,14 @@ namespace MuIos
             try
             {
                 Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler = IosTextInput.ShowAsync;
+                UIDevice.CurrentDevice.BatteryMonitoringEnabled = true;
+                Client.Main.MuGame.PlatformBatteryLevelProvider = () =>
+                {
+                    float level = UIDevice.CurrentDevice.BatteryLevel;
+                    if (level < 0f)
+                        return null;
+                    return (int)MathF.Round(Math.Clamp(level, 0f, 1f) * 100f);
+                };
                 var assignedHandler = Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler;
                 IosStartupDiagnostics.Log(
                     $"PlatformKeyboardHandler assigned: isSet={assignedHandler != null}, " +
