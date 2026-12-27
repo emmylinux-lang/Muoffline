@@ -49,6 +49,8 @@ namespace Client.Main.Core
         public const short ItemSmallManaPotion = 4;
         public const short ItemManaPotion = 5;
         public const short ItemLargeManaPotion = 6;
+        public const short ItemAntidote = 8;
+        public const short ItemTownPortalScroll = 10;
 
         public static byte[] EncodeExtended(
             byte group,
@@ -240,6 +242,12 @@ namespace Client.Main.Core
 
         public static OfflineItemData CreateManaPotion(byte slot, byte count = 3)
             => CreateItem(slot, GroupPotions, ItemManaPotion, level: 0, durability: count);
+
+        public static OfflineItemData CreateAntidote(byte slot, byte count = 3)
+            => CreateItem(slot, GroupPotions, ItemAntidote, level: 0, durability: count);
+
+        public static OfflineItemData CreateTownPortalScroll(byte slot, byte count = 3)
+            => CreateItem(slot, GroupPotions, ItemTownPortalScroll, level: 0, durability: count);
 
         public static string ToHex(ReadOnlySpan<byte> data) => Convert.ToHexString(data);
 

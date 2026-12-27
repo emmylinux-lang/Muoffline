@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Client.Main.Helpers;
+using Client.Main.Controls.UI.Common;
 
 namespace Client.Main.Controls.UI.Game.Character
 {
@@ -90,7 +91,7 @@ namespace Client.Main.Controls.UI.Game.Character
 
         private sealed class CharacterInfoButton
         {
-            public CharacterInfoButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick)
+            public CharacterInfoButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick, string label = null)
             {
                 BaseBounds = baseBounds;
                 Texture = texture;
@@ -99,6 +100,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 PressedRect = pressedRect;
                 FrameSize = normalRect?.Size ?? baseBounds.Size;
                 OnClick = onClick;
+                Label = label;
             }
 
             public Rectangle BaseBounds { get; set; }
@@ -108,6 +110,7 @@ namespace Client.Main.Controls.UI.Game.Character
             public Rectangle? PressedRect { get; }
             public Point FrameSize { get; }
             public Action OnClick { get; }
+            public string Label { get; }
             public bool Visible { get; set; } = true;
             public bool Enabled { get; set; } = true;
         }
@@ -164,6 +167,9 @@ namespace Client.Main.Controls.UI.Game.Character
         private CharacterInfoButton _questButton;
         private CharacterInfoButton _petButton;
         private CharacterInfoButton _masterButton;
+        private CharacterInfoButton _skillButton;
+
+        public event Action SkillPanelRequested;
 
         private int _hoveredButtonIndex = -1;
         private int _pressedButtonIndex = -1;
@@ -340,6 +346,19 @@ namespace Client.Main.Controls.UI.Game.Character
                 _logger.LogInformation("Master Level button clicked.");
                 SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
             });
+
+            _skillButton = CreateButton(
+                new Rectangle(212, WINDOW_HEIGHT - 40, 52, 29),
+                null,
+                null,
+                null,
+                null,
+                () =>
+                {
+                    SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+                    SkillPanelRequested?.Invoke();
+                },
+                label: "Skill");
         }
 
         private CharacterInfoTextEntry CreateText(Vector2 basePosition, float fontSize, Color color, TextAlignment alignment = TextAlignment.Left)
@@ -423,7 +442,7 @@ namespace Client.Main.Controls.UI.Game.Character
             return 1;
         }
 
-        private CharacterInfoButton CreateButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick)
+        private CharacterInfoButton CreateButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick, string label = null)
         {
             if (normalRect.HasValue)
             {
@@ -431,7 +450,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 baseBounds.Height = normalRect.Value.Height;
             }
 
-            var button = new CharacterInfoButton(baseBounds, texture, normalRect, hoverRect, pressedRect, onClick);
+            var button = new CharacterInfoButton(baseBounds, texture, normalRect, hoverRect, pressedRect, onClick, label);
             _buttons.Add(button);
             return button;
         }
@@ -792,6 +811,42 @@ namespace Client.Main.Controls.UI.Game.Character
                 {
                     spriteBatch.Draw(button.Texture, destRect, sourceRect, baseColor);
                 }
+                else if (!string.IsNullOrEmpty(button.Label))
+                {
+                    var pixel = GraphicsManager.Instance.Pixel;
+                    var font = GraphicsManager.Instance.Font;
+                    var fill = _pressedButtonIndex == i && button.Enabled
+                        ? new Color(180, 146, 62, 235)
+                        : (_hoveredButtonIndex == i && button.Enabled
+                            ? new Color(54, 48, 36, 235)
+                            : new Color(22, 26, 38, 230));
+                    var border = button.Enabled
+                        ? new Color(212, 175, 85, 235)
+                        : new Color(110, 100, 75, 180);
+
+                    if (pixel != null)
+                    {
+                        spriteBatch.Draw(pixel, destRect, fill * Alpha);
+                        UiDrawHelper.DrawBorder(spriteBatch, destRect, border * Alpha, 1);
+                    }
+
+                    if (font != null)
+                    {
+                        float labelScale = Math.Clamp((11f / Constants.BASE_FONT_SIZE) * controlScale, 0.35f, 0.65f);
+                        Vector2 textSize = font.MeasureString(button.Label) * labelScale;
+                        float maxW = MathF.Max(8f, destRect.Width - 6f);
+                        if (textSize.X > maxW && textSize.X > 0f)
+                        {
+                            labelScale *= maxW / textSize.X;
+                            textSize = font.MeasureString(button.Label) * labelScale;
+                        }
+                        Vector2 textPos = new(
+                            destRect.X + (destRect.Width - textSize.X) * 0.5f,
+                            destRect.Y + (destRect.Height - textSize.Y) * 0.5f);
+                        spriteBatch.DrawString(font, button.Label, textPos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                        spriteBatch.DrawString(font, button.Label, textPos, new Color(255, 232, 168) * Alpha, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                    }
+                }
                 else if (_hoveredButtonIndex == i || _pressedButtonIndex == i)
                 {
                     var overlayColor = _pressedButtonIndex == i
@@ -974,13 +1029,19 @@ namespace Client.Main.Controls.UI.Game.Character
             _questButton.Enabled = true;
             _petButton.Visible = true;
             _petButton.Enabled = true;
+            if (_skillButton != null)
+            {
+                _skillButton.Visible = true;
+                _skillButton.Enabled = true;
+            }
         }
 
         private void OnStatButtonClicked(int statIndex)
         {
             SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
 
-            if (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame)
+            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
+            if (!isOffline && (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame))
             {
                 _logger.LogWarning("Cannot increase stat: Not connected to game server or invalid state.");
                 MessageWindow.Show("Cannot add stat points: Not connected to server or not in game.");
@@ -997,6 +1058,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 _ => CharacterStatAttribute.Strength
             };
 
+            _characterState ??= _networkManager?.GetCharacterState();
             if (_characterState == null)
             {
                 return;
@@ -1010,10 +1072,15 @@ namespace Client.Main.Controls.UI.Game.Character
                 return;
             }
 
-            var service = _networkManager.GetCharacterService();
+            var service = _networkManager?.GetCharacterService();
             if (service != null)
             {
                 _ = service.SendIncreaseCharacterStatPointRequestAsync(attributeToSend);
+                if (isOffline)
+                {
+                    _hasCachedSnapshot = false;
+                    UpdateDisplayData();
+                }
                 _logger.LogInformation("Sent request to add point to {Attribute}.", attributeToSend);
             }
             else

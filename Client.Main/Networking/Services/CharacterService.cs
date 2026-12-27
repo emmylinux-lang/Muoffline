@@ -992,6 +992,19 @@ namespace Client.Main.Networking.Services
                         state.CurrentAbility);
                     consumed = true;
                     break;
+                case Core.OfflineItemCodec.ItemAntidote:
+                    // Poison debuff effect ID is 55 (eDeBuff_Poison).
+                    if (state.HasActiveBuff(55, state.Id))
+                    {
+                        state.DeactivateBuff(55, state.Id);
+                    }
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemTownPortalScroll:
+                    state.MapId = Core.OfflineSaveService.DefaultMapId;
+                    state.UpdatePosition(Core.OfflineSaveService.DefaultPositionX, Core.OfflineSaveService.DefaultPositionY);
+                    consumed = true;
+                    break;
                 default:
                     _logger.LogDebug("OfflineMode: consumable item Group=14 Number={Number} effect is not implemented.", number);
                     return;
@@ -1089,11 +1102,23 @@ namespace Client.Main.Networking.Services
                     state.LevelUpPoints--;
                     switch (attribute)
                     {
-                        case CharacterStatAttribute.Strength: state.Strength++; break;
-                        case CharacterStatAttribute.Agility: state.Agility++; break;
-                        case CharacterStatAttribute.Vitality: state.Vitality++; break;
-                        case CharacterStatAttribute.Energy: state.Energy++; break;
-                        case CharacterStatAttribute.Leadership: state.Leadership++; break;
+                        case CharacterStatAttribute.Strength:
+                            state.Strength++;
+                            break;
+                        case CharacterStatAttribute.Agility:
+                            state.Agility++;
+                            break;
+                        case CharacterStatAttribute.Vitality:
+                            state.Vitality++;
+                            state.UpdateMaximumHealthShield(state.MaximumHealth + 3, state.MaximumShield);
+                            break;
+                        case CharacterStatAttribute.Energy:
+                            state.Energy++;
+                            state.UpdateMaximumManaAbility(state.MaximumMana + 2, state.MaximumAbility + 1);
+                            break;
+                        case CharacterStatAttribute.Leadership:
+                            state.Leadership++;
+                            break;
                     }
                     MuGame.OfflineSaveService?.RequestAutoSave(state);
                 }

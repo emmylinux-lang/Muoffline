@@ -54,6 +54,15 @@ using Client.Main.Helpers;
         private static readonly Color IconColorNormal = Color.FromNonPremultiplied(245, 238, 220, 245);
         private static readonly Color IconColorPressed = Color.FromNonPremultiplied(255, 255, 255, 255);
 
+        public enum QuickSlotIconType
+        {
+            None = 0,
+            HealthPotion = 1,
+            ManaPotion = 2,
+            Antidote = 3,
+            TownPortal = 4
+        }
+
         private static Texture2D _cachedSlotTexture;
         private static Texture2D _cachedCircleTexture;
         private static Texture2D _cachedThickRingTexture;
@@ -61,6 +70,10 @@ using Client.Main.Helpers;
         private static Texture2D _cachedSwordTexture;
         private static Texture2D _cachedCrosshairTexture;
         private static Texture2D _cachedChatIconTexture;
+        private static Texture2D _cachedHealthPotionIcon;
+        private static Texture2D _cachedManaPotionIcon;
+        private static Texture2D _cachedAntidoteIcon;
+        private static Texture2D _cachedTownPortalIcon;
         private static GraphicsDevice _cachedGraphicsDevice;
 
         public event Action AtkPressed;
@@ -83,6 +96,9 @@ using Client.Main.Helpers;
         private readonly int?[] _activeSkillTouchIds = new int?[4];
         private readonly string[] _skillSlotLabels = new string[4];
         private readonly string[] _quickSlotLabels = new string[4];
+        private readonly QuickSlotIconType[] _quickSlotIcons = new QuickSlotIconType[4];
+        private readonly int[] _quickSlotCounts = new int[4];
+        private readonly string[] _quickSlotCountTexts = { "0", "0", "0", "0" };
         private int? _activeSwordTouchId;
         private int? _activePageTouchId;
         private int? _activeLockTouchId;
@@ -121,6 +137,20 @@ using Client.Main.Helpers;
         {
             if ((uint)slotIndex < 4)
                 _quickSlotLabels[slotIndex] = label;
+        }
+
+        public void SetQuickSlotItem(int slotIndex, QuickSlotIconType iconType, int count)
+        {
+            if ((uint)slotIndex >= 4)
+                return;
+
+            int clamped = Math.Max(0, count);
+            _quickSlotIcons[slotIndex] = iconType;
+            if (_quickSlotCounts[slotIndex] != clamped || string.IsNullOrEmpty(_quickSlotCountTexts[slotIndex]))
+            {
+                _quickSlotCounts[slotIndex] = clamped;
+                _quickSlotCountTexts[slotIndex] = clamped.ToString();
+            }
         }
 
         public readonly struct MobileChatLayout
@@ -732,7 +762,11 @@ using Client.Main.Helpers;
                 _cachedThinRingTexture != null && !_cachedThinRingTexture.IsDisposed &&
                 _cachedSwordTexture != null && !_cachedSwordTexture.IsDisposed &&
                 _cachedCrosshairTexture != null && !_cachedCrosshairTexture.IsDisposed &&
-                _cachedChatIconTexture != null && !_cachedChatIconTexture.IsDisposed)
+                _cachedChatIconTexture != null && !_cachedChatIconTexture.IsDisposed &&
+                _cachedHealthPotionIcon != null && !_cachedHealthPotionIcon.IsDisposed &&
+                _cachedManaPotionIcon != null && !_cachedManaPotionIcon.IsDisposed &&
+                _cachedAntidoteIcon != null && !_cachedAntidoteIcon.IsDisposed &&
+                _cachedTownPortalIcon != null && !_cachedTownPortalIcon.IsDisposed)
             {
                 return;
             }
@@ -744,6 +778,10 @@ using Client.Main.Helpers;
             _cachedSwordTexture?.Dispose();
             _cachedCrosshairTexture?.Dispose();
             _cachedChatIconTexture?.Dispose();
+            _cachedHealthPotionIcon?.Dispose();
+            _cachedManaPotionIcon?.Dispose();
+            _cachedAntidoteIcon?.Dispose();
+            _cachedTownPortalIcon?.Dispose();
 
             _cachedSlotTexture = CreateRoundedSlotTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
@@ -752,7 +790,223 @@ using Client.Main.Helpers;
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
             _cachedChatIconTexture = CreateChatIconTexture(device, IconTextureSize);
+            _cachedHealthPotionIcon = CreatePotionIconTexture(
+                device, IconTextureSize,
+                new Color(224, 48, 52), new Color(138, 18, 22), new Color(255, 165, 165), isSlimVial: false, drawCross: false);
+            _cachedManaPotionIcon = CreatePotionIconTexture(
+                device, IconTextureSize,
+                new Color(52, 138, 255), new Color(18, 54, 158), new Color(170, 222, 255), isSlimVial: false, drawCross: false);
+            _cachedAntidoteIcon = CreatePotionIconTexture(
+                device, IconTextureSize,
+                new Color(58, 208, 96), new Color(18, 108, 44), new Color(220, 255, 225), isSlimVial: true, drawCross: true);
+            _cachedTownPortalIcon = CreateTownPortalScrollTexture(device, IconTextureSize);
             _cachedGraphicsDevice = device;
+        }
+
+        private static Texture2D GetQuickSlotIconTexture(QuickSlotIconType iconType)
+        {
+            return iconType switch
+            {
+                QuickSlotIconType.HealthPotion => _cachedHealthPotionIcon,
+                QuickSlotIconType.ManaPotion => _cachedManaPotionIcon,
+                QuickSlotIconType.Antidote => _cachedAntidoteIcon,
+                QuickSlotIconType.TownPortal => _cachedTownPortalIcon,
+                _ => null
+            };
+        }
+
+        private static Texture2D CreatePotionIconTexture(
+            GraphicsDevice device,
+            int size,
+            Color liquidLight,
+            Color liquidDark,
+            Color highlightColor,
+            bool isSlimVial,
+            bool drawCross)
+        {
+            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
+            var pixels = new Color[size * size];
+            float half = (size - 1) * 0.5f;
+            float aa = half * 0.65f;
+            Color corkColor = new Color(168, 122, 72);
+            Color rimColor = new Color(235, 222, 198);
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = (x - half) / half;
+                    float ny = (y - half) / half;
+
+                    // Bottle body.
+                    float bodyRx = isSlimVial ? 0.42f : 0.54f;
+                    float bodyRy = isSlimVial ? 0.48f : 0.44f;
+                    float bodyCy = isSlimVial ? 0.24f : 0.22f;
+                    float bx = nx / bodyRx;
+                    float by = (ny - bodyCy) / bodyRy;
+                    float bodyDist = (MathF.Sqrt(bx * bx + by * by) - 1f) * MathF.Min(bodyRx, bodyRy);
+
+                    // Flat base trim so flask feels grounded.
+                    bodyDist = MathF.Max(bodyDist, ny - 0.72f);
+
+                    // Neck & lip.
+                    float neckDist = SdBox(nx, ny + 0.30f, isSlimVial ? 0.14f : 0.17f, 0.22f);
+                    float lipDist = SdBox(nx, ny + 0.48f, isSlimVial ? 0.21f : 0.25f, 0.065f);
+                    float corkDist = SdBox(nx, ny + 0.60f, isSlimVial ? 0.14f : 0.16f, 0.10f);
+
+                    float glassDist = MathF.Min(bodyDist, MathF.Min(neckDist, lipDist));
+                    float glassAlpha = Math.Clamp(0.5f - glassDist * aa, 0f, 1f);
+                    float corkAlpha = Math.Clamp(0.5f - corkDist * aa, 0f, 1f);
+
+                    if (glassAlpha <= 0f && corkAlpha <= 0f)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    Color finalColor;
+                    float alpha;
+
+                    if (corkAlpha >= glassAlpha && ny < -0.50f)
+                    {
+                        float shade = 0.85f + (nx < 0f ? 0.15f : -0.10f);
+                        finalColor = new Color(
+                            (byte)Math.Clamp(corkColor.R * shade, 0, 255),
+                            (byte)Math.Clamp(corkColor.G * shade, 0, 255),
+                            (byte)Math.Clamp(corkColor.B * shade, 0, 255));
+                        alpha = corkAlpha;
+                    }
+                    else
+                    {
+                        // Inner liquid slightly inset from glass silhouette.
+                        float innerGlassDist = glassDist + 0.07f;
+                        bool inLiquid = innerGlassDist < 0f && ny > -0.16f;
+                        float gradT = Math.Clamp((ny - 0.0f) / 0.72f, 0f, 1f);
+
+                        if (inLiquid)
+                        {
+                            finalColor = Color.Lerp(liquidLight, liquidDark, gradT);
+                            // Specular highlight streak on upper-left of flask.
+                            float hlDist = MathF.Sqrt((nx + bodyRx * 0.42f) * (nx + bodyRx * 0.42f) + (ny - 0.08f) * (ny - 0.08f));
+                            float hl = Math.Clamp(1f - hlDist / 0.18f, 0f, 1f);
+                            finalColor = Color.Lerp(finalColor, highlightColor, hl * 0.85f);
+
+                            if (drawCross)
+                            {
+                                float crossV = SdBox(nx, ny - 0.25f, 0.07f, 0.21f);
+                                float crossH = SdBox(nx, ny - 0.25f, 0.21f, 0.07f);
+                                float crossA = Math.Clamp(0.5f - MathF.Min(crossV, crossH) * aa, 0f, 1f);
+                                finalColor = Color.Lerp(finalColor, Color.White, crossA * 0.90f);
+                            }
+                        }
+                        else if (lipDist < 0.02f && ny > -0.56f && ny < -0.40f)
+                        {
+                            finalColor = rimColor;
+                        }
+                        else
+                        {
+                            // Subtle dark glass rim/neck.
+                            finalColor = new Color(62, 68, 82);
+                        }
+
+                        // Dark outline right at the outer glass boundary for crisp separation.
+                        if (glassDist > -0.05f)
+                        {
+                            finalColor = Color.Lerp(finalColor, new Color(20, 22, 30), 0.75f);
+                        }
+
+                        alpha = glassAlpha;
+                    }
+
+                    // Premultiply alpha for AlphaBlend SpriteBatch.
+                    pixels[y * size + x] = new Color(
+                        (byte)(finalColor.R * alpha),
+                        (byte)(finalColor.G * alpha),
+                        (byte)(finalColor.B * alpha),
+                        (byte)(alpha * 255f));
+                }
+            }
+
+            texture.SetData(pixels);
+            return texture;
+        }
+
+        private static Texture2D CreateTownPortalScrollTexture(GraphicsDevice device, int size)
+        {
+            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
+            var pixels = new Color[size * size];
+            float half = (size - 1) * 0.5f;
+            float aa = half * 0.65f;
+
+            Color parchmentLight = new Color(246, 226, 172);
+            Color parchmentDark = new Color(196, 158, 96);
+            Color rollerColor = new Color(148, 98, 52);
+            Color rollerGold = new Color(224, 184, 88);
+            Color sealGlow = new Color(72, 198, 255);
+            Color sealCore = new Color(220, 248, 255);
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = (x - half) / half;
+                    float ny = (y - half) / half;
+
+                    // Slightly angled parchment sheet.
+                    float sheetDist = SdBox(nx, ny, 0.48f, 0.50f);
+                    float topRoller = SdBox(nx, ny + 0.52f, 0.64f, 0.13f);
+                    float botRoller = SdBox(nx, ny - 0.52f, 0.64f, 0.13f);
+                    float rollersDist = MathF.Min(topRoller, botRoller);
+
+                    float totalDist = MathF.Min(sheetDist, rollersDist);
+                    float alpha = Math.Clamp(0.5f - totalDist * aa, 0f, 1f);
+                    if (alpha <= 0f)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    Color finalColor;
+                    if (rollersDist <= sheetDist)
+                    {
+                        bool isCap = MathF.Abs(nx) > 0.48f;
+                        float highlight = 1f - Math.Clamp(MathF.Abs(ny + (ny < 0 ? 0.54f : -0.50f)) / 0.14f, 0f, 1f) * 0.3f;
+                        Color baseCol = isCap ? rollerGold : rollerColor;
+                        finalColor = new Color(
+                            (byte)Math.Clamp(baseCol.R * highlight, 0, 255),
+                            (byte)Math.Clamp(baseCol.G * highlight, 0, 255),
+                            (byte)Math.Clamp(baseCol.B * highlight, 0, 255));
+                    }
+                    else
+                    {
+                        float gradT = Math.Clamp((ny + 0.5f), 0f, 1f);
+                        finalColor = Color.Lerp(parchmentLight, parchmentDark, gradT * 0.7f + MathF.Abs(nx) * 0.3f);
+
+                        // Glowing portal ring rune in the center of the scroll.
+                        float r = MathF.Sqrt(nx * nx + ny * ny);
+                        float ring = MathF.Abs(r - 0.24f) - 0.055f;
+                        float ringA = Math.Clamp(0.5f - ring * aa, 0f, 1f);
+                        float coreA = Math.Clamp(0.5f - (r - 0.10f) * aa, 0f, 1f);
+                        finalColor = Color.Lerp(finalColor, sealGlow, ringA * 0.95f);
+                        finalColor = Color.Lerp(finalColor, sealCore, coreA * 0.95f);
+                    }
+
+                    // Crisp dark outline along edges.
+                    if (totalDist > -0.045f)
+                    {
+                        finalColor = Color.Lerp(finalColor, new Color(28, 22, 18), 0.75f);
+                    }
+
+                    pixels[y * size + x] = new Color(
+                        (byte)(finalColor.R * alpha),
+                        (byte)(finalColor.G * alpha),
+                        (byte)(finalColor.B * alpha),
+                        (byte)(alpha * 255f));
+                }
+            }
+
+            texture.SetData(pixels);
+            return texture;
         }
 
         private static Texture2D CreateChatIconTexture(GraphicsDevice device, int size)
@@ -1090,17 +1344,49 @@ using Client.Main.Helpers;
             for (int i = 0; i < 4; i++)
             {
                 Rectangle rect = layout.GetQuickSlot(i);
+                bool quickPressed = _activeQuickTouchIds[i] != null;
+                Color slotTint = quickPressed ? new Color(255, 232, 175) : Color.White;
+
                 if (_cachedSlotTexture != null)
                 {
-                    sb.Draw(_cachedSlotTexture, rect, Color.White);
+                    sb.Draw(_cachedSlotTexture, rect, slotTint);
                 }
                 else if (pixel != null)
                 {
-                    sb.Draw(pixel, rect, BtnFillNormal);
+                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : BtnFillNormal);
                     UiDrawHelper.DrawBorder(sb, rect, BtnBorderGold, 1);
                 }
 
-                if (font != null)
+                QuickSlotIconType iconType = _quickSlotIcons[i];
+                Texture2D itemIcon = GetQuickSlotIconTexture(iconType);
+                if (itemIcon != null)
+                {
+                    int count = _quickSlotCounts[i];
+                    int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
+                    int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
+                    var iconRect = new Rectangle(
+                        rect.X + (rect.Width - iconSizeW) / 2,
+                        rect.Y + (rect.Height - iconSizeH) / 2 - 1,
+                        iconSizeW,
+                        iconSizeH);
+                    Color iconTint = count > 0 ? Color.White : Color.White * 0.34f;
+                    sb.Draw(itemIcon, iconRect, iconTint);
+
+                    if (font != null)
+                    {
+                        string countText = _quickSlotCountTexts[i];
+                        float slotScale = rect.Height / 44f;
+                        float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
+                        Vector2 countSize = font.MeasureString(countText) * countScale;
+                        Vector2 countPos = new Vector2(
+                            rect.Right - countSize.X - 3f,
+                            rect.Bottom - countSize.Y - 1f);
+                        Color countColor = count > 0 ? IconColorPressed : new Color(185, 130, 130, 220);
+                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos, countColor, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                    }
+                }
+                else if (font != null)
                 {
                     string qLabel = _quickSlotLabels[i];
                     float slotScale = rect.Height / 44f;

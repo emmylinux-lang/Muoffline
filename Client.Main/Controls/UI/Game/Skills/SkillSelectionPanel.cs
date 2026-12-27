@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Client.Data.BMD;
+using Client.Main.Controllers;
 using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
 using Client.Main.Models;
@@ -13,17 +14,21 @@ namespace Client.Main.Controls.UI.Game.Skills
 {
     /// <summary>
     /// Popup panel displaying all available skills in a grid layout.
-    /// Allows player to select a skill for the quick slot.
+    /// Allows player to select a skill or assign skills directly into the 4 mobile quick slots.
     /// </summary>
     public class SkillSelectionPanel : UIControl
     {
         private const int COLUMNS = 5;
         private const int PADDING = 8;
         private const int HEADER_HEIGHT = 36;
+        private const int SLOT_BAR_HEIGHT = 34;
         private const int DETAIL_WIDTH = 220;
         private const int DETAIL_PADDING = 12;
+        private const int ASSIGN_SLOT_COUNT = 4;
 
         private readonly List<SkillSlotControl> _skillSlots = new();
+        private readonly LabelControl[] _assignSlotButtons = new LabelControl[ASSIGN_SLOT_COUNT];
+        private readonly string[] _assignSlotLabels = new string[ASSIGN_SLOT_COUNT];
         private readonly LabelControl _titleLabel;
         private readonly LabelControl _closeButton;
         private readonly UIControl _detailPanel;
@@ -31,13 +36,26 @@ namespace Client.Main.Controls.UI.Game.Skills
         private readonly LabelControl _detailTypeLabel;
         private readonly LabelControl _detailStatsLabel;
         private ushort? _selectedSkillId;
+        private bool _slotSelectorEnabled;
+        private int _activeAssignSlotIndex;
+        private string _slotBarTitlePrefix = string.Empty;
 
         private sealed class PanelControl : UIControl { }
 
         /// <summary>
-        /// Fired when a skill is selected from the panel.
+        /// Fired when a skill is selected from the panel (single-slot picker mode).
         /// </summary>
         public event Action<SkillEntryState>? SkillSelected;
+
+        /// <summary>
+        /// Fired when a skill is assigned to one of the 4 quick slots (assignment bar mode).
+        /// </summary>
+        public event Action<int, SkillEntryState>? SkillAssignedToSlot;
+
+        /// <summary>
+        /// Fired when the user picks a different target slot inside the assignment bar.
+        /// </summary>
+        public event Action<int>? TargetSlotChanged;
 
         /// <summary>
         /// Fired when the panel is closed (with or without selecting a skill).
@@ -83,6 +101,35 @@ namespace Client.Main.Controls.UI.Game.Skills
             };
             _closeButton.Click += (_, _) => Close();
             Controls.Add(_closeButton);
+
+            for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
+            {
+                int slotIndex = i;
+                var slotBtn = new LabelControl
+                {
+                    Text = $"Ô {i + 1}",
+                    TextColor = Color.White,
+                    BackgroundColor = new Color(24, 28, 42, 235),
+                    BorderColor = new Color(110, 95, 62),
+                    BorderThickness = 1,
+                    AutoViewSize = false,
+                    ControlSize = new Point(92, SLOT_BAR_HEIGHT - 6),
+                    ViewSize = new Point(92, SLOT_BAR_HEIGHT - 6),
+                    Interactive = true,
+                    TextAlign = HorizontalAlign.Center,
+                    FontSize = 11f,
+                    Visible = false
+                };
+                slotBtn.Click += (_, _) =>
+                {
+                    _activeAssignSlotIndex = slotIndex;
+                    UpdateAssignSlotButtonsVisuals();
+                    TargetSlotChanged?.Invoke(slotIndex);
+                    SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                };
+                _assignSlotButtons[i] = slotBtn;
+                Controls.Add(slotBtn);
+            }
 
             _detailPanel = new PanelControl
             {
@@ -131,9 +178,41 @@ namespace Client.Main.Controls.UI.Game.Skills
         }
 
         /// <summary>
-        /// Opens the panel and populates it with the character's skills.
+        /// Opens the panel in single-slot selection mode.
         /// </summary>
         public void Open(CharacterState characterState)
+        {
+            _slotSelectorEnabled = false;
+            OpenInternal(characterState);
+        }
+
+        /// <summary>
+        /// Opens the panel with a 4-slot assignment bar so the player can assign skills into the 4 HUD skill slots.
+        /// </summary>
+        public void OpenForSlotAssignment(CharacterState characterState, int activeSlotIndex, string?[] slotLabels, string? pageLabel = null)
+        {
+            _slotSelectorEnabled = true;
+            _activeAssignSlotIndex = Math.Clamp(activeSlotIndex, 0, ASSIGN_SLOT_COUNT - 1);
+            _slotBarTitlePrefix = string.IsNullOrWhiteSpace(pageLabel) ? string.Empty : $"{pageLabel} • ";
+            UpdateAssignedSlotLabels(slotLabels);
+            OpenInternal(characterState);
+        }
+
+        /// <summary>
+        /// Updates the labels shown inside the 4-slot assignment bar.
+        /// </summary>
+        public void UpdateAssignedSlotLabels(string?[]? slotLabels)
+        {
+            for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
+            {
+                string? label = slotLabels != null && i < slotLabels.Length ? slotLabels[i] : null;
+                _assignSlotLabels[i] = string.IsNullOrWhiteSpace(label) ? "Trống" : label.Trim();
+            }
+
+            UpdateAssignSlotButtonsVisuals();
+        }
+
+        private void OpenInternal(CharacterState characterState)
         {
             if (characterState == null)
                 return;
@@ -145,7 +224,9 @@ namespace Client.Main.Controls.UI.Game.Skills
                 .ToList();
 
             // Update title with skill count
-            _titleLabel.Text = $"Select Skill ({skills.Count} available)";
+            _titleLabel.Text = _slotSelectorEnabled
+                ? $"{_slotBarTitlePrefix}Chọn kỹ năng ({skills.Count})"
+                : $"Select Skill ({skills.Count} available)";
 
             // Clear existing skill slots
             foreach (var slot in _skillSlots)
@@ -159,8 +240,9 @@ namespace Client.Main.Controls.UI.Game.Skills
             int rows = (int)Math.Ceiling(skills.Count / (float)COLUMNS);
             if (rows == 0) rows = 1; // At least one row even if no skills
 
+            int contentTop = HEADER_HEIGHT + (_slotSelectorEnabled ? SLOT_BAR_HEIGHT + 4 : 0);
             int gridWidth = (COLUMNS * SkillSlotControl.SLOT_WIDTH) + ((COLUMNS + 1) * PADDING);
-            int gridHeight = HEADER_HEIGHT + PADDING + (rows * (SkillSlotControl.SLOT_HEIGHT + PADDING)) + PADDING;
+            int gridHeight = contentTop + PADDING + (rows * (SkillSlotControl.SLOT_HEIGHT + PADDING)) + PADDING;
 
             int totalWidth = gridWidth + DETAIL_WIDTH + (PADDING * 3);
             int totalHeight = gridHeight + PADDING;
@@ -174,6 +256,33 @@ namespace Client.Main.Controls.UI.Game.Skills
             _closeButton.Y = 6;
             _closeButton.BringToFront();
 
+            // Layout 4-slot assignment bar when enabled.
+            if (_slotSelectorEnabled)
+            {
+                const int barGap = 6;
+                int availW = totalWidth - PADDING * 2 - barGap * (ASSIGN_SLOT_COUNT - 1);
+                int btnW = Math.Max(60, availW / ASSIGN_SLOT_COUNT);
+                int btnH = SLOT_BAR_HEIGHT - 6;
+                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
+                {
+                    var btn = _assignSlotButtons[i];
+                    btn.X = PADDING + i * (btnW + barGap);
+                    btn.Y = HEADER_HEIGHT;
+                    btn.ControlSize = new Point(btnW, btnH);
+                    btn.ViewSize = btn.ControlSize;
+                    btn.Visible = true;
+                    btn.BringToFront();
+                }
+                UpdateAssignSlotButtonsVisuals();
+            }
+            else
+            {
+                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
+                {
+                    _assignSlotButtons[i].Visible = false;
+                }
+            }
+
             // Create skill slots in grid
             for (int i = 0; i < skills.Count; i++)
             {
@@ -184,7 +293,7 @@ namespace Client.Main.Controls.UI.Game.Skills
                 {
                     Skill = skills[i],
                     X = PADDING + (col * (SkillSlotControl.SLOT_WIDTH + PADDING)),
-                    Y = HEADER_HEIGHT + PADDING + (row * (SkillSlotControl.SLOT_HEIGHT + PADDING)),
+                    Y = contentTop + PADDING + (row * (SkillSlotControl.SLOT_HEIGHT + PADDING)),
                     IsTooltipEnabled = false
                 };
 
@@ -196,16 +305,23 @@ namespace Client.Main.Controls.UI.Game.Skills
             }
 
             // Position detail panel
-            int detailHeight = Math.Max(gridHeight - HEADER_HEIGHT - (PADDING * 2), 160);
+            int detailHeight = Math.Max(gridHeight - contentTop - (PADDING * 2), 160);
             _detailPanel.X = gridWidth + (PADDING * 2);
-            _detailPanel.Y = HEADER_HEIGHT;
+            _detailPanel.Y = contentTop;
             _detailPanel.ControlSize = new Point(DETAIL_WIDTH, detailHeight);
             _detailPanel.ViewSize = _detailPanel.ControlSize;
 
             int statsHeight = Math.Max(detailHeight - (DETAIL_PADDING + 46), 40);
             _detailStatsLabel.ViewSize = new Point(DETAIL_WIDTH - DETAIL_PADDING * 2, statsHeight);
 
-            if (_selectedSkillId.HasValue)
+            if (skills.Count == 0)
+            {
+                _detailNameLabel.Text = "Kỹ năng";
+                _detailTypeLabel.Text = string.Empty;
+                _detailStatsLabel.Text = "Chưa có kỹ năng nào.";
+                _detailStatsLabel.TextColor = Color.Silver;
+            }
+            else if (_selectedSkillId.HasValue)
             {
                 HighlightSkill(_selectedSkillId.Value);
             }
@@ -218,6 +334,21 @@ namespace Client.Main.Controls.UI.Game.Skills
             BringToFront();
         }
 
+        private void UpdateAssignSlotButtonsVisuals()
+        {
+            for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
+            {
+                var btn = _assignSlotButtons[i];
+                bool isActive = i == _activeAssignSlotIndex;
+                string label = string.IsNullOrEmpty(_assignSlotLabels[i]) ? "Trống" : _assignSlotLabels[i];
+                btn.Text = $"Ô {i + 1}: {label}";
+                btn.BackgroundColor = isActive ? new Color(168, 132, 52, 235) : new Color(24, 28, 42, 235);
+                btn.BorderColor = isActive ? Color.Gold : new Color(110, 95, 62);
+                btn.BorderThickness = isActive ? 2 : 1;
+                btn.TextColor = isActive ? Color.White : new Color(228, 218, 190);
+            }
+        }
+
         /// <summary>
         /// Closes the panel.
         /// </summary>
@@ -226,6 +357,7 @@ namespace Client.Main.Controls.UI.Game.Skills
             if (!Visible)
                 return;
 
+            _slotSelectorEnabled = false;
             Visible = false;
             Closed?.Invoke();
         }
@@ -236,6 +368,15 @@ namespace Client.Main.Controls.UI.Game.Skills
                 return;
 
             _selectedSkillId = slot.Skill.SkillId;
+            HighlightSkill(slot.Skill.SkillId);
+
+            if (_slotSelectorEnabled)
+            {
+                SkillAssignedToSlot?.Invoke(_activeAssignSlotIndex, slot.Skill);
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                return;
+            }
+
             SkillSelected?.Invoke(slot.Skill);
             Close();
         }
@@ -370,12 +511,6 @@ namespace Client.Main.Controls.UI.Game.Skills
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
-
-            // Close on click outside (optional - can be enabled if desired)
-            // if (Visible && !IsMouseOver && CurrentMouseState.LeftButton == ButtonState.Pressed)
-            // {
-            //     Close();
-            // }
         }
     }
 }

@@ -118,9 +118,10 @@ namespace Client.Main.Controls.UI.Mobile
             Vector2 viewSize = virtualSize.ToVector2();
             Rectangle miniMapBounds = MiniMapControl.ComputeMobileDockedBounds(virtualSize);
             Rectangle statusBounds = PlayerStatusHudControl.ComputeMobileBounds(virtualSize);
+            Rectangle charBtnBounds = CharacterHudButton.ComputeBounds(virtualSize);
 
             int rightLimit = miniMapBounds.X - GapToMiniMap;
-            int leftLimit = statusBounds.Right + GapFromHpHud;
+            int leftLimit = Math.Max(statusBounds.Right, charBtnBounds.Right) + GapFromHpHud;
             int availWidth = Math.Max(0, rightLimit - leftLimit);
 
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);

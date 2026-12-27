@@ -198,10 +198,12 @@ namespace Client.Main.Core
                     },
                     InventoryItems = new List<OfflineItemData>
                     {
-                        OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 3),
-                        OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 3)
+                        OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 10),
+                        OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 10),
+                        OfflineItemCodec.CreateAntidote((byte)(OfflineItemCodec.InventoryStartSlot + 2), count: 5),
+                        OfflineItemCodec.CreateTownPortalScroll((byte)(OfflineItemCodec.InventoryStartSlot + 3), count: 5)
                     },
-                    Skills = new List<OfflineSkillData>()
+                    Skills = CreateStarterSkills(CharacterClassNumber.DarkKnight)
                 }
             };
         }
@@ -462,10 +464,79 @@ namespace Client.Main.Core
             data.Character.EquippedItems ??= new List<OfflineItemData>();
             data.Character.InventoryItems ??= new List<OfflineItemData>();
             data.Character.Skills ??= new List<OfflineSkillData>();
+            if (data.Character.Skills.Count == 0)
+            {
+                data.Character.Skills = CreateStarterSkills(ParseClass(data.Character.Class));
+            }
             if (data.Character.ExperienceForNextLevel == 0) data.Character.ExperienceForNextLevel = 1;
             if (data.Character.MasterExperienceForNextLevel == 0) data.Character.MasterExperienceForNextLevel = 1;
             if (data.Character.MaximumHealth == 0) data.Character.MaximumHealth = 1;
             if (data.Character.MaximumMana == 0) data.Character.MaximumMana = 1;
+        }
+
+        private static List<OfflineSkillData> CreateStarterSkills(CharacterClassNumber characterClass)
+        {
+            return characterClass switch
+            {
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 4, SkillLevel = 1 },   // Fire Ball
+                    new() { SkillId = 3, SkillLevel = 1 },   // Lightning
+                    new() { SkillId = 9, SkillLevel = 1 },   // Evil Spirit
+                    new() { SkillId = 14, SkillLevel = 1 },  // Inferno
+                    new() { SkillId = 16, SkillLevel = 1 },  // Soul Barrier
+                    new() { SkillId = 39, SkillLevel = 1 },  // Ice Storm
+                },
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 24, SkillLevel = 1 },  // Triple Shot
+                    new() { SkillId = 26, SkillLevel = 1 },  // Heal
+                    new() { SkillId = 27, SkillLevel = 1 },  // Greater Defense
+                    new() { SkillId = 28, SkillLevel = 1 },  // Greater Damage
+                    new() { SkillId = 51, SkillLevel = 1 },  // Ice Arrow
+                    new() { SkillId = 52, SkillLevel = 1 },  // Penetration
+                },
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 55, SkillLevel = 1 },  // Fire Slash
+                    new() { SkillId = 56, SkillLevel = 1 },  // Power Slash
+                    new() { SkillId = 41, SkillLevel = 1 },  // Twisting Slash
+                    new() { SkillId = 9, SkillLevel = 1 },   // Evil Spirit
+                },
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 60, SkillLevel = 1 },  // Force
+                    new() { SkillId = 61, SkillLevel = 1 },  // Fire Burst
+                    new() { SkillId = 62, SkillLevel = 1 },  // Earthshake
+                    new() { SkillId = 64, SkillLevel = 1 },  // Increase Critical Damage
+                    new() { SkillId = 78, SkillLevel = 1 },  // Fire Scream
+                },
+                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 214, SkillLevel = 1 }, // Drain Life
+                    new() { SkillId = 215, SkillLevel = 1 }, // Chain Lightning
+                    new() { SkillId = 217, SkillLevel = 1 }, // Damage Reflection
+                    new() { SkillId = 218, SkillLevel = 1 }, // Berserker
+                    new() { SkillId = 230, SkillLevel = 1 }, // Lightning Shock
+                },
+                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 260, SkillLevel = 1 }, // Killing Blow
+                    new() { SkillId = 261, SkillLevel = 1 }, // Beast Uppercut
+                    new() { SkillId = 262, SkillLevel = 1 }, // Chain Drive
+                    new() { SkillId = 263, SkillLevel = 1 }, // Dark Side
+                    new() { SkillId = 264, SkillLevel = 1 }, // Dragon Roar
+                },
+                _ => new List<OfflineSkillData>
+                {
+                    new() { SkillId = 19, SkillLevel = 1 },  // Falling Slash
+                    new() { SkillId = 22, SkillLevel = 1 },  // Cyclone
+                    new() { SkillId = 41, SkillLevel = 1 },  // Twisting Slash
+                    new() { SkillId = 42, SkillLevel = 1 },  // Rageful Blow
+                    new() { SkillId = 43, SkillLevel = 1 },  // Death Stab
+                    new() { SkillId = 48, SkillLevel = 1 },  // Swell Life
+                }
+            };
         }
 
         public static string FormatClass(CharacterClassNumber characterClass) => characterClass switch
