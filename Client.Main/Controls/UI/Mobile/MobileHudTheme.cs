@@ -54,12 +54,14 @@ namespace Client.Main.Controls.UI.Mobile
         public static readonly Color ToggleTrackOff = Color.FromNonPremultiplied(72, 62, 42, 215);
         public static readonly Color ToggleKnob = Color.FromNonPremultiplied(255, 243, 207, 255);       // #FFF3CF
 
-        // Chat panel & header
+        // Chat panel & header (transparent dark body ~45% alpha, no border, teal collapse tab)
         public static readonly Color ChatHeaderBg = Color.FromNonPremultiplied(34, 80, 92, 208);        // #22505C
         public static readonly Color ChatHeaderBgHover = Color.FromNonPremultiplied(44, 100, 114, 224);
-        public static readonly Color ChatBodyBg = Color.FromNonPremultiplied(12, 10, 10, 178);
-        public static readonly Color ChatTextPlayer = Color.FromNonPremultiplied(255, 255, 255, 255);
-        public static readonly Color ChatTextSystem = Color.FromNonPremultiplied(106, 184, 255, 255);
+        public static readonly Color ChatBodyBg = Color.FromNonPremultiplied(10, 10, 12, 115);          // ~45% alpha
+        public static readonly Color ChatTextPlayer = Color.FromNonPremultiplied(255, 255, 255, 255);   // #FFFFFF
+        public static readonly Color ChatTextSystem = Color.FromNonPremultiplied(111, 155, 255, 255);   // #6F9BFF
+        public static readonly Color ChatTextWhisper = Color.FromNonPremultiplied(255, 138, 216, 255);  // #FF8AD8
+        public static readonly Color ChatTextPrivate = GoldText;                                        // #EBC25D
         public static readonly Color ChatInputFieldBg = Color.FromNonPremultiplied(18, 16, 16, 220);
 
         // Minimap palette

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls.UI.Mobile;
+using Client.Main.Helpers;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -95,6 +96,7 @@ namespace Client.Main.Controls.UI
         public bool IsCollapsed => _isCollapsed;
         public Func<bool> InputBlocked { get; set; }
         public event Action ChatBodyPressed;
+        public event Action<string> WhisperTargetRequested;
         private bool _showFrame; // Internal state for frame visibility
         private bool _isSysMsgVisible = true; // Internal state for system messages
         private bool _isChatLogVisible = true; // Internal state for chat log messages
@@ -168,7 +170,7 @@ namespace Client.Main.Controls.UI
         /// <summary>
         /// Adds a message to the appropriate lists. Future network data will come here.
         /// </summary>
-        public void AddMessage(string senderId, string text, MessageType type)
+        public void AddMessage(string senderId, string text, MessageType type, bool isOutgoing = false)
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(senderId)) return;
             if (!_messages.ContainsKey(type)) return; // Ignore unknown types
@@ -177,14 +179,14 @@ namespace Client.Main.Controls.UI
             // C++ plays whisper sound for incoming chat messages that match a filter.
             // For now, we'll play it for incoming whisper messages if the option is enabled.
             // Adjust this logic if you implement filters and want the C++ behavior.
-            if (type == MessageType.Whisper) // && (MuGame.Instance.GameOptions?.IsWhisperSoundEnabled ?? false)) // Assuming GameOptions exists and has this property
+            if (type == MessageType.Whisper && !isOutgoing)
             {
                 SoundController.Instance.PlayBuffer("Sound/iWhisper.wav");
             }
 
 
             // Split text into lines if too long
-            List<ChatMessage> splitLines = SplitText(senderId, text, type);
+            List<ChatMessage> splitLines = SplitText(senderId, text, type, isOutgoing);
             if (splitLines.Count == 0) return; // Nothing to add
 
             // Add to specific list (if not 'All')
@@ -576,9 +578,64 @@ namespace Client.Main.Controls.UI
             return width;
         }
 
+        private bool TryGetWhisperTargetAtPoint(Point vPos, out string senderName)
+        {
+            senderName = null;
+            if (_isCollapsed || _lineHeight <= 0f || _font == null)
+                return false;
+
+            float clientWidth = CalculateClientWidth();
+            float areaStartY = DisplayRectangle.Y + MOBILE_HEADER_HEIGHT + WND_TOP_BOTTOM_EDGE;
+            float lineStartX = DisplayRectangle.X + WND_LEFT_RIGHT_EDGE;
+
+            var currentMsgList = _messages[_currentViewType];
+            int totalLinesInView = currentMsgList.Count;
+            int firstVisible = Math.Max(0, totalLinesInView - _showingLines - _scrollOffset);
+            int drawCount = Math.Max(0, Math.Min(_showingLines, totalLinesInView - firstVisible));
+
+            float drawingStartY = areaStartY;
+            if (drawCount < _showingLines)
+                drawingStartY += (_showingLines - drawCount) * _lineHeight;
+            float drawingEndY = drawingStartY + drawCount * _lineHeight;
+
+            if (vPos.Y < drawingStartY || vPos.Y >= drawingEndY || vPos.X < lineStartX || vPos.X >= lineStartX + clientWidth)
+                return false;
+
+            int relIdx = (int)((vPos.Y - drawingStartY) / _lineHeight);
+            int globalIdx = firstVisible + relIdx;
+            if (globalIdx < 0 || globalIdx >= totalLinesInView)
+                return false;
+
+            ChatMessage msg = currentMsgList[globalIdx];
+            if (string.IsNullOrWhiteSpace(msg.SenderID) ||
+                msg.Type == MessageType.System ||
+                msg.Type == MessageType.Error ||
+                msg.Type == MessageType.Info ||
+                msg.Type == MessageType.Unknown)
+            {
+                return false;
+            }
+
+            string selfName = MuGame.Network?.GetCharacterState()?.Name;
+            if (!string.IsNullOrEmpty(selfName) && string.Equals(selfName, msg.SenderID, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            float prefixW = !string.IsNullOrEmpty(msg.PrefixText)
+                ? MeasureWidthCached(_font, msg.PrefixText) * _fontScale
+                : 0f;
+            float hitW = MathF.Max(prefixW + 8f, 44f);
+            if (vPos.X <= lineStartX + hitW)
+            {
+                senderName = msg.SenderID;
+                return true;
+            }
+
+            return false;
+        }
+
         private void HandleMobileToggleInput()
         {
-            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true || MobileInputGuard.IsFrameConsumed)
             {
                 _activeToggleTouchId = null;
                 _activeBodyTouchId = null;
@@ -594,44 +651,66 @@ namespace Client.Main.Controls.UI
             {
                 if (_activeToggleTouchId.HasValue)
                 {
-                    bool stillDown = false;
-                    for (int i = 0; i < touches.Count; i++)
+                    if (!MobileInputGuard.TryFindActiveTouch(touches, _activeToggleTouchId.Value, out _))
                     {
-                        TouchLocation t = touches[i];
-                        if (t.Id == _activeToggleTouchId.Value &&
-                            (t.State == TouchLocationState.Pressed || t.State == TouchLocationState.Moved))
+                        bool insideOnRelease = true;
+                        for (int i = 0; i < touches.Count; i++)
                         {
-                            stillDown = true;
-                            break;
+                            if (touches[i].Id == _activeToggleTouchId.Value)
+                            {
+                                Vector2 rel = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
+                                insideOnRelease = headerRect.Contains((int)MathF.Round(rel.X), (int)MathF.Round(rel.Y));
+                                break;
+                            }
                         }
-                    }
-                    if (!stillDown)
+                        if (insideOnRelease)
+                        {
+                            ToggleCollapsed();
+                        }
+                        MobileInputGuard.ConsumeTouchUntilRelease(_activeToggleTouchId.Value, Scene);
                         _activeToggleTouchId = null;
-                }
-
-                if (_activeBodyTouchId.HasValue)
-                {
-                    bool stillDown = false;
-                    for (int i = 0; i < touches.Count; i++)
-                    {
-                        TouchLocation t = touches[i];
-                        if (t.Id == _activeBodyTouchId.Value &&
-                            (t.State == TouchLocationState.Pressed || t.State == TouchLocationState.Moved))
-                        {
-                            stillDown = true;
-                            break;
-                        }
                     }
-                    if (!stillDown)
-                        _activeBodyTouchId = null;
                 }
+                else if (_activeBodyTouchId.HasValue)
+                {
+                    if (!MobileInputGuard.TryFindActiveTouch(touches, _activeBodyTouchId.Value, out _))
+                    {
+                        bool haveRel = false;
+                        Vector2 rel = Vector2.Zero;
+                        for (int i = 0; i < touches.Count; i++)
+                        {
+                            if (touches[i].Id == _activeBodyTouchId.Value)
+                            {
+                                rel = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
+                                haveRel = true;
+                                break;
+                            }
+                        }
 
-                if (!_activeToggleTouchId.HasValue && !_activeBodyTouchId.HasValue)
+                        Point rp = new((int)MathF.Round(rel.X), (int)MathF.Round(rel.Y));
+                        if (haveRel && !_isCollapsed && bounds.Contains(rp))
+                        {
+                            if (TryGetWhisperTargetAtPoint(rp, out string whisperTarget))
+                            {
+                                WhisperTargetRequested?.Invoke(whisperTarget);
+                            }
+                            else
+                            {
+                                ChatBodyPressed?.Invoke();
+                            }
+                        }
+                        MobileInputGuard.ConsumeTouchUntilRelease(_activeBodyTouchId.Value, Scene);
+                        _activeBodyTouchId = null;
+                    }
+                }
+                else
                 {
                     for (int i = 0; i < touches.Count; i++)
                     {
                         TouchLocation t = touches[i];
                         if (t.State != TouchLocationState.Pressed)
+                            continue;
+                        if (MobileInputGuard.IsTouchBlocked(t.Id))
                             continue;
 
                         Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(t.Position);
@@ -640,19 +719,14 @@ namespace Client.Main.Controls.UI
                         if (headerRect.Contains(px, py))
                         {
                             _activeToggleTouchId = t.Id;
-                            ToggleCollapsed();
-                            Scene?.SetMouseInputConsumed();
+                            MobileInputGuard.ConsumeFrame(Scene);
                             break;
                         }
 
                         if (!_isCollapsed && bounds.Contains(px, py))
                         {
                             _activeBodyTouchId = t.Id;
-                            MuGame.DiagnosticLog?.Invoke(
-                                $"[ChatFlow] ChatLogWindow: chatBodyPressed=true, vPos=({vPos.X:F1},{vPos.Y:F1}), " +
-                                $"bounds=({bounds.X},{bounds.Y},{bounds.Width},{bounds.Height}), hasSubscriber={ChatBodyPressed != null}");
-                            ChatBodyPressed?.Invoke();
-                            Scene?.SetMouseInputConsumed();
+                            MobileInputGuard.ConsumeFrame(Scene);
                             break;
                         }
                     }
@@ -663,25 +737,34 @@ namespace Client.Main.Controls.UI
 
             _activeToggleTouchId = null;
             _activeBodyTouchId = null;
+            if (MobileInputGuard.IsMouseBlocked)
+            {
+                _prevToggleMouseDown = false;
+                return;
+            }
+
             MouseState rawMouse = Mouse.GetState();
             bool mouseDown = rawMouse.LeftButton == ButtonState.Pressed;
-            if (mouseDown && !_prevToggleMouseDown)
+            if (!mouseDown && _prevToggleMouseDown)
             {
                 Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(rawMouse.X, rawMouse.Y));
-                int px = (int)MathF.Round(vPos.X);
-                int py = (int)MathF.Round(vPos.Y);
-                if (headerRect.Contains(px, py))
+                Point mp = new((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
+                if (headerRect.Contains(mp))
                 {
                     ToggleCollapsed();
-                    Scene?.SetMouseInputConsumed();
+                    MobileInputGuard.ConsumeMouseUntilRelease(Scene);
                 }
-                else if (!_isCollapsed && bounds.Contains(px, py))
+                else if (!_isCollapsed && bounds.Contains(mp))
                 {
-                    MuGame.DiagnosticLog?.Invoke(
-                        $"[ChatFlow] ChatLogWindow: chatBodyPressed(mouse)=true, vPos=({vPos.X:F1},{vPos.Y:F1}), " +
-                        $"bounds=({bounds.X},{bounds.Y},{bounds.Width},{bounds.Height}), hasSubscriber={ChatBodyPressed != null}");
-                    ChatBodyPressed?.Invoke();
-                    Scene?.SetMouseInputConsumed();
+                    if (TryGetWhisperTargetAtPoint(mp, out string whisperTarget))
+                    {
+                        WhisperTargetRequested?.Invoke(whisperTarget);
+                    }
+                    else
+                    {
+                        ChatBodyPressed?.Invoke();
+                    }
+                    MobileInputGuard.ConsumeMouseUntilRelease(Scene);
                 }
             }
             _prevToggleMouseDown = mouseDown;
@@ -708,6 +791,7 @@ namespace Client.Main.Controls.UI
                 Rectangle bounds = DisplayRectangle;
                 Rectangle headerRect = GetMobileHeaderRect();
 
+                // Transparent dark body (~45% alpha), no border.
                 if (!_isCollapsed)
                 {
                     var bodyRect = new Rectangle(bounds.X, headerRect.Bottom, bounds.Width, Math.Max(0, bounds.Bottom - headerRect.Bottom));
@@ -730,6 +814,63 @@ namespace Client.Main.Controls.UI
 
                 if (_isCollapsed)
                     return;
+
+                // Draw mobile chat lines in native back-buffer pixel coordinates for crisp Retina rendering.
+                if (totalLinesInView > 0 && _lineHeight > 0)
+                {
+                    int first = Math.Max(0, totalLinesInView - _showingLines - _scrollOffset);
+                    int last = Math.Min(totalLinesInView - 1, first + _showingLines - 1);
+                    float y = startY;
+                    int drawCount = last - first + 1;
+                    if (drawCount < _showingLines)
+                        y += (_showingLines - drawCount) * _lineHeight;
+
+                    bool wasInBatch = SpriteBatchScope.BatchIsBegun;
+                    if (wasInBatch)
+                        spriteBatch.End();
+
+                    try
+                    {
+                        spriteBatch.Begin(
+                            SpriteSortMode.Deferred,
+                            BlendState.AlphaBlend,
+                            SamplerState.LinearClamp,
+                            DepthStencilState.None,
+                            RasterizerState.CullNone,
+                            null,
+                            Matrix.Identity);
+
+                        float pFontScale = _fontScale * UiScaler.ScaleY;
+                        for (int i = first; i <= last; i++)
+                        {
+                            var msg = currentMsgList[i];
+                            var font = msg.Type == MessageType.GM ? _fontBold : _font;
+                            var text = msg.DisplayText;
+                            var txtCol = GetMessageColor(msg.Type);
+                            Vector2 actualPos = UiScaler.ToActual(new Vector2(startX, y));
+                            Vector2 snapPos = new(MathF.Round(actualPos.X), MathF.Round(actualPos.Y));
+                            spriteBatch.DrawString(font, text, snapPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, pFontScale, SpriteEffects.None, 0f);
+                            spriteBatch.DrawString(font, text, snapPos, txtCol, 0f, Vector2.Zero, pFontScale, SpriteEffects.None, 0f);
+                            y += _lineHeight;
+                        }
+                    }
+                    finally
+                    {
+                        spriteBatch.End();
+                        if (wasInBatch)
+                        {
+                            spriteBatch.Begin(
+                                SpriteSortMode.Deferred,
+                                BlendState.AlphaBlend,
+                                SamplerState.PointClamp,
+                                DepthStencilState.None,
+                                RasterizerState.CullNone,
+                                null,
+                                UiScaler.SpriteTransform);
+                        }
+                    }
+                }
+                return;
             }
             else if (_showFrame)
             {
@@ -737,7 +878,7 @@ namespace Client.Main.Controls.UI
                 spriteBatch.Draw(pixel, DisplayRectangle, bg);
             }
 
-            // 2. Draw messages
+            // 2. Draw messages (desktop)
             if (totalLinesInView > 0 && _lineHeight > 0)
             {
                 int first = Math.Max(0, totalLinesInView - _showingLines - _scrollOffset);
@@ -756,18 +897,9 @@ namespace Client.Main.Controls.UI
                     var text = msg.DisplayText;
                     var textPos = new Vector2(startX, y);
                     var txtCol = GetMessageColor(msg.Type);
-                    var bgCol = GetMessageBackgroundColor(msg.Type, _showFrame || _mobileLayoutEnabled);
+                    var bgCol = GetMessageBackgroundColor(msg.Type, _showFrame);
 
-                    // Draw message background if any (cached width avoids per-frame MeasureString cost)
-                    if (!_mobileLayoutEnabled && bgCol.A > 0)
-                    {
-                        float textWidth = MeasureWidthCached(font, text) * _fontScale;
-                        float bgWidth = Math.Min(clientWidth, textWidth);
-                        spriteBatch.Draw(pixel,
-                                new Rectangle((int)textPos.X, (int)textPos.Y, (int)bgWidth, (int)_lineHeight),
-                                bgCol);
-                    }
-                    else if (_mobileLayoutEnabled && msg.Type != MessageType.Chat && msg.Type != MessageType.System && msg.Type != MessageType.Error && msg.Type != MessageType.Info && bgCol.A > 0)
+                    if (bgCol.A > 0)
                     {
                         float textWidth = MeasureWidthCached(font, text) * _fontScale;
                         float bgWidth = Math.Min(clientWidth, textWidth);
@@ -1099,13 +1231,31 @@ namespace Client.Main.Controls.UI
 
         private Color GetMessageColor(MessageType type)
         {
-            // Text colors as in C++ (mobile uses pure white chat and clear blue system messages)
+            if (_mobileLayoutEnabled)
+            {
+                return type switch
+                {
+                    MessageType.Whisper => MobileHudTheme.ChatTextWhisper,       // Pink #FF8AD8
+                    MessageType.System => MobileHudTheme.ChatTextSystem,         // Light blue #6F9BFF
+                    MessageType.Error => new Color(255, 92, 82),
+                    MessageType.Chat => MobileHudTheme.ChatTextPlayer,           // White #FFFFFF
+                    MessageType.Party => new Color(108, 222, 255),
+                    MessageType.Guild => new Color(98, 240, 166),
+                    MessageType.Union => new Color(235, 220, 96),
+                    MessageType.Gens => new Color(168, 232, 128),
+                    MessageType.GM => MobileHudTheme.GoldTextActive,
+                    MessageType.Info => MobileHudTheme.ChatTextPrivate,          // Gold #EBC25D
+                    _ => Color.White
+                };
+            }
+
+            // Text colors as in C++
             switch (type)
             {
                 case MessageType.Whisper: return Color.Black;
-                case MessageType.System: return _mobileLayoutEnabled ? MobileHudTheme.ChatTextSystem : new Color(100, 150, 255);
+                case MessageType.System: return new Color(100, 150, 255);
                 case MessageType.Error: return new Color(255, 30, 0);
-                case MessageType.Chat: return _mobileLayoutEnabled ? MobileHudTheme.ChatTextPlayer : new Color(205, 220, 239);
+                case MessageType.Chat: return new Color(205, 220, 239);
                 case MessageType.Party: return Color.Black;
                 case MessageType.Guild: return Color.Black;
                 case MessageType.Union: return Color.Black;
@@ -1136,16 +1286,17 @@ namespace Client.Main.Controls.UI
             }
         }
 
-        private List<ChatMessage> SplitText(string senderId, string text, MessageType type)
+        private List<ChatMessage> SplitText(string senderId, string text, MessageType type, bool isOutgoing = false)
         {
             var lines = new List<ChatMessage>();
             string originalText = text ?? string.Empty; // Preserve the original text
             string currentSenderId = senderId;
+            bool includePrefix = true;
 
             if (_font == null) // If font not loaded
             {
                 if (!string.IsNullOrEmpty(currentSenderId) || !string.IsNullOrEmpty(originalText))
-                    lines.Add(new ChatMessage(currentSenderId, originalText, type));
+                    lines.Add(new ChatMessage(currentSenderId, originalText, type, isOutgoing));
                 return lines;
             }
 
@@ -1156,13 +1307,17 @@ namespace Client.Main.Controls.UI
             {
                 string prefix = "";
                 float prefixWidth = 0f;
-                if (!string.IsNullOrEmpty(currentSenderId))
+                if (includePrefix)
                 {
-                    prefix = $"{currentSenderId} : ";
-                    prefixWidth = _font.MeasureString(prefix).X * _fontScale;
+                    var probe = new ChatMessage(currentSenderId, string.Empty, type, isOutgoing);
+                    prefix = probe.PrefixText;
+                    if (!string.IsNullOrEmpty(prefix))
+                    {
+                        prefixWidth = _font.MeasureString(prefix).X * _fontScale;
+                    }
                 }
 
-                float availableWidth = maxLineWidth - prefixWidth;
+                float availableWidth = MathF.Max(20f, maxLineWidth - prefixWidth);
                 string lineContent;
 
                 // If no text remains but there's a sender, add an empty line with sender
@@ -1170,7 +1325,7 @@ namespace Client.Main.Controls.UI
                 {
                     if (!string.IsNullOrEmpty(currentSenderId))
                     {
-                        lines.Add(new ChatMessage(currentSenderId, string.Empty, type));
+                        lines.Add(new ChatMessage(currentSenderId, string.Empty, type, isOutgoing));
                     }
                     break;
                 }
@@ -1217,8 +1372,13 @@ namespace Client.Main.Controls.UI
                     remainingText = remainingText.Substring(splitIndex).TrimStart();
                 }
 
-                lines.Add(new ChatMessage(currentSenderId, lineContent.TrimEnd(), type));
+                lines.Add(new ChatMessage(
+                    includePrefix ? currentSenderId : string.Empty,
+                    lineContent.TrimEnd(),
+                    type,
+                    isOutgoing));
                 currentSenderId = string.Empty; // Subsequent lines have no sender
+                includePrefix = false;
 
                 if (string.IsNullOrEmpty(remainingText)) break;
             }

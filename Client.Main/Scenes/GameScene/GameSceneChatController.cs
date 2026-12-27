@@ -85,7 +85,14 @@ namespace Client.Main.Scenes
 
             if (MuGame.AppSettings?.OfflineMode == true)
             {
-                _chatLog?.AddMessage(MuGame.Network?.GetCharacterState()?.Name ?? "Hero", e.Message, MessageType.Chat);
+                if (e.MessageType == MessageType.Whisper && !string.IsNullOrWhiteSpace(e.Receiver))
+                {
+                    _chatLog?.AddMessage(e.Receiver, e.Message, MessageType.Whisper, isOutgoing: true);
+                }
+                else
+                {
+                    _chatLog?.AddMessage(MuGame.Network?.GetCharacterState()?.Name ?? "Hero", e.Message, MessageType.Chat);
+                }
                 return;
             }
             if (_mapController?.IsChangingWorld == true || MuGame.Network == null || !MuGame.Network.IsConnected)
@@ -100,11 +107,17 @@ namespace Client.Main.Scenes
             }
             if (e.MessageType == MessageType.Whisper)
             {
+                string receiver = e.Receiver;
+                string message = e.Message;
                 Task.Run(async () =>
                 {
                     try
                     {
-                        await MuGame.Network.SendWhisperMessageAsync(e.Receiver, e.Message);
+                        await MuGame.Network.SendWhisperMessageAsync(receiver, message);
+                        MuGame.ScheduleOnMainThread(() =>
+                        {
+                            _chatLog?.AddMessage(receiver, message, MessageType.Whisper, isOutgoing: true);
+                        });
                     }
                     catch (Exception ex)
                     {
