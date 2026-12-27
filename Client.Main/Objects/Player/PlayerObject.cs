@@ -122,6 +122,7 @@ namespace Client.Main.Objects.Player
         private float _headTargetPitch;
         private bool _isLookingAtCursor;
         private int _headBoneIndex = -1;
+        public int HeadBoneIndex => _headBoneIndex;
         private int[] _headBoneSubtreeIndices;
 
         private int _standFrames;

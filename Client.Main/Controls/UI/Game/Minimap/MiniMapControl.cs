@@ -171,13 +171,23 @@ namespace Client.Main.Controls.UI.Game
 
             int border = MOBILE_FRAME_BORDER;
             int totalW = Math.Max(78, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.MiniMapWidthRatio));
-            int mapW = Math.Max(32, totalW - border * 2);
-            int mapH = Math.Max(32, (int)MathF.Round(mapW / y2x));
             int headerH = Math.Max(18, (int)MathF.Round(viewSize.Y * MOBILE_HEADER_HEIGHT_RATIO));
             int zoomH = Math.Clamp((int)MathF.Round(viewSize.Y * MOBILE_ZOOM_ROW_HEIGHT_RATIO), 20, 26);
-            int totalH = headerH + MOBILE_HEADER_GAP + mapH + border * 2 + MOBILE_ZOOM_GAP + zoomH;
 
             int x = Math.Max(0, (int)MathF.Round(viewSize.X - safe.Right - totalW));
+            int minX = (int)MathF.Ceiling(Mobile.MobileHudMetrics.RefX(
+                viewSize,
+                Mobile.MobileHudMetrics.TopToggleCenterXRef + Mobile.MobileHudMetrics.TopToggleWidthRef * 0.5f + 10f));
+            int maxRight = (int)MathF.Round(viewSize.X - safe.Right);
+            if (x < minX && maxRight - minX >= 78)
+            {
+                x = minX;
+                totalW = maxRight - x;
+            }
+
+            int mapW = Math.Max(32, totalW - border * 2);
+            int mapH = Math.Max(32, (int)MathF.Round(mapW / y2x));
+            int totalH = headerH + MOBILE_HEADER_GAP + mapH + border * 2 + MOBILE_ZOOM_GAP + zoomH;
             int y = (int)MathF.Round(safe.Top);
 
             var bounds = new Rectangle(x, y, totalW, totalH);

@@ -29,6 +29,47 @@ namespace Client.Main.Controls.UI.Mobile
         public const float ChatHeightRatio = 290f / ReferenceHeight;
         public const float MenuButtonSizeHeightRatio = 87f / ReferenceHeight;
 
+        // Top-bar HUD reference layout dimensions: 2778 x 1284.
+        // Kept separate from ReferenceWidth/ReferenceHeight so joystick, skill cluster,
+        // quick slots, and chat metrics remain completely unchanged.
+        public const float HudReferenceWidth = 2778f;
+        public const float HudReferenceHeight = 1284f;
+
+        // Player status frame (x=90, y=15, 680x135) with 120x120 3D head avatar and three 520x35 bars.
+        public const float StatusHudRefX = 90f;
+        public const float StatusHudRefY = 15f;
+        public const float StatusHudRefWidth = 680f;
+        public const float StatusHudRefHeight = 135f;
+        public const float StatusAvatarRefSize = 120f;
+        public const float StatusBarRefWidth = 520f;
+        public const float StatusBarRefHeight = 35f;
+
+        // Top-bar circular utility buttons (diameter 82, center Y=83).
+        public const float TopUtilityDiameterRef = 82f;
+        public const float TopUtilityCenterYRef = 83f;
+        public const float TopBatteryCenterXRef = 845f;
+        public const float TopChestCenterXRef = 958f;
+        public const float TopCalendarCenterXRef = 1074f;
+
+        // Helper + wrench pill box (x=1148..1320, y=40..126).
+        public const float HelperBoxRefX = 1148f;
+        public const float HelperBoxRefY = 40f;
+        public const float HelperBoxRefWidth = 1320f - 1148f;
+        public const float HelperBoxRefHeight = 126f - 40f;
+
+        // Five menu buttons (92x94 each) spanning x=1725..2285 (gap = 25px).
+        public const float MenuRefStartX = 1725f;
+        public const float MenuRefEndX = 2285f;
+        public const float MenuRefBtnWidth = 92f;
+        public const float MenuRefBtnHeight = 94f;
+        public const float MenuRefY = TopUtilityCenterYRef - MenuRefBtnHeight * 0.5f; // 36f -> center 83f
+
+        // Vertical toggle switch centered at x=2331, aligned with the top bar.
+        public const float TopToggleCenterXRef = 2331f;
+        public const float TopToggleCenterYRef = TopUtilityCenterYRef;
+        public const float TopToggleWidthRef = 38f;
+        public const float TopToggleHeightRef = HelperBoxRefHeight;
+
         // Visual model scale multiplier for players, monsters, and humanoid NPCs on mobile.
         public const float WalkerVisualScale = 1.25f;
 
@@ -122,6 +163,38 @@ namespace Client.Main.Controls.UI.Mobile
         public static Vector2 CircleRadiiFromHeightRatio(Vector2 viewSize, float diameterHeightRatio)
         {
             float ry = viewSize.Y * diameterHeightRatio * 0.5f;
+            float rx = ry * HeightToWidthAspectFactor;
+            return new Vector2(rx, ry);
+        }
+
+        /// <summary>
+        /// Maps an X coordinate from the 2778x1284 top-bar reference space to virtual UI coordinates.
+        /// </summary>
+        public static float RefX(Vector2 viewSize, float x) => viewSize.X * (x / HudReferenceWidth);
+
+        /// <summary>
+        /// Maps a Y coordinate from the 2778x1284 top-bar reference space to virtual UI coordinates.
+        /// </summary>
+        public static float RefY(Vector2 viewSize, float y) => viewSize.Y * (y / HudReferenceHeight);
+
+        /// <summary>
+        /// Maps a rectangle from the 2778x1284 top-bar reference space to virtual UI coordinates.
+        /// </summary>
+        public static Rectangle RefRect(Vector2 viewSize, float x, float y, float width, float height)
+        {
+            int rx = (int)MathF.Round(RefX(viewSize, x));
+            int ry = (int)MathF.Round(RefY(viewSize, y));
+            int rw = Math.Max(1, (int)MathF.Round(RefX(viewSize, x + width)) - rx);
+            int rh = Math.Max(1, (int)MathF.Round(RefY(viewSize, y + height)) - ry);
+            return new Rectangle(rx, ry, rw, rh);
+        }
+
+        /// <summary>
+        /// Maps a physically circular diameter from the 2778x1284 top-bar reference space into virtual (rx, ry) radii.
+        /// </summary>
+        public static Vector2 RefCircleRadii(Vector2 viewSize, float diameter)
+        {
+            float ry = viewSize.Y * (diameter / HudReferenceHeight) * 0.5f;
             float rx = ry * HeightToWidthAspectFactor;
             return new Vector2(rx, ry);
         }

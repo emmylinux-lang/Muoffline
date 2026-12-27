@@ -5,6 +5,9 @@ using Client.Main.Controls.UI.Common;
 using Client.Main.Core.Client;
 using Client.Main.Helpers;
 using Client.Main.Models;
+using Client.Main.Objects;
+using Client.Main.Objects.Player;
+using Client.Main.Scenes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using MUnique.OpenMU.Network.Packets;
@@ -94,6 +97,14 @@ namespace Client.Main.Controls.UI.Game.Hud
         private CharacterClassNumber _lastClass;
         private bool _hasPortraitClass;
 
+        private const int HeadPreviewSize = 128;
+        private const double HeadRenderIntervalSeconds = 0.1;
+        private RenderTarget2D? _headPreviewTarget;
+        private GraphicsDevice? _headPreviewDevice;
+        private bool _hasHeadPreview;
+        private double _nextHeadRenderTime;
+        private CharacterClassNumber _lastHeadPreviewClass;
+
         private int? _activeAvatarTouchId;
         private bool _avatarPressed;
         private bool _prevMouseLeftDown;
@@ -133,30 +144,31 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         /// <summary>
         /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile
-        /// (610x125 on a 2576x1191 reference screen, inside safe area).
+        /// (x=90, y=15, size 680x135 on a 2778x1284 reference screen, scaled proportionally).
         /// </summary>
         public static Rectangle ComputeMobileBounds(Point virtualSize)
         {
             Vector2 viewSize = virtualSize.ToVector2();
-            Mobile.MobileHudMetrics.SafeInsets safe = Mobile.MobileHudMetrics.GetSafeInsets(viewSize);
-            int width = Math.Max(148, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.StatusHudWidthRatio));
-            int height = Math.Max(52, (int)MathF.Round(viewSize.Y * Mobile.MobileHudMetrics.StatusHudHeightRatio));
-            return new Rectangle(
-                (int)MathF.Round(safe.Left),
-                (int)MathF.Round(safe.Top),
-                width,
-                height);
+            return Mobile.MobileHudMetrics.RefRect(
+                viewSize,
+                Mobile.MobileHudMetrics.StatusHudRefX,
+                Mobile.MobileHudMetrics.StatusHudRefY,
+                Mobile.MobileHudMetrics.StatusHudRefWidth,
+                Mobile.MobileHudMetrics.StatusHudRefHeight);
         }
 
         private static Rectangle ComputeAvatarRect(Rectangle frame, bool isMobile)
         {
-            float scale = frame.Width / (float)HUD_WIDTH;
-            int pad = isMobile ? Math.Max(3, (int)MathF.Round(PADDING * scale)) : PADDING;
-            int avatarH = isMobile ? Math.Max(20, frame.Height - pad * 2) : AVATAR_SIZE;
-            int avatarW = isMobile
-                ? Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor))
-                : AVATAR_SIZE;
-            return new Rectangle(frame.X + pad, frame.Y + pad, avatarW, avatarH);
+            if (isMobile)
+            {
+                int avatarH = Math.Max(20, (int)MathF.Round(frame.Height * (Mobile.MobileHudMetrics.StatusAvatarRefSize / Mobile.MobileHudMetrics.StatusHudRefHeight)));
+                int avatarW = Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor));
+                int leftPad = Math.Max(2, (int)MathF.Round(frame.Width * (10f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                int topPad = Math.Max(1, (frame.Height - avatarH) / 2);
+                return new Rectangle(frame.X + leftPad, frame.Y + topPad, avatarW, avatarH);
+            }
+
+            return new Rectangle(frame.X + PADDING, frame.Y + PADDING, AVATAR_SIZE, AVATAR_SIZE);
         }
 
         /// <summary>
@@ -383,7 +395,12 @@ namespace Client.Main.Controls.UI.Game.Hud
                 return;
 
             _font ??= gm.Font;
+            bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
             EnsurePortraitTexture(gd, _characterState.Class);
+            if (isMobile)
+            {
+                UpdateHeadPreview(gd, gameTime);
+            }
 
             SpriteBatchScope? scope = null;
             if (!SpriteBatchScope.BatchIsBegun)
@@ -392,7 +409,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     sb,
                     SpriteSortMode.Deferred,
                     BlendState.AlphaBlend,
-                    SamplerState.PointClamp,
+                    isMobile ? SamplerState.LinearClamp : SamplerState.PointClamp,
                     DepthStencilState.None,
                     transform: UiScaler.SpriteTransform);
             }
@@ -401,18 +418,35 @@ namespace Client.Main.Controls.UI.Game.Hud
             {
                 Rectangle frame = DisplayRectangle;
                 float scale = frame.Width / (float)HUD_WIDTH;
-                bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
                 var avatarRect = ComputeAvatarRect(frame, isMobile);
-                int pad = isMobile ? Math.Max(3, (int)MathF.Round(PADDING * scale)) : PADDING;
-                int barGap = isMobile ? Math.Max(2, (int)MathF.Round(BAR_GAP * scale)) : BAR_GAP;
-                int barH = isMobile ? Math.Max(14, (avatarRect.Height - barGap * 2) / 3) : BAR_HEIGHT;
-                int barX = avatarRect.Right + pad;
-                int barW = Math.Max(20, frame.Right - pad - barX);
-                int barY = frame.Y + pad + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
+
+                int barX;
+                int barW;
+                int barH;
+                int barGap;
+                int barY;
+                if (isMobile)
+                {
+                    int gapToBars = Math.Max(2, (int)MathF.Round(frame.Width * (15f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                    int rightPad = Math.Max(2, (int)MathF.Round(frame.Width * (15f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                    barH = Math.Max(14, (int)MathF.Round(frame.Height * (Mobile.MobileHudMetrics.StatusBarRefHeight / Mobile.MobileHudMetrics.StatusHudRefHeight)));
+                    barGap = Math.Max(1, (int)MathF.Round((frame.Height - barH * 3) * 0.25f));
+                    barX = avatarRect.Right + gapToBars;
+                    barW = Math.Max(20, frame.Right - rightPad - barX);
+                    barY = frame.Y + Math.Max(0, (frame.Height - (barH * 3 + barGap * 2)) / 2);
+                }
+                else
+                {
+                    barGap = BAR_GAP;
+                    barH = BAR_HEIGHT;
+                    barX = avatarRect.Right + PADDING;
+                    barW = Math.Max(20, frame.Right - PADDING - barX);
+                    barY = frame.Y + PADDING + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
+                }
 
                 DrawFrame(sb, pixel, frame);
 
-                DrawAvatarBox(sb, pixel, avatarRect, scale);
+                DrawAvatarBox(sb, pixel, avatarRect, scale, isMobile);
 
                 DrawResourceBar(
                     sb, pixel,
@@ -457,16 +491,20 @@ namespace Client.Main.Controls.UI.Game.Hud
             UiDrawHelper.DrawCornerAccents(sb, frame, Theme.Accent * (0.85f * Alpha), size: cornerSize, thickness: 1);
         }
 
-        private void DrawAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect, float uiScale)
+        private void DrawAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect, float uiScale, bool isMobile)
         {
             sb.Draw(pixel, avatarRect, Theme.BorderOuter * Alpha);
 
             var borderRect = new Rectangle(avatarRect.X + 1, avatarRect.Y + 1, avatarRect.Width - 2, avatarRect.Height - 2);
             sb.Draw(pixel, borderRect, Theme.SlotBg * Alpha);
 
-            if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+            var imgRect = new Rectangle(avatarRect.X + 2, avatarRect.Y + 2, Math.Max(1, avatarRect.Width - 4), Math.Max(1, avatarRect.Height - 4));
+            if (isMobile && _hasHeadPreview && _headPreviewTarget != null && !_headPreviewTarget.IsDisposed)
             {
-                var imgRect = new Rectangle(avatarRect.X + 2, avatarRect.Y + 2, Math.Max(1, avatarRect.Width - 4), Math.Max(1, avatarRect.Height - 4));
+                sb.Draw(_headPreviewTarget, imgRect, Color.White * Alpha);
+            }
+            else if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+            {
                 sb.Draw(_portraitTexture, imgRect, Color.White * Alpha);
             }
 
@@ -480,7 +518,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 : Theme.AccentDim * (0.9f * Alpha);
             UiDrawHelper.DrawBorder(sb, borderRect, borderColor, 1);
 
-            if (Mobile.VirtualJoystickControl.IsSupportedPlatform && _characterState.LevelUpPoints > 0)
+            if (isMobile && _characterState.LevelUpPoints > 0)
             {
                 int dotH = Math.Max(6, (int)MathF.Round(8f * Math.Max(0.75f, uiScale)));
                 int dotW = Math.Max(6, (int)MathF.Round(dotH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor));
@@ -489,8 +527,8 @@ namespace Client.Main.Controls.UI.Game.Hud
                 sb.Draw(pixel, dotRect, new Color(255, 168, 42) * Alpha);
             }
 
-            // Level badge anchored cleanly along bottom inside edge of avatar box
-            if (_font != null)
+            // Level badge anchored along bottom inside edge of avatar box (desktop only).
+            if (!isMobile && _font != null)
             {
                 int pillH = Math.Max(10, (int)MathF.Round(13f * uiScale));
                 var pillRect = new Rectangle(avatarRect.X + 2, avatarRect.Bottom - pillH - 2, Math.Max(1, avatarRect.Width - 4), pillH);
@@ -837,8 +875,159 @@ namespace Client.Main.Controls.UI.Game.Hud
             }
         }
 
+        private void UpdateHeadPreview(GraphicsDevice gd, GameTime gameTime)
+        {
+            var gameScene = Scene as GameScene;
+            var hero = gameScene?.Hero;
+            var gm = GraphicsManager.Instance;
+            if (hero == null || gm == null || gd.IsDisposed)
+                return;
+
+            double now = gameTime.TotalGameTime.TotalSeconds;
+            CharacterClassNumber cls = _characterState.Class;
+            if (_hasHeadPreview &&
+                _headPreviewDevice == gd &&
+                _headPreviewTarget != null && !_headPreviewTarget.IsDisposed &&
+                _lastHeadPreviewClass == cls &&
+                now < _nextHeadRenderTime)
+            {
+                return;
+            }
+
+            if (_headPreviewTarget == null || _headPreviewTarget.IsDisposed || _headPreviewDevice != gd)
+            {
+                _headPreviewTarget?.Dispose();
+                _headPreviewTarget = new RenderTarget2D(gd, HeadPreviewSize, HeadPreviewSize, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                _headPreviewDevice = gd;
+            }
+
+            var alphaEffect = gm.AlphaTestEffect3D;
+            var basicEffect = gm.BasicEffect3D;
+            if (alphaEffect == null && basicEffect == null)
+                return;
+
+            var sb = gm.Sprite;
+            var prevTargets = gd.GetRenderTargets();
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            var prevRaster = gd.RasterizerState;
+            var prevSampler = gd.SamplerStates[0];
+            Matrix prevAlphaW = alphaEffect != null ? alphaEffect.World : Matrix.Identity;
+            Matrix prevAlphaV = alphaEffect != null ? alphaEffect.View : Matrix.Identity;
+            Matrix prevAlphaP = alphaEffect != null ? alphaEffect.Projection : Matrix.Identity;
+            Matrix prevBasicW = basicEffect != null ? basicEffect.World : Matrix.Identity;
+            Matrix prevBasicV = basicEffect != null ? basicEffect.View : Matrix.Identity;
+            Matrix prevBasicP = basicEffect != null ? basicEffect.Projection : Matrix.Identity;
+
+            bool wasInBatch = SpriteBatchScope.BatchIsBegun;
+            if (wasInBatch && sb != null)
+            {
+                sb.End();
+            }
+
+            bool drawnAny = false;
+            try
+            {
+                gd.SetRenderTarget(_headPreviewTarget);
+                gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
+
+                // Frame camera directly on the hero's head bone in unscaled local BMD space.
+                var bones = hero.GetBoneTransforms();
+                int headIdx = hero.HeadBoneIndex;
+                Vector3 headLocal = (bones != null && headIdx >= 0 && headIdx < bones.Length)
+                    ? bones[headIdx].Translation
+                    : new Vector3(0f, 0f, 130f);
+
+                Vector3 target = headLocal + new Vector3(0f, 0f, 10f);
+                const float dist = 120f;
+                Matrix view = Matrix.CreateLookAt(
+                    target + new Vector3(0f, -dist, 4f),
+                    target,
+                    Vector3.UnitZ);
+                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(26f), 1f, 10f, 600f);
+
+                if (alphaEffect != null)
+                {
+                    alphaEffect.View = view;
+                    alphaEffect.Projection = projection;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.View = view;
+                    basicEffect.Projection = projection;
+                }
+
+                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero, invHeroWorld);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Armor, invHeroWorld);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Helm, invHeroWorld);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.HelmMask, invHeroWorld);
+            }
+            catch
+            {
+                drawnAny = false;
+            }
+            finally
+            {
+                if (alphaEffect != null)
+                {
+                    alphaEffect.World = prevAlphaW;
+                    alphaEffect.View = prevAlphaV;
+                    alphaEffect.Projection = prevAlphaP;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.World = prevBasicW;
+                    basicEffect.View = prevBasicV;
+                    basicEffect.Projection = prevBasicP;
+                }
+
+                gd.SetRenderTargets(prevTargets);
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
+                gd.SamplerStates[0] = prevSampler;
+
+                if (wasInBatch && sb != null)
+                {
+                    sb.Begin(
+                        SpriteSortMode.Deferred,
+                        BlendState.AlphaBlend,
+                        SamplerState.LinearClamp,
+                        DepthStencilState.None,
+                        RasterizerState.CullNone,
+                        null,
+                        UiScaler.SpriteTransform);
+                }
+            }
+
+            _hasHeadPreview = drawnAny;
+            _lastHeadPreviewClass = cls;
+            _nextHeadRenderTime = now + (drawnAny ? HeadRenderIntervalSeconds : 0.05);
+        }
+
+        private static bool DrawPreviewPart(
+            GraphicsDevice gd,
+            AlphaTestEffect? alphaEffect,
+            BasicEffect? basicEffect,
+            ModelObject? part,
+            in Matrix invHeroWorld)
+        {
+            if (part == null || part.Hidden || !part.Visible)
+                return false;
+
+            Matrix relWorld = part.WorldPosition * invHeroWorld;
+            return part.DrawForPreview(gd, alphaEffect, basicEffect, relWorld);
+        }
+
         public override void Dispose()
         {
+            _headPreviewTarget?.Dispose();
+            _headPreviewTarget = null;
+            _headPreviewDevice = null;
+            _hasHeadPreview = false;
+
             _portraitTexture?.Dispose();
             _portraitTexture = null;
             _portraitDevice = null;
