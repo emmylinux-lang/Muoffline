@@ -1,14 +1,19 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Client.Main.Controllers;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game.Character;
+using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Controls.UI.Game.Hud;
+using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
 using Client.Main.Helpers;
 using Client.Main.Models;
 using Client.Main.Networking;
+using Client.Main.Objects;
+using Client.Main.Scenes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -20,11 +25,15 @@ namespace Client.Main.Controls.UI.Mobile
     /// <summary>
     /// Centered dark-gold modal character window for mobile (76% width x 92% height).
     /// Header: name, level, NHÂN VẬT / CHỈ SỐ tabs, remaining stat points, and X close button.
+    /// Tab NHÂN VẬT:
+    ///   Left: live 3D character model flanked by 6 equipment slots per side (12 total), Zen, and Skill button.
+    ///   Right: 8x8 inventory grid with CHÍNH / MỞ RỘNG tabs; tap item to equip or unequip.
+    ///   Reuses InventoryControl textures, preview caching, and move/equip logic.
     /// Tab CHỈ SỐ uses a 3-column layout:
     ///   1) SINH TỒN (HP, Mana, SD, AG) + THUỘC TÍNH (with + buttons when points remain)
     ///   2) TẤN CÔNG (physical dmg, magic dmg, accuracy, attack speed)
     ///   3) PHÒNG THỦ & PVP
-    /// Blocks all world and HUD touches while open. Supports offline stat allocation.
+    /// Blocks all world and HUD touches while open. Supports offline stat allocation and equip/unequip.
     /// </summary>
     public sealed class MobileCharacterWindow : GameControl
     {
@@ -32,6 +41,12 @@ namespace Client.Main.Controls.UI.Mobile
         {
             Character = 0,
             Stats = 1
+        }
+
+        private enum InventoryPageTab
+        {
+            Main = 0,
+            Extended = 1
         }
 
         private static class Theme
@@ -107,6 +122,21 @@ namespace Client.Main.Controls.UI.Mobile
             "STR", "AGI", "VIT", "ENE", "CMD"
         };
 
+        // Left column: 6 slots (nón, áo, quần, găng, giày, cánh)
+        private static readonly byte[] LeftEquipSlotIds = { 2, 3, 4, 5, 6, 7 };
+        private static readonly string[] LeftEquipSlotLabels = { "NÓN", "ÁO", "QUẦN", "GĂNG", "GIÀY", "CÁNH" };
+
+        // Right column: 6 slots (pet, vũ khí, khiên, dây chuyền, 2 nhẫn)
+        private static readonly byte[] RightEquipSlotIds = { 8, 0, 1, 9, 10, 11 };
+        private static readonly string[] RightEquipSlotLabels = { "PET", "VŨ KHÍ", "KHIÊN", "DÂY", "NHẪN", "NHẪN" };
+
+        private static readonly Color SlotBgColor = new(12, 15, 20, 236);
+        private static readonly Color SlotBorderColor = new(52, 62, 78, 195);
+        private static readonly Color LockedOverlayColor = new(6, 8, 12, 185);
+        private static readonly Color DangerColor = new(220, 80, 80);
+        private static readonly Color StatusOkColor = new(134, 226, 150);
+        private static readonly Color StatusErrColor = new(255, 134, 120);
+
         private enum HitTarget
         {
             None = -1,
@@ -114,6 +144,9 @@ namespace Client.Main.Controls.UI.Mobile
             TabStats = 1,
             Close = 2,
             SkillButton = 3,
+            BagTabMain = 4,
+            BagTabExtended = 5,
+            ModelPreview = 6,
             StatPlus0 = 10,
             StatPlus1 = 11,
             StatPlus2 = 12,
@@ -144,10 +177,24 @@ namespace Client.Main.Controls.UI.Mobile
             public Rectangle PlusBtn3;
             public Rectangle PlusBtn4;
 
-            // Tab NHÂN VẬT (overview)
+            // Tab NHÂN VẬT (left: 6 equip | 3D model | 6 equip, right: CHÍNH/MỞ RỘNG + 8x8 bag)
             public Rectangle OverviewLeft;
             public Rectangle OverviewRight;
+            public Rectangle ModelPreviewRect;
+            public Rectangle ZenBarRect;
             public Rectangle SkillButtonRect;
+            public Rectangle BagTabMainRect;
+            public Rectangle BagTabExtendedRect;
+            public Rectangle BagGridRect;
+            public Rectangle BagStatusRect;
+            public int BagCellW;
+            public int BagCellH;
+            public int EquipColLeftX;
+            public int EquipColRightX;
+            public int EquipSlotStartY;
+            public int EquipSlotW;
+            public int EquipSlotH;
+            public int EquipSlotGapY;
 
             public Rectangle GetPlusRect(int index) => index switch
             {
@@ -157,12 +204,22 @@ namespace Client.Main.Controls.UI.Mobile
                 3 => PlusBtn3,
                 _ => PlusBtn4
             };
+
+            public Rectangle GetEquipSlotRect(bool isRightCol, int rowIndex)
+                => new(
+                    isRightCol ? EquipColRightX : EquipColLeftX,
+                    EquipSlotStartY + rowIndex * (EquipSlotH + EquipSlotGapY),
+                    EquipSlotW,
+                    EquipSlotH);
         }
 
         private CharacterState? _characterState;
+        private CharacterState? _subscribedState;
         private NetworkManager? _networkManager;
+        private InventoryControl? _inventoryControl;
 
-        private CharacterTab _activeTab = CharacterTab.Stats;
+        private CharacterTab _activeTab = CharacterTab.Character;
+        private InventoryPageTab _activeBagTab = InventoryPageTab.Main;
         private RenderTarget2D? _staticSurface;
         private Point _staticSurfaceSize;
         private CharacterTab _staticSurfaceTab;
@@ -174,11 +231,33 @@ namespace Client.Main.Controls.UI.Mobile
         private CharacterClassNumber _lastPortraitClass;
         private bool _hasPortrait;
 
+        // 3D live hero preview surface
+        private RenderTarget2D? _charPreviewTarget;
+        private Point _charPreviewSize;
+        private float _previewYawOffset = 0.25f;
+        private bool _draggingModel;
+        private float _lastDragX;
+
+        // Cached inventory/equipment state (rebuilt only when InventoryChanged or bag tab changes)
+        private readonly Dictionary<byte, InventoryItem> _equippedItems = new();
+        private readonly List<InventoryItem> _bagItems = new(64);
+        private readonly InventoryItem?[,] _bagGrid = new InventoryItem?[InventoryControl.Columns, InventoryControl.Rows];
+        private readonly List<(InventoryItem Item, Rectangle Rect)> _jewelShineScratch = new(16);
+        private bool _inventoryDirty = true;
+        private byte _lastExpansionState;
+        private int _lastInventoryItemCount = -1;
+
+        // Transient status feedback after tap equip/unequip
+        private string _statusMessage = string.Empty;
+        private bool _statusIsError;
+        private double _statusTimer;
+
         private int? _activeTouchId;
         private HitTarget _pressedTarget = HitTarget.None;
         private bool _prevMouseLeftDown;
         private double _holdTimer;
         private double _repeatAccum;
+        private GameTime? _lastGameTime;
 
         // Cached display snapshot to avoid per-frame string allocations.
         private bool _hasSnapshot;
@@ -243,12 +322,17 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     _activeTab = value;
                     _staticSurfaceDirty = true;
+                    if (value == CharacterTab.Character)
+                    {
+                        _inventoryDirty = true;
+                    }
                 }
             }
         }
 
-        public MobileCharacterWindow()
+        public MobileCharacterWindow(InventoryControl? inventoryControl = null)
         {
+            _inventoryControl = inventoryControl;
             Interactive = true;
             Visible = false;
             Align = ControlAlign.None;
@@ -271,15 +355,22 @@ namespace Client.Main.Controls.UI.Mobile
         {
             _networkManager = MuGame.Network;
             _characterState = _networkManager?.GetCharacterState();
+            _inventoryControl ??= (Scene as GameScene)?.InventoryControl ?? InventoryControl.Instance;
+            EnsureStateSubscription();
             SyncBounds();
             _hasSnapshot = false;
+            _inventoryDirty = true;
             _staticSurfaceDirty = true;
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
+            _draggingModel = false;
             _prevMouseLeftDown = Mouse.GetState().LeftButton == ButtonState.Pressed;
             _holdTimer = 0;
             _repeatAccum = 0;
+            _statusMessage = string.Empty;
+            _statusTimer = 0;
             SyncFromState();
+            RefreshInventoryCache();
             Visible = true;
             BringToFront();
             SoundController.Instance?.PlayBuffer("Sound/iCreateWindow.wav");
@@ -287,6 +378,34 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 Scene.FocusControl = this;
                 Scene.SetMouseInputConsumed();
+            }
+        }
+
+        public void OpenTab(CharacterTab tab)
+        {
+            ActiveTab = tab;
+            if (!Visible)
+            {
+                ShowWindow();
+            }
+            else
+            {
+                _inventoryDirty = true;
+                _staticSurfaceDirty = true;
+                BringToFront();
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            }
+        }
+
+        public void ToggleTab(CharacterTab tab)
+        {
+            if (Visible && _activeTab == tab)
+            {
+                HideWindow();
+            }
+            else
+            {
+                OpenTab(tab);
             }
         }
 
@@ -298,6 +417,7 @@ namespace Client.Main.Controls.UI.Mobile
             Visible = false;
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
+            _draggingModel = false;
             _holdTimer = 0;
             _repeatAccum = 0;
             if (Scene != null && Scene.FocusControl == this)
@@ -313,6 +433,28 @@ namespace Client.Main.Controls.UI.Mobile
                 HideWindow();
             else
                 ShowWindow();
+        }
+
+        private void EnsureStateSubscription()
+        {
+            if (ReferenceEquals(_subscribedState, _characterState))
+                return;
+
+            if (_subscribedState != null)
+            {
+                _subscribedState.InventoryChanged -= OnInventoryChangedFromState;
+            }
+
+            _subscribedState = _characterState;
+            if (_subscribedState != null)
+            {
+                _subscribedState.InventoryChanged += OnInventoryChangedFromState;
+            }
+        }
+
+        private void OnInventoryChangedFromState()
+        {
+            MuGame.ScheduleOnMainThread(() => _inventoryDirty = true);
         }
 
         private void SyncBounds()
@@ -438,22 +580,78 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            // Tab NHÂN VẬT: 2 panels (left portrait/identity, right bars/attributes)
-            int leftW = Math.Clamp((int)MathF.Round(layout.Body.Width * 0.36f), 140, layout.Body.Width - 140);
+            // Tab NHÂN VẬT: 2 panels (left: 6 equip | 3D model | 6 equip, right: CHÍNH/MỞ RỘNG + 8x8 bag)
+            int leftW = Math.Clamp((int)MathF.Round(layout.Body.Width * 0.495f), 220, Math.Max(220, layout.Body.Width - 220));
             layout.OverviewLeft = new Rectangle(layout.Body.X, layout.Body.Y, leftW, layout.Body.Height);
             layout.OverviewRight = new Rectangle(
                 layout.OverviewLeft.Right + colGap,
                 layout.Body.Y,
-                Math.Max(100, layout.Body.Right - (layout.OverviewLeft.Right + colGap)),
+                Math.Max(180, layout.Body.Right - (layout.OverviewLeft.Right + colGap)),
                 layout.Body.Height);
 
-            int skillBtnH = Math.Clamp((int)MathF.Round(layout.OverviewLeft.Height * 0.11f), 32, 46);
-            int skillBtnW = Math.Max(80, layout.OverviewLeft.Width - 28);
-            layout.SkillButtonRect = new Rectangle(
-                layout.OverviewLeft.X + (layout.OverviewLeft.Width - skillBtnW) / 2,
-                layout.OverviewLeft.Bottom - skillBtnH - 12,
-                skillBtnW,
-                skillBtnH);
+            // Left panel content: 6 equip slots on left | 3D character preview center | 6 equip slots on right
+            Rectangle leftContent = GetCardContentRect(layout.OverviewLeft);
+            int bottomRowH = Math.Clamp((int)MathF.Round(leftContent.Height * 0.085f), 26, 36);
+            int bottomGap = 6;
+            int equipAreaH = Math.Max(140, leftContent.Height - bottomRowH - bottomGap);
+            int slotGapY = Math.Clamp((int)MathF.Round(equipAreaH * 0.014f), 3, 7);
+            int slotH = Math.Max(24, (equipAreaH - slotGapY * 5) / 6);
+            int slotW = Math.Clamp((int)MathF.Round(slotH * y2x), 30, Math.Max(30, leftContent.Width / 4));
+            int totalSlotsH = slotH * 6 + slotGapY * 5;
+            int slotStartY = leftContent.Y + Math.Max(0, (equipAreaH - totalSlotsH) / 2);
+
+            layout.EquipColLeftX = leftContent.X;
+            layout.EquipColRightX = leftContent.Right - slotW;
+            layout.EquipSlotStartY = slotStartY;
+            layout.EquipSlotW = slotW;
+            layout.EquipSlotH = slotH;
+            layout.EquipSlotGapY = slotGapY;
+
+            int modelGapX = Math.Clamp((int)MathF.Round(leftContent.Width * 0.02f), 4, 10);
+            int modelX = layout.EquipColLeftX + slotW + modelGapX;
+            int modelW = Math.Max(60, layout.EquipColRightX - modelGapX - modelX);
+            layout.ModelPreviewRect = new Rectangle(modelX, leftContent.Y, modelW, equipAreaH);
+
+            int bottomY = leftContent.Bottom - bottomRowH;
+            int skillBtnW = Math.Clamp((int)MathF.Round(leftContent.Width * 0.34f), 74, 128);
+            layout.SkillButtonRect = new Rectangle(leftContent.Right - skillBtnW, bottomY, skillBtnW, bottomRowH);
+            layout.ZenBarRect = new Rectangle(
+                leftContent.X,
+                bottomY,
+                Math.Max(60, layout.SkillButtonRect.X - leftContent.X - 8),
+                bottomRowH);
+
+            // Right panel content: CHÍNH / MỞ RỘNG tabs + 8x8 inventory grid + status line
+            Rectangle rightContent = GetCardContentRect(layout.OverviewRight);
+            int subTabH = Math.Clamp((int)MathF.Round(rightContent.Height * 0.082f), 26, 36);
+            int subTabGap = Math.Max(4, (int)MathF.Round(6 * y2x));
+            int subTabW = Math.Max(60, (rightContent.Width - subTabGap) / 2);
+            layout.BagTabMainRect = new Rectangle(rightContent.X, rightContent.Y, subTabW, subTabH);
+            layout.BagTabExtendedRect = new Rectangle(rightContent.X + subTabW + subTabGap, rightContent.Y, rightContent.Width - subTabW - subTabGap, subTabH);
+
+            int statusH = Math.Clamp((int)MathF.Round(rightContent.Height * 0.062f), 20, 28);
+            int gridTop = layout.BagTabMainRect.Bottom + 6;
+            int gridAvailH = Math.Max(80, rightContent.Bottom - statusH - 4 - gridTop);
+            int gridAvailW = rightContent.Width;
+
+            int maxCellHByHeight = gridAvailH / InventoryControl.Rows;
+            int maxCellHByWidth = (int)MathF.Floor((gridAvailW / (float)InventoryControl.Columns) / y2x);
+            int cellH = Math.Max(16, Math.Min(maxCellHByHeight, maxCellHByWidth));
+            int cellW = Math.Max(16, (int)MathF.Round(cellH * y2x));
+            while (cellW * InventoryControl.Columns > gridAvailW && cellW > 12)
+            {
+                cellW--;
+            }
+
+            int gridTotalW = cellW * InventoryControl.Columns;
+            int gridTotalH = cellH * InventoryControl.Rows;
+            int gridX = rightContent.X + (gridAvailW - gridTotalW) / 2;
+            int gridY = gridTop + (gridAvailH - gridTotalH) / 2;
+
+            layout.BagCellW = cellW;
+            layout.BagCellH = cellH;
+            layout.BagGridRect = new Rectangle(gridX, gridY, gridTotalW, gridTotalH);
+            layout.BagStatusRect = new Rectangle(rightContent.X, rightContent.Bottom - statusH, rightContent.Width, statusH);
 
             return layout;
         }
@@ -463,6 +661,7 @@ namespace Client.Main.Controls.UI.Mobile
             if (!Visible)
                 return;
 
+            _lastGameTime = gameTime;
             SyncBounds();
             base.Update(gameTime);
 
@@ -471,10 +670,65 @@ namespace Client.Main.Controls.UI.Mobile
 
             _networkManager ??= MuGame.Network;
             _characterState ??= _networkManager?.GetCharacterState();
+            _inventoryControl ??= (Scene as GameScene)?.InventoryControl ?? InventoryControl.Instance;
+            EnsureStateSubscription();
+
+            if (_statusTimer > 0)
+            {
+                _statusTimer -= gameTime.ElapsedGameTime.TotalSeconds;
+                if (_statusTimer <= 0)
+                {
+                    _statusTimer = 0;
+                    _statusMessage = string.Empty;
+                }
+            }
 
             SyncFromState();
+            if (_activeTab == CharacterTab.Character)
+            {
+                var state = _characterState;
+                if (state != null)
+                {
+                    int count = state.GetInventoryItems().Count;
+                    if (count != _lastInventoryItemCount || state.InventoryExpansionState != _lastExpansionState)
+                    {
+                        _inventoryDirty = true;
+                    }
+                }
+                if (_inventoryDirty)
+                {
+                    RefreshInventoryCache();
+                }
+            }
+
             HandlePointerInput(gameTime);
         }
+
+        private void RefreshInventoryCache()
+        {
+            var state = _characterState ?? _networkManager?.GetCharacterState();
+            if (state == null)
+            {
+                _equippedItems.Clear();
+                _bagItems.Clear();
+                Array.Clear(_bagGrid, 0, _bagGrid.Length);
+                _inventoryDirty = false;
+                return;
+            }
+
+            var allItems = state.GetInventoryItems();
+            int pageOffset = GetActiveBagPageOffset();
+            InventoryControl.BuildEquippedMap(allItems, _equippedItems);
+            InventoryControl.BuildInventoryPageGrid(allItems, pageOffset, _bagItems, _bagGrid);
+            _lastInventoryItemCount = allItems.Count;
+            _lastExpansionState = state.InventoryExpansionState;
+            _inventoryDirty = false;
+        }
+
+        private int GetActiveBagPageOffset()
+            => _activeBagTab == InventoryPageTab.Extended
+                ? InventoryControl.ExtendedSlotOffsetConstant
+                : InventoryControl.InventorySlotOffsetConstant;
 
         private void HandlePointerInput(GameTime gameTime)
         {
@@ -482,6 +736,7 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 _activeTouchId = null;
                 _pressedTarget = HitTarget.None;
+                _draggingModel = false;
                 _prevMouseLeftDown = false;
                 _holdTimer = 0;
                 _repeatAccum = 0;
@@ -497,6 +752,7 @@ namespace Client.Main.Controls.UI.Mobile
             double dt = gameTime.ElapsedGameTime.TotalSeconds;
             bool held = false;
             HitTarget firedTarget = HitTarget.None;
+            Vector2 firedPos = Vector2.Zero;
 
             if (touches.Count > 0)
             {
@@ -511,7 +767,14 @@ namespace Client.Main.Controls.UI.Mobile
 
                     if (_activeTouchId == touch.Id)
                     {
-                        if (target == _pressedTarget && target != HitTarget.None)
+                        if (_draggingModel)
+                        {
+                            float dx = vPos.X - _lastDragX;
+                            _lastDragX = vPos.X;
+                            _previewYawOffset -= dx * 0.015f;
+                            held = true;
+                        }
+                        else if (target == _pressedTarget && target != HitTarget.None)
                         {
                             held = true;
                         }
@@ -524,8 +787,18 @@ namespace Client.Main.Controls.UI.Mobile
                         _pressedTarget = target;
                         held = target != HitTarget.None;
                         firedTarget = target;
+                        firedPos = vPos;
                         _holdTimer = 0;
                         _repeatAccum = 0;
+                        if (target == HitTarget.ModelPreview)
+                        {
+                            _draggingModel = true;
+                            _lastDragX = vPos.X;
+                        }
+                        else if (target == HitTarget.None && _activeTab == CharacterTab.Character)
+                        {
+                            TryHandleItemTap(vPos, in layout);
+                        }
                         break;
                     }
                 }
@@ -534,6 +807,7 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     _activeTouchId = null;
                     _pressedTarget = HitTarget.None;
+                    _draggingModel = false;
                     _holdTimer = 0;
                     _repeatAccum = 0;
                 }
@@ -555,8 +829,25 @@ namespace Client.Main.Controls.UI.Mobile
                         _pressedTarget = target;
                         held = target != HitTarget.None;
                         firedTarget = target;
+                        firedPos = vPos;
                         _holdTimer = 0;
                         _repeatAccum = 0;
+                        if (target == HitTarget.ModelPreview)
+                        {
+                            _draggingModel = true;
+                            _lastDragX = vPos.X;
+                        }
+                        else if (target == HitTarget.None && _activeTab == CharacterTab.Character)
+                        {
+                            TryHandleItemTap(vPos, in layout);
+                        }
+                    }
+                    else if (_draggingModel)
+                    {
+                        float dx = vPos.X - _lastDragX;
+                        _lastDragX = vPos.X;
+                        _previewYawOffset -= dx * 0.015f;
+                        held = true;
                     }
                     else if (_pressedTarget != HitTarget.None && target == _pressedTarget)
                     {
@@ -566,6 +857,7 @@ namespace Client.Main.Controls.UI.Mobile
                 else
                 {
                     _pressedTarget = HitTarget.None;
+                    _draggingModel = false;
                     _holdTimer = 0;
                     _repeatAccum = 0;
                 }
@@ -573,7 +865,7 @@ namespace Client.Main.Controls.UI.Mobile
                 _prevMouseLeftDown = mouseLeft;
             }
 
-            if (firedTarget != HitTarget.None)
+            if (firedTarget != HitTarget.None && firedTarget != HitTarget.ModelPreview)
             {
                 ExecuteTarget(firedTarget);
             }
@@ -591,6 +883,79 @@ namespace Client.Main.Controls.UI.Mobile
                     }
                 }
             }
+        }
+
+        private void TryHandleItemTap(Vector2 vPos, in WindowLayout layout)
+        {
+            int px = (int)MathF.Round(vPos.X);
+            int py = (int)MathF.Round(vPos.Y);
+            var inv = _inventoryControl ?? InventoryControl.Instance;
+            if (inv == null)
+                return;
+
+            int preferredPageOffset = GetActiveBagPageOffset();
+
+            // Check 12 equipped slots (6 left, 6 right) -> tap to unequip
+            for (int i = 0; i < 6; i++)
+            {
+                if (layout.GetEquipSlotRect(isRightCol: false, i).Contains(px, py))
+                {
+                    byte slotId = LeftEquipSlotIds[i];
+                    if (_equippedItems.ContainsKey(slotId))
+                    {
+                        bool ok = inv.TryToggleEquipItem(slotId, preferredPageOffset, out string msg);
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                        SetStatusFeedback(msg, !ok);
+                        _inventoryDirty = true;
+                        RefreshInventoryCache();
+                    }
+                    return;
+                }
+
+                if (layout.GetEquipSlotRect(isRightCol: true, i).Contains(px, py))
+                {
+                    byte slotId = RightEquipSlotIds[i];
+                    if (_equippedItems.ContainsKey(slotId))
+                    {
+                        bool ok = inv.TryToggleEquipItem(slotId, preferredPageOffset, out string msg);
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                        SetStatusFeedback(msg, !ok);
+                        _inventoryDirty = true;
+                        RefreshInventoryCache();
+                    }
+                    return;
+                }
+            }
+
+            // Check 8x8 inventory grid -> tap item to equip
+            if (layout.BagGridRect.Contains(px, py) && layout.BagCellW > 0 && layout.BagCellH > 0)
+            {
+                int col = (px - layout.BagGridRect.X) / layout.BagCellW;
+                int row = (py - layout.BagGridRect.Y) / layout.BagCellH;
+                if (col >= 0 && col < InventoryControl.Columns && row >= 0 && row < InventoryControl.Rows)
+                {
+                    var item = _bagGrid[col, row];
+                    if (item != null)
+                    {
+                        byte slotIndex = (byte)(preferredPageOffset + item.GridPosition.Y * InventoryControl.Columns + item.GridPosition.X);
+                        bool ok = inv.TryToggleEquipItem(slotIndex, preferredPageOffset, out string msg);
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                        SetStatusFeedback(msg, !ok);
+                        _inventoryDirty = true;
+                        RefreshInventoryCache();
+                    }
+                }
+            }
+        }
+
+        private void SetStatusFeedback(string? message, bool isError)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            _statusMessage = message;
+            _statusIsError = isError;
+            _statusTimer = 2.6;
         }
 
         private static bool IsStatPlusTarget(HitTarget target)
@@ -626,6 +991,15 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 if (layout.SkillButtonRect.Contains(px, py))
                     return HitTarget.SkillButton;
+
+                if (layout.BagTabMainRect.Contains(px, py))
+                    return HitTarget.BagTabMain;
+
+                if (layout.BagTabExtendedRect.Contains(px, py))
+                    return HitTarget.BagTabExtended;
+
+                if (layout.ModelPreviewRect.Contains(px, py))
+                    return HitTarget.ModelPreview;
             }
 
             return HitTarget.None;
@@ -653,6 +1027,26 @@ namespace Client.Main.Controls.UI.Mobile
                     {
                         SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
                         ActiveTab = CharacterTab.Stats;
+                    }
+                    break;
+
+                case HitTarget.BagTabMain:
+                    if (_activeBagTab != InventoryPageTab.Main)
+                    {
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                        _activeBagTab = InventoryPageTab.Main;
+                        _inventoryDirty = true;
+                        RefreshInventoryCache();
+                    }
+                    break;
+
+                case HitTarget.BagTabExtended:
+                    if (_activeBagTab != InventoryPageTab.Extended)
+                    {
+                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                        _activeBagTab = InventoryPageTab.Extended;
+                        _inventoryDirty = true;
+                        RefreshInventoryCache();
                     }
                     break;
 
@@ -995,6 +1389,16 @@ namespace Client.Main.Controls.UI.Mobile
             Rectangle win = DisplayRectangle;
             WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
 
+            bool has3DPreview = false;
+            if (_activeTab == CharacterTab.Character)
+            {
+                has3DPreview = RenderCharacterPreview(gd, in layout);
+                if (!has3DPreview)
+                {
+                    EnsurePortrait(gd);
+                }
+            }
+
             // Build/refresh cached static shell before beginning the modal draw sequence.
             EnsureStaticSurface(gd, win);
 
@@ -1034,8 +1438,7 @@ namespace Client.Main.Controls.UI.Mobile
                 }
                 else
                 {
-                    EnsurePortrait(gd);
-                    DrawCharacterTab(sb, pixel, font, in layout);
+                    DrawCharacterTab(sb, pixel, font, in layout, has3DPreview);
                 }
             }
             finally
@@ -1228,103 +1631,380 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        private void DrawCharacterTab(SpriteBatch sb, Texture2D pixel, SpriteFont font, in WindowLayout layout)
+        private bool RenderCharacterPreview(GraphicsDevice gd, in WindowLayout layout)
         {
-            // Left: portrait + class + level + EXP + Zen + Skill button
-            DrawCardTitle(sb, font, layout.OverviewLeft, "THÔNG TIN", null);
+            var gameScene = Scene as GameScene;
+            var hero = gameScene?.Hero;
+            var gm = GraphicsManager.Instance;
+            if (hero == null || gm == null || gd.IsDisposed || layout.ModelPreviewRect.Width <= 8 || layout.ModelPreviewRect.Height <= 8)
+                return false;
+
+            float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
+            int rtW = Math.Clamp((int)MathF.Round(layout.ModelPreviewRect.Width / y2x), 128, 384);
+            int rtH = Math.Clamp(layout.ModelPreviewRect.Height, 128, 440);
+
+            if (_charPreviewTarget == null || _charPreviewTarget.IsDisposed || _charPreviewSize.X != rtW || _charPreviewSize.Y != rtH)
             {
-                var content = GetCardContentRect(layout.OverviewLeft);
-                float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
-                int portraitH = Math.Clamp((int)MathF.Round(content.Height * 0.34f), 64, 128);
-                int portraitW = Math.Clamp((int)MathF.Round(portraitH * y2x), 64, Math.Max(64, content.Width - 20));
-                var portraitRect = new Rectangle(
-                    content.X + (content.Width - portraitW) / 2,
-                    content.Y + 4,
-                    portraitW,
-                    portraitH);
+                _charPreviewTarget?.Dispose();
+                _charPreviewTarget = new RenderTarget2D(gd, rtW, rtH, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                _charPreviewSize = new Point(rtW, rtH);
+            }
 
-                sb.Draw(pixel, portraitRect, Theme.BorderOuter * Alpha);
-                var imgRect = new Rectangle(portraitRect.X + 2, portraitRect.Y + 2, Math.Max(1, portraitRect.Width - 4), Math.Max(1, portraitRect.Height - 4));
-                if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+            var sb = gm.Sprite;
+            var alphaEffect = gm.AlphaTestEffect3D;
+            var basicEffect = gm.BasicEffect3D;
+            if (alphaEffect == null && basicEffect == null)
+                return false;
+
+            var prevTargets = gd.GetRenderTargets();
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            var prevRaster = gd.RasterizerState;
+            var prevSampler = gd.SamplerStates[0];
+            Matrix prevAlphaW = alphaEffect != null ? alphaEffect.World : Matrix.Identity;
+            Matrix prevAlphaV = alphaEffect != null ? alphaEffect.View : Matrix.Identity;
+            Matrix prevAlphaP = alphaEffect != null ? alphaEffect.Projection : Matrix.Identity;
+            Matrix prevBasicW = basicEffect != null ? basicEffect.World : Matrix.Identity;
+            Matrix prevBasicV = basicEffect != null ? basicEffect.View : Matrix.Identity;
+            Matrix prevBasicP = basicEffect != null ? basicEffect.Projection : Matrix.Identity;
+
+            bool wasInBatch = SpriteBatchScope.BatchIsBegun;
+            if (wasInBatch && sb != null)
+            {
+                sb.End();
+            }
+
+            bool drawnAny = false;
+            try
+            {
+                gd.SetRenderTarget(_charPreviewTarget);
+                gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
+
+                bool hasWings = hero.EquippedWings != null && !hero.EquippedWings.Hidden;
+                float dist = hasWings ? 470f : 395f;
+                float targetZ = hasWings ? 90f : 82f;
+                float physicalAspect = Math.Max(0.3f, (layout.ModelPreviewRect.Width / y2x) / Math.Max(1f, layout.ModelPreviewRect.Height));
+
+                Matrix view = Matrix.CreateLookAt(new Vector3(0f, -dist, targetZ + 12f), new Vector3(0f, 0f, targetZ), Vector3.UnitZ);
+                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(30f), physicalAspect, 10f, 1400f);
+
+                if (alphaEffect != null)
                 {
-                    sb.Draw(_portraitTexture, imgRect, Color.White * Alpha);
+                    alphaEffect.View = view;
+                    alphaEffect.Projection = projection;
                 }
-                UiDrawHelper.DrawBorder(sb, portraitRect, Theme.Accent * Alpha, 2);
-
-                int y = portraitRect.Bottom + 8;
-                DrawTextFitCenter(sb, font, _nameText, new Rectangle(content.X, y, content.Width, 24), 0.68f, Theme.TextGold * Alpha, 4, true);
-                y += 24;
-                DrawTextFitCenter(sb, font, _classText, new Rectangle(content.X, y, content.Width, 20), 0.50f, Theme.TextMuted * Alpha, 4, true);
-                y += 22;
-                DrawTextFitCenter(sb, font, _levelOnlyText, new Rectangle(content.X, y, content.Width, 20), 0.54f, Theme.TextPrimary * Alpha, 4, true);
-                y += 24;
-
-                int barH = Math.Clamp(22, 18, 28);
-                ulong nextExp = Math.Max(1UL, _lastNextExp);
-                float expRatio = MathHelper.Clamp(_lastExp / (float)nextExp, 0f, 1f);
-                if (y + barH + 28 < layout.SkillButtonRect.Y)
+                if (basicEffect != null)
                 {
-                    DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, y, content.Width, barH),
-                        "EXP", _expText, expRatio, Theme.ExpTrack, Theme.ExpFill, Theme.AccentDim);
-                    y += barH + 8;
-                }
-                if (y + 24 < layout.SkillButtonRect.Y)
-                {
-                    DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, y, content.Width, 24), "Zen", _zenText, Theme.TextGold);
+                    basicEffect.View = view;
+                    basicEffect.Projection = projection;
                 }
 
-                // Skill quick button
+                Matrix rootRot = Matrix.CreateRotationZ(_previewYawOffset);
+                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
+
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.EquippedWings, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Boots, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Gloves, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Pants, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Armor, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Helm, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.HelmMask, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Weapon1, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Weapon2, invHeroWorld, rootRot);
+            }
+            catch
+            {
+                drawnAny = false;
+            }
+            finally
+            {
+                if (alphaEffect != null)
+                {
+                    alphaEffect.World = prevAlphaW;
+                    alphaEffect.View = prevAlphaV;
+                    alphaEffect.Projection = prevAlphaP;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.World = prevBasicW;
+                    basicEffect.View = prevBasicV;
+                    basicEffect.Projection = prevBasicP;
+                }
+
+                gd.SetRenderTargets(prevTargets);
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
+                gd.SamplerStates[0] = prevSampler;
+
+                if (wasInBatch && sb != null)
+                {
+                    sb.Begin(
+                        SpriteSortMode.Deferred,
+                        BlendState.AlphaBlend,
+                        SamplerState.PointClamp,
+                        DepthStencilState.None,
+                        RasterizerState.CullNone,
+                        null,
+                        UiScaler.SpriteTransform);
+                }
+            }
+
+            return drawnAny;
+        }
+
+        private static bool DrawPreviewPart(
+            GraphicsDevice gd,
+            AlphaTestEffect? alphaEffect,
+            BasicEffect? basicEffect,
+            ModelObject? part,
+            in Matrix invHeroWorld,
+            in Matrix rootRot)
+        {
+            if (part == null || part.Hidden || !part.Visible)
+                return false;
+
+            Matrix relWorld = part.WorldPosition * invHeroWorld * rootRot;
+            return part.DrawForPreview(gd, alphaEffect, basicEffect, relWorld);
+        }
+
+        private void DrawCharacterTab(SpriteBatch sb, Texture2D pixel, SpriteFont font, in WindowLayout layout, bool has3DPreview)
+        {
+            var inv = _inventoryControl ?? InventoryControl.Instance;
+            Texture2D? slotBoxTex = inv?.SlotBoxTexture;
+            var glowPalette = InventoryControl.SharedGlowPalette;
+
+            // Left panel: TRANG BỊ (6 slots left | 3D model center | 6 slots right)
+            DrawCardTitle(sb, font, layout.OverviewLeft, "TRANG BỊ", _levelOnlyText);
+            {
+                // Center 3D character preview stage
+                Rectangle modelRect = layout.ModelPreviewRect;
+                sb.Draw(pixel, modelRect, Theme.BgDarkest * (0.72f * Alpha));
+                UiDrawHelper.DrawBorder(sb, modelRect, Theme.Divider * (0.55f * Alpha), 1);
+
+                // Subtle pedestal glow under character feet
+                int pedH = Math.Clamp(modelRect.Height / 10, 12, 24);
+                var pedRect = new Rectangle(modelRect.X + 8, modelRect.Bottom - pedH - 18, Math.Max(10, modelRect.Width - 16), pedH);
+                sb.Draw(pixel, pedRect, Theme.AccentDim * (0.28f * Alpha));
+                sb.Draw(pixel, new Rectangle(pedRect.X + 6, pedRect.Bottom - 2, Math.Max(4, pedRect.Width - 12), 2), Theme.Accent * (0.55f * Alpha));
+
+                if (has3DPreview && _charPreviewTarget != null && !_charPreviewTarget.IsDisposed)
+                {
+                    sb.Draw(_charPreviewTarget, modelRect, Color.White * Alpha);
+                }
+                else if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+                {
+                    float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
+                    int ph = Math.Clamp((int)MathF.Round(modelRect.Height * 0.45f), 64, 140);
+                    int pw = Math.Clamp((int)MathF.Round(ph * y2x), 64, Math.Max(64, modelRect.Width - 16));
+                    var pr = new Rectangle(modelRect.X + (modelRect.Width - pw) / 2, modelRect.Y + (modelRect.Height - ph) / 2, pw, ph);
+                    sb.Draw(_portraitTexture, pr, Color.White * Alpha);
+                }
+
+                // Subtle rotate hint at bottom of model stage
+                DrawTextFitCenter(
+                    sb, font, "Kéo để xoay",
+                    new Rectangle(modelRect.X, modelRect.Bottom - 18, modelRect.Width, 16),
+                    0.34f, Theme.TextMuted * (0.65f * Alpha), padX: 4, shadow: true);
+
+                // Draw 6 left equipment slots + 6 right equipment slots
+                for (int i = 0; i < 6; i++)
+                {
+                    DrawEquipSlot(sb, pixel, font, layout.GetEquipSlotRect(false, i), LeftEquipSlotIds[i], LeftEquipSlotLabels[i], inv, slotBoxTex, in glowPalette);
+                    DrawEquipSlot(sb, pixel, font, layout.GetEquipSlotRect(true, i), RightEquipSlotIds[i], RightEquipSlotLabels[i], inv, slotBoxTex, in glowPalette);
+                }
+
+                // Bottom row: Zen bar + KỸ NĂNG button
+                sb.Draw(pixel, layout.ZenBarRect, Theme.BgDarkest * (0.85f * Alpha));
+                UiDrawHelper.DrawBorder(sb, layout.ZenBarRect, Theme.Divider * (0.75f * Alpha), 1);
+                int coinSize = Math.Clamp(layout.ZenBarRect.Height - 10, 12, 20);
+                var coinRect = new Rectangle(layout.ZenBarRect.X + 6, layout.ZenBarRect.Y + (layout.ZenBarRect.Height - coinSize) / 2, coinSize, coinSize);
+                sb.Draw(pixel, coinRect, Theme.Accent * Alpha);
+                UiDrawHelper.DrawBorder(sb, coinRect, Theme.AccentDim * Alpha, 1);
+                int zenTextX = coinRect.Right + 6;
+                DrawTextFitLeft(
+                    sb, font, $"Zen: {_zenText}",
+                    new Rectangle(zenTextX, layout.ZenBarRect.Y, Math.Max(20, layout.ZenBarRect.Right - zenTextX - 4), layout.ZenBarRect.Height),
+                    0.46f, Theme.TextGold * Alpha, shadow: true);
+
                 bool skillPressed = _pressedTarget == HitTarget.SkillButton;
                 sb.Draw(pixel, layout.SkillButtonRect, (skillPressed ? Theme.BgLightest : Theme.AccentFill) * Alpha);
                 UiDrawHelper.DrawBorder(sb, layout.SkillButtonRect, Theme.Accent * Alpha, 1);
-                DrawTextFitCenter(sb, font, "KỸ NĂNG", layout.SkillButtonRect, 0.56f, Theme.TextGold * Alpha, 6, true);
+                DrawTextFitCenter(sb, font, "KỸ NĂNG", layout.SkillButtonRect, 0.46f, Theme.TextGold * Alpha, padX: 4, shadow: true);
             }
 
-            // Right: resource bars + attribute summary
-            DrawCardTitle(sb, font, layout.OverviewRight, "TỔNG QUAN", null);
+            // Right panel: TÚI ĐỒ (CHÍNH / MỞ RỘNG tabs + 8x8 grid + tap status)
+            DrawCardTitle(sb, font, layout.OverviewRight, "TÚI ĐỒ", $"{_bagItems.Count}");
             {
-                var content = GetCardContentRect(layout.OverviewRight);
-                int barsTotalH = Math.Clamp((int)MathF.Round(content.Height * 0.44f), 96, 170);
-                int barGap = 6;
-                int barH = Math.Max(18, (barsTotalH - barGap * 3) / 4);
-                uint maxHp = Math.Max(1u, _lastMaxHp);
-                uint maxMp = Math.Max(1u, _lastMaxMp);
-                uint maxSd = Math.Max(1u, _lastMaxSd);
-                uint maxAg = Math.Max(1u, _lastMaxAg);
+                DrawTabButton(sb, pixel, font, layout.BagTabMainRect, "CHÍNH", _activeBagTab == InventoryPageTab.Main, _pressedTarget == HitTarget.BagTabMain);
+                DrawTabButton(sb, pixel, font, layout.BagTabExtendedRect, "MỞ RỘNG", _activeBagTab == InventoryPageTab.Extended, _pressedTarget == HitTarget.BagTabExtended);
 
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (barH + barGap) * 0, content.Width, barH),
-                    "HP", _hpText, _lastHp / (float)maxHp, Theme.HpTrack, Theme.HpFillTop, Theme.HpFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (barH + barGap) * 1, content.Width, barH),
-                    "Mana", _mpText, _lastMp / (float)maxMp, Theme.MpTrack, Theme.MpFillTop, Theme.MpFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (barH + barGap) * 2, content.Width, barH),
-                    "SD", _sdText, _lastMaxSd > 0 ? _lastSd / (float)maxSd : 0f, Theme.SdTrack, Theme.SdFillTop, Theme.SdFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (barH + barGap) * 3, content.Width, barH),
-                    "AG", _agText, _lastMaxAg > 0 ? _lastAg / (float)maxAg : 0f, Theme.AgTrack, Theme.AgFillTop, Theme.AgFillBottom);
+                Rectangle gridRect = layout.BagGridRect;
+                int cellW = layout.BagCellW;
+                int cellH = layout.BagCellH;
 
-                int gridTop = content.Y + barsTotalH + 10;
-                int gridH = Math.Max(40, content.Bottom - gridTop);
-                int count = _isDarkLordFamily ? StatCount : StatCount - 1;
-                int rowGap = 6;
-                int cols = 2;
-                int rows = (count + 1) / 2;
-                int cellW = Math.Max(60, (content.Width - rowGap) / cols);
-                int cellH = Math.Clamp((gridH - rowGap * (rows - 1)) / rows, 28, 48);
+                // Grid frame & slot background (reusing InventoryControl's newui_item_box.tga texture when loaded)
+                var frameRect = new Rectangle(gridRect.X - 3, gridRect.Y - 3, gridRect.Width + 6, gridRect.Height + 6);
+                sb.Draw(pixel, frameRect, Theme.BorderOuter * Alpha);
+                sb.Draw(pixel, gridRect, SlotBgColor * Alpha);
+                UiDrawHelper.DrawBorder(sb, frameRect, Theme.BorderInner * (0.85f * Alpha), 1);
 
-                for (int i = 0; i < count; i++)
+                for (int r = 0; r < InventoryControl.Rows; r++)
                 {
-                    int col = i % cols;
-                    int row = i / cols;
-                    var cell = new Rectangle(
-                        content.X + col * (cellW + rowGap),
-                        gridTop + row * (cellH + rowGap),
-                        cellW,
-                        cellH);
-                    DrawKeyValueRow(
-                        sb, pixel, font, cell,
-                        $"{StatShortCodes[i]} · {StatNames[i]}",
-                        _statValueTexts[i],
-                        _statHasBonus[i] ? Theme.TextBonus : Theme.TextGold);
+                    for (int c = 0; c < InventoryControl.Columns; c++)
+                    {
+                        var cellRect = new Rectangle(gridRect.X + c * cellW, gridRect.Y + r * cellH, cellW, cellH);
+                        if (slotBoxTex != null && !slotBoxTex.IsDisposed)
+                        {
+                            sb.Draw(slotBoxTex, cellRect, new Color(115, 128, 150, 72) * Alpha);
+                        }
+                    }
                 }
+
+                // Grid divider lines matching InventoryControl
+                Color gridLine = new(42, 50, 64, 115);
+                Color gridLineMajor = new(68, 80, 98, 145);
+                for (int x = 1; x < InventoryControl.Columns; x++)
+                {
+                    int lx = gridRect.X + x * cellW;
+                    sb.Draw(pixel, new Rectangle(lx, gridRect.Y, 1, gridRect.Height), (x == InventoryControl.Columns / 2 ? gridLineMajor : gridLine) * Alpha);
+                }
+                for (int y = 1; y < InventoryControl.Rows; y++)
+                {
+                    int ly = gridRect.Y + y * cellH;
+                    sb.Draw(pixel, new Rectangle(gridRect.X, ly, gridRect.Width, 1), (y == InventoryControl.Rows / 2 ? gridLineMajor : gridLine) * Alpha);
+                }
+
+                // Draw items in the active 8x8 page
+                _jewelShineScratch.Clear();
+                for (int i = 0; i < _bagItems.Count; i++)
+                {
+                    var item = _bagItems[i];
+                    int iw = Math.Max(1, item.Definition.Width);
+                    int ih = Math.Max(1, item.Definition.Height);
+                    var itemRect = new Rectangle(
+                        gridRect.X + item.GridPosition.X * cellW,
+                        gridRect.Y + item.GridPosition.Y * cellH,
+                        iw * cellW,
+                        ih * cellH);
+
+                    Color glowColor = ItemUiHelper.GetItemGlowColor(item, glowPalette);
+                    if (glowColor.A > 0)
+                    {
+                        ItemUiHelper.DrawItemGlow(sb, pixel, itemRect, glowColor);
+                    }
+
+                    Texture2D? itemTex = inv?.ResolveItemTextureForUi(item, itemRect.Width, itemRect.Height, _lastGameTime);
+                    if (itemTex != null && !itemTex.IsDisposed)
+                    {
+                        sb.Draw(itemTex, itemRect, Color.White * Alpha);
+                        if (JewelShineOverlay.ShouldShine(item))
+                        {
+                            _jewelShineScratch.Add((item, itemRect));
+                        }
+                    }
+                    else
+                    {
+                        ItemGridRenderHelper.DrawItemPlaceholder(sb, pixel, font, itemRect, item, Theme.BgLightest, Theme.TextMuted);
+                    }
+
+                    if (item.Definition.BaseDurability == 0 && item.Definition.MagicDurability == 0 && item.Durability > 1)
+                    {
+                        ItemGridRenderHelper.DrawItemStackCount(sb, font, itemRect, item.Durability, Theme.TextGold, Alpha);
+                    }
+
+                    if (item.Details.Level > 0)
+                    {
+                        ItemGridRenderHelper.DrawItemLevelBadge(
+                            sb, pixel, font, itemRect, item.Details.Level,
+                            InventoryControl.GetLevelBadgeColor,
+                            new Color(0, 0, 0, 185));
+                    }
+                }
+
+                if (_jewelShineScratch.Count > 0)
+                {
+                    JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, Alpha, UiScaler.SpriteTransform);
+                }
+
+                // Dim locked rows on MỞ RỘNG tab based on InventoryExpansionState
+                if (_activeBagTab == InventoryPageTab.Extended)
+                {
+                    int unlockedRows = Math.Clamp(_lastExpansionState * 4, 0, InventoryControl.Rows);
+                    if (unlockedRows < InventoryControl.Rows)
+                    {
+                        int lockY = gridRect.Y + unlockedRows * cellH;
+                        var lockRect = new Rectangle(gridRect.X, lockY, gridRect.Width, gridRect.Bottom - lockY);
+                        sb.Draw(pixel, lockRect, LockedOverlayColor * Alpha);
+                        UiDrawHelper.DrawBorder(sb, lockRect, Theme.Divider * (0.6f * Alpha), 1);
+                        DrawTextFitCenter(sb, font, "Chưa mở khóa", lockRect, 0.48f, Theme.TextMuted * Alpha, padX: 8, shadow: true);
+                    }
+                }
+
+                // Status / feedback line below 8x8 grid
+                if (!string.IsNullOrEmpty(_statusMessage))
+                {
+                    Color c = _statusIsError ? StatusErrColor : StatusOkColor;
+                    DrawTextFitCenter(sb, font, _statusMessage, layout.BagStatusRect, 0.44f, c * Alpha, padX: 4, shadow: true);
+                }
+                else
+                {
+                    DrawTextFitCenter(sb, font, "Chạm vật phẩm để mặc / tháo", layout.BagStatusRect, 0.40f, Theme.TextMuted * (0.85f * Alpha), padX: 4, shadow: true);
+                }
+            }
+        }
+
+        private void DrawEquipSlot(
+            SpriteBatch sb,
+            Texture2D pixel,
+            SpriteFont font,
+            Rectangle rect,
+            byte slotId,
+            string label,
+            InventoryControl? inv,
+            Texture2D? slotBoxTex,
+            in ItemGlowPalette glowPalette)
+        {
+            bool hasItem = _equippedItems.TryGetValue(slotId, out var item) && item != null;
+
+            sb.Draw(pixel, rect, (hasItem ? Theme.BgLight : SlotBgColor) * Alpha);
+            if (slotBoxTex != null && !slotBoxTex.IsDisposed)
+            {
+                sb.Draw(slotBoxTex, rect, new Color(115, 128, 150, hasItem ? 52 : 76) * Alpha);
+            }
+            UiDrawHelper.DrawBorder(sb, rect, (hasItem ? Theme.AccentDim : SlotBorderColor) * Alpha, 1);
+
+            if (hasItem && item != null)
+            {
+                Color glowColor = ItemUiHelper.GetItemGlowColor(item, glowPalette);
+                if (glowColor.A > 0)
+                {
+                    ItemUiHelper.DrawItemGlow(sb, pixel, rect, glowColor);
+                }
+
+                Texture2D? tex = inv?.ResolveItemTextureForUi(item, rect.Width, rect.Height, _lastGameTime);
+                if (tex != null && !tex.IsDisposed)
+                {
+                    sb.Draw(tex, rect, Color.White * Alpha);
+                }
+                else
+                {
+                    ItemGridRenderHelper.DrawItemPlaceholder(sb, pixel, font, rect, item, Theme.BgLightest, Theme.TextMuted);
+                }
+
+                if (item.Details.Level > 0)
+                {
+                    ItemGridRenderHelper.DrawItemLevelBadge(
+                        sb, pixel, font, rect, item.Details.Level,
+                        InventoryControl.GetLevelBadgeColor,
+                        new Color(0, 0, 0, 185));
+                }
+            }
+            else
+            {
+                DrawTextFitCenter(sb, font, label, rect, 0.36f, Theme.TextMuted * (0.65f * Alpha), padX: 2, shadow: true);
             }
         }
 
@@ -1473,6 +2153,13 @@ namespace Client.Main.Controls.UI.Mobile
 
         public override void Dispose()
         {
+            if (_subscribedState != null)
+            {
+                _subscribedState.InventoryChanged -= OnInventoryChangedFromState;
+                _subscribedState = null;
+            }
+            _charPreviewTarget?.Dispose();
+            _charPreviewTarget = null;
             _staticSurface?.Dispose();
             _staticSurface = null;
             _portraitTexture?.Dispose();

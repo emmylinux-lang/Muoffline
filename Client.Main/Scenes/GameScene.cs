@@ -269,7 +269,7 @@ namespace Client.Main.Scenes
                 Controls.Add(_mobileTopMenu);
                 _mobileTopMenu.BringToFront();
 
-                _mobileCharacterWindow = new MobileCharacterWindow();
+                _mobileCharacterWindow = new MobileCharacterWindow(_inventoryControl);
                 _mobileCharacterWindow.SkillPanelRequested += OnCharacterSkillPanelRequested;
                 Controls.Add(_mobileCharacterWindow);
             }
@@ -651,7 +651,10 @@ namespace Client.Main.Scenes
             if (_mobileTopMenu != null)
             {
                 _mobileTopMenu.SettingsActive = _pauseMenu?.Visible == true;
-                _mobileTopMenu.InventoryActive = _inventoryControl?.Visible == true;
+                _mobileTopMenu.InventoryActive =
+                    (_mobileCharacterWindow?.Visible == true &&
+                     _mobileCharacterWindow.ActiveTab == MobileCharacterWindow.CharacterTab.Character) ||
+                    _inventoryControl?.Visible == true;
             }
 
             var currentKeyboardState = MuGame.Instance.Keyboard;
@@ -1339,10 +1342,16 @@ namespace Client.Main.Scenes
 
         private void OnMobileInventoryPressed()
         {
+            SetMouseInputConsumed();
+            if (_mobileCharacterWindow != null)
+            {
+                _mobileCharacterWindow.ToggleTab(MobileCharacterWindow.CharacterTab.Character);
+                return;
+            }
+
             if (_inventoryControl == null)
                 return;
 
-            SetMouseInputConsumed();
             if (_inventoryControl.Visible)
                 _inventoryControl.Hide();
             else

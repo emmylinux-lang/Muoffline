@@ -1007,5 +1007,143 @@ namespace Client.Main.Objects
 
             gd.RasterizerState = prevCull;
         }
+
+        /// <summary>
+        /// Renders this model's already-skinned cached meshes using an explicit world matrix
+        /// without mutating camera or object transform state. Intended for UI character previews.
+        /// Returns true if at least one visible mesh was drawn.
+        /// </summary>
+        public bool DrawForPreview(GraphicsDevice gd, AlphaTestEffect alphaEffect, BasicEffect basicEffect, Matrix previewWorld)
+        {
+            if (Hidden || !Visible || gd == null || gd.IsDisposed || Model?.Meshes == null ||
+                _boneVertexBuffers == null || _boneIndexBuffers == null || _boneTextures == null)
+            {
+                return false;
+            }
+
+            int meshCount = Model.Meshes.Length;
+            if (meshCount == 0)
+                return false;
+
+            bool drawnAny = false;
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            var prevRaster = gd.RasterizerState;
+            float prevAlpha = alphaEffect != null ? alphaEffect.Alpha : 1f;
+            Vector3 prevDiffuse = alphaEffect != null ? alphaEffect.DiffuseColor : Vector3.One;
+            float prevBasicAlpha = basicEffect != null ? basicEffect.Alpha : 1f;
+            Vector3 prevBasicDiffuse = basicEffect != null ? basicEffect.DiffuseColor : Vector3.One;
+
+            try
+            {
+                // Pass 1: opaque / alpha-tested meshes
+                for (int i = 0; i < meshCount; i++)
+                {
+                    if (i >= _boneVertexBuffers.Length || i >= _boneIndexBuffers.Length || i >= _boneTextures.Length)
+                        break;
+
+                    var vb = _boneVertexBuffers[i];
+                    var ib = _boneIndexBuffers[i];
+                    var tex = _boneTextures[i];
+                    if (vb == null || vb.IsDisposed || ib == null || ib.IsDisposed || tex == null || tex.IsDisposed || IsHiddenMesh(i))
+                        continue;
+
+                    bool isBlend = IsBlendMesh(i);
+                    BlendState bs = GetMeshBlendState(i, isBlend);
+                    bool isTransparent = isBlend || (bs != null && bs != BlendState.Opaque && bs != BlendState.AlphaBlend);
+                    if (isTransparent)
+                        continue;
+
+                    if (alphaEffect == null)
+                        continue;
+
+                    gd.BlendState = bs ?? BlendState.AlphaBlend;
+                    gd.DepthStencilState = DepthStencilState.Default;
+                    gd.RasterizerState = IsMeshTwoSided(i, false) ? RasterizerState.CullNone : RasterizerState.CullClockwise;
+
+                    alphaEffect.World = previewWorld;
+                    alphaEffect.Texture = tex;
+                    alphaEffect.Alpha = TotalAlpha;
+                    alphaEffect.DiffuseColor = Vector3.One;
+
+                    gd.SetVertexBuffer(vb);
+                    gd.Indices = ib;
+                    int primCount = ib.IndexCount / 3;
+                    if (primCount <= 0)
+                        continue;
+
+                    var passes = alphaEffect.CurrentTechnique.Passes;
+                    for (int p = 0; p < passes.Count; p++)
+                    {
+                        passes[p].Apply();
+                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primCount);
+                    }
+                    drawnAny = true;
+                }
+
+                // Pass 2: additive / blended meshes (wings, glows, effects)
+                if (basicEffect != null)
+                {
+                    for (int i = 0; i < meshCount; i++)
+                    {
+                        if (i >= _boneVertexBuffers.Length || i >= _boneIndexBuffers.Length || i >= _boneTextures.Length)
+                            break;
+
+                        var vb = _boneVertexBuffers[i];
+                        var ib = _boneIndexBuffers[i];
+                        var tex = _boneTextures[i];
+                        if (vb == null || vb.IsDisposed || ib == null || ib.IsDisposed || tex == null || tex.IsDisposed || IsHiddenMesh(i))
+                            continue;
+
+                        bool isBlend = IsBlendMesh(i);
+                        BlendState bs = GetMeshBlendState(i, isBlend);
+                        bool isTransparent = isBlend || (bs != null && bs != BlendState.Opaque && bs != BlendState.AlphaBlend);
+                        if (!isTransparent)
+                            continue;
+
+                        gd.BlendState = bs ?? BlendState.Additive;
+                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        gd.RasterizerState = RasterizerState.CullNone;
+
+                        basicEffect.World = previewWorld;
+                        basicEffect.Texture = tex;
+                        basicEffect.Alpha = TotalAlpha;
+                        basicEffect.DiffuseColor = Vector3.One;
+
+                        gd.SetVertexBuffer(vb);
+                        gd.Indices = ib;
+                        int primCount = ib.IndexCount / 3;
+                        if (primCount <= 0)
+                            continue;
+
+                        var passes = basicEffect.CurrentTechnique.Passes;
+                        for (int p = 0; p < passes.Count; p++)
+                        {
+                            passes[p].Apply();
+                            gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primCount);
+                        }
+                        drawnAny = true;
+                    }
+                }
+            }
+            finally
+            {
+                if (alphaEffect != null)
+                {
+                    alphaEffect.Alpha = prevAlpha;
+                    alphaEffect.DiffuseColor = prevDiffuse;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.Alpha = prevBasicAlpha;
+                    basicEffect.DiffuseColor = prevBasicDiffuse;
+                }
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
+            }
+
+            return drawnAny;
+        }
     }
 }

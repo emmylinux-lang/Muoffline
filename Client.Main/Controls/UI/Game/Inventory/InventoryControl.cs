@@ -60,6 +60,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
         public const int Columns = 8;
         public const int Rows = 8;
+        public const int MainInventorySlotCount = Columns * Rows;
+        public const int ExtendedSlotOffsetConstant = InventorySlotOffsetConstant + MainInventorySlotCount;
+        public const string DefaultItemIconTexturePath = "Interface/newui_item_box.tga";
         internal const int InventorySlotOffsetConstant = 12;
 
         // ═══════════════════════════════════════════════════════════════
@@ -2787,6 +2790,590 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 }
             }
             return -1;
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // SHARED HELPERS (reused by MobileCharacterWindow)
+        // ═══════════════════════════════════════════════════════════════
+
+        public static ItemGlowPalette SharedGlowPalette => GlowPalette;
+
+        public Texture2D SlotBoxTexture => _texSquare;
+
+        public Texture2D BackgroundTexture => _texBackground;
+
+        public static Color GetLevelBadgeColor(int level)
+            => level >= 9 ? Theme.Danger :
+               level >= 7 ? Theme.Accent :
+               level >= 4 ? Theme.Secondary :
+               Theme.TextGray;
+
+        public Texture2D ResolveItemTextureForUi(InventoryItem item, int width, int height, GameTime gameTime = null, bool isHovered = false)
+        {
+            if (gameTime != null)
+            {
+                _currentGameTime = gameTime;
+            }
+
+            if (item == null)
+                return null;
+
+            string texturePath = item.Definition?.TexturePath;
+            if (string.IsNullOrEmpty(texturePath))
+                return null;
+
+            if (!texturePath.EndsWith(".bmd", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_itemTextureCache.TryGetValue(texturePath, out var cachedTexture) && cachedTexture != null && !cachedTexture.IsDisposed)
+                    return cachedTexture;
+
+                var texture = TextureLoader.Instance.GetTexture2D(texturePath);
+                if (texture != null)
+                {
+                    _itemTextureCache[texturePath] = texture;
+                }
+                else
+                {
+                    _ = TextureLoader.Instance.Prepare(texturePath);
+                }
+                return texture;
+            }
+
+            InventoryItem prevHover = _hoveredItem;
+            _hoveredItem = isHovered ? item : null;
+            try
+            {
+                return ResolveItemTexture(item, Math.Max(1, width), Math.Max(1, height));
+            }
+            finally
+            {
+                _hoveredItem = prevHover;
+            }
+        }
+
+        public static void BuildInventoryPageGrid(
+            IReadOnlyDictionary<byte, byte[]> allItems,
+            int pageOffset,
+            List<InventoryItem> outItems,
+            InventoryItem[,] outGrid)
+        {
+            outItems.Clear();
+            Array.Clear(outGrid, 0, outGrid.Length);
+
+            if (allItems == null)
+                return;
+
+            int endExclusive = pageOffset + MainInventorySlotCount;
+            foreach (var entry in allItems)
+            {
+                int slotIndex = entry.Key;
+                byte[] itemData = entry.Value;
+                if (itemData == null || slotIndex < pageOffset || slotIndex >= endExclusive)
+                    continue;
+
+                int adjusted = slotIndex - pageOffset;
+                int gridX = adjusted % Columns;
+                int gridY = adjusted / Columns;
+                if (gridX < 0 || gridX >= Columns || gridY < 0 || gridY >= Rows)
+                    continue;
+
+                string itemName = ItemDatabase.GetItemName(itemData) ?? "Unknown Item";
+                ItemDefinition itemDef = ItemDatabase.GetItemDefinition(itemData)
+                    ?? new ItemDefinition(0, itemName, 1, 1, DefaultItemIconTexturePath);
+
+                var invItem = new InventoryItem(itemDef, new Point(gridX, gridY), itemData)
+                {
+                    Durability = ItemDatabase.GetItemDurability(itemData)
+                };
+
+                if (CanPlaceInGrid(outGrid, invItem, invItem.GridPosition))
+                {
+                    outItems.Add(invItem);
+                    PlaceInGrid(outGrid, invItem);
+                }
+            }
+        }
+
+        public static void BuildEquippedMap(
+            IReadOnlyDictionary<byte, byte[]> allItems,
+            Dictionary<byte, InventoryItem> outEquipped)
+        {
+            outEquipped.Clear();
+            if (allItems == null)
+                return;
+
+            foreach (var entry in allItems)
+            {
+                if (entry.Key > 11 || entry.Value == null)
+                    continue;
+
+                byte slotIndex = entry.Key;
+                byte[] itemData = entry.Value;
+                ItemDefinition itemDef = ItemDatabase.GetItemDefinition(itemData)
+                    ?? new ItemDefinition(0, ItemDatabase.GetItemName(itemData) ?? "Unknown Item", 1, 1, DefaultItemIconTexturePath);
+
+                var invItem = new InventoryItem(itemDef, Point.Zero, itemData)
+                {
+                    Durability = ItemDatabase.GetItemDurability(itemData)
+                };
+
+                outEquipped[slotIndex] = invItem;
+            }
+        }
+
+        private static bool CanPlaceInGrid(InventoryItem[,] grid, InventoryItem item, Point targetSlot)
+        {
+            if (item?.Definition == null)
+                return false;
+
+            int w = Math.Max(1, item.Definition.Width);
+            int h = Math.Max(1, item.Definition.Height);
+            if (targetSlot.X < 0 || targetSlot.Y < 0 || targetSlot.X + w > Columns || targetSlot.Y + h > Rows)
+                return false;
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (grid[targetSlot.X + x, targetSlot.Y + y] != null)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static void PlaceInGrid(InventoryItem[,] grid, InventoryItem item)
+        {
+            int w = Math.Max(1, item.Definition.Width);
+            int h = Math.Max(1, item.Definition.Height);
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int gx = item.GridPosition.X + x;
+                    int gy = item.GridPosition.Y + y;
+                    if (gx >= 0 && gx < Columns && gy >= 0 && gy < Rows)
+                    {
+                        grid[gx, gy] = item;
+                    }
+                }
+            }
+        }
+
+        public static bool CanClassDualWield(CharacterClassNumber cls)
+            => cls is CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster
+                or CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster
+                or CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster;
+
+        public static bool TryResolveEquipSlot(
+            ItemDefinition def,
+            IReadOnlyDictionary<byte, InventoryItem> equippedItems,
+            CharacterClassNumber characterClass,
+            out byte targetSlot)
+        {
+            targetSlot = 0;
+            if (def == null)
+                return false;
+
+            string nameLower = def.Name?.ToLowerInvariant() ?? string.Empty;
+
+            switch (def.Group)
+            {
+                case 0: // Swords
+                case 1: // Axes
+                case 2: // Maces / Scepters
+                case 3: // Spears
+                    if (!def.TwoHanded &&
+                        CanClassDualWield(characterClass) &&
+                        equippedItems != null &&
+                        equippedItems.ContainsKey(0) &&
+                        !equippedItems.ContainsKey(1))
+                    {
+                        targetSlot = 1;
+                    }
+                    else
+                    {
+                        targetSlot = 0;
+                    }
+                    return true;
+
+                case 4: // Bows, Crossbows, Arrows, Bolts
+                    if (def.Id == 15) // Arrows
+                    {
+                        targetSlot = 0;
+                    }
+                    else if (def.Id == 7) // Bolts
+                    {
+                        targetSlot = 1;
+                    }
+                    else if (nameLower.Contains("crossbow"))
+                    {
+                        targetSlot = 0;
+                    }
+                    else
+                    {
+                        targetSlot = 1;
+                    }
+                    return true;
+
+                case 5: // Staffs / Sticks / Books
+                    targetSlot = (def.Id >= 21 && def.Id <= 23) || nameLower.Contains("book of") ? (byte)1 : (byte)0;
+                    return true;
+
+                case 6: // Shields
+                    targetSlot = 1;
+                    return true;
+
+                case 7: // Helm
+                    targetSlot = 2;
+                    return true;
+
+                case 8: // Armor
+                    targetSlot = 3;
+                    return true;
+
+                case 9: // Pants
+                    targetSlot = 4;
+                    return true;
+
+                case 10: // Gloves
+                    targetSlot = 5;
+                    return true;
+
+                case 11: // Boots
+                    targetSlot = 6;
+                    return true;
+
+                case 12: // Wings / Capes
+                    if (ItemDatabase.IsWingItem(12, def.Id) ||
+                        nameLower.Contains("wing") ||
+                        nameLower.Contains("cape") ||
+                        nameLower.Contains("cloak"))
+                    {
+                        targetSlot = 7;
+                        return true;
+                    }
+                    return false;
+
+                case 13: // Pets, Pendants, Rings
+                    if (def.Id == 5 || nameLower.Contains("dark raven"))
+                    {
+                        targetSlot = 1;
+                        return true;
+                    }
+                    if (def.Id is 12 or 13 or 25 or 26 or 27 or 28 or 109 ||
+                        nameLower.Contains("pendant") || nameLower.Contains("necklace"))
+                    {
+                        targetSlot = 9;
+                        return true;
+                    }
+                    if (def.Id is 8 or 9 or 10 or 20 or 21 or 22 or 23 or 24 or 38 or 39 or 40 or 41 or 42
+                        or 68 or 76 or 107 or 122 or 163 or 164 or 165 or 166 or 167 or 168 or 169 or 170 or 171 or 172 or 173 ||
+                        nameLower.Contains("ring"))
+                    {
+                        if (equippedItems == null || !equippedItems.ContainsKey(10))
+                            targetSlot = 10;
+                        else if (!equippedItems.ContainsKey(11))
+                            targetSlot = 11;
+                        else
+                            targetSlot = 10;
+                        return true;
+                    }
+                    if (def.Id is 0 or 1 or 2 or 3 or 4 or 37 or 64 or 65 or 67 or 80 or 106 or 123 ||
+                        nameLower.Contains("horn of") || nameLower.Contains("angel") || nameLower.Contains("imp") ||
+                        nameLower.Contains("uniria") || nameLower.Contains("dinorant") || nameLower.Contains("dark horse") ||
+                        nameLower.Contains("fenrir") || nameLower.Contains("rudolf") || nameLower.Contains("panda") ||
+                        nameLower.Contains("skeleton") || nameLower.Contains("demon"))
+                    {
+                        targetSlot = 8;
+                        return true;
+                    }
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        private static int GetUnlockedRowsForPage(int pageOffset, byte expansionState)
+        {
+            if (pageOffset == InventorySlotOffsetConstant)
+                return Rows;
+            if (pageOffset == ExtendedSlotOffsetConstant)
+                return Math.Clamp(expansionState * 4, 0, Rows);
+            return 0;
+        }
+
+        private static bool TryFindFirstFreeSlotInPage(
+            IReadOnlyDictionary<byte, byte[]> allItems,
+            int pageOffset,
+            int maxRows,
+            int itemWidth,
+            int itemHeight,
+            byte ignoreSlot,
+            out byte freeSlot)
+        {
+            freeSlot = 0;
+            if (maxRows <= 0 || itemWidth <= 0 || itemHeight <= 0 || itemWidth > Columns || itemHeight > maxRows)
+                return false;
+
+            var grid = new bool[Columns, Rows];
+            int endExclusive = pageOffset + MainInventorySlotCount;
+
+            foreach (var entry in allItems)
+            {
+                if (entry.Key == ignoreSlot || entry.Value == null)
+                    continue;
+                int slotIdx = entry.Key;
+                if (slotIdx < pageOffset || slotIdx >= endExclusive)
+                    continue;
+
+                int adj = slotIdx - pageOffset;
+                int gx = adj % Columns;
+                int gy = adj / Columns;
+                var def = ItemDatabase.GetItemDefinition(entry.Value);
+                int w = Math.Max(1, def?.Width ?? 1);
+                int h = Math.Max(1, def?.Height ?? 1);
+
+                for (int dy = 0; dy < h; dy++)
+                {
+                    for (int dx = 0; dx < w; dx++)
+                    {
+                        int cx = gx + dx;
+                        int cy = gy + dy;
+                        if (cx >= 0 && cx < Columns && cy >= 0 && cy < Rows)
+                            grid[cx, cy] = true;
+                    }
+                }
+            }
+
+            for (int y = 0; y <= maxRows - itemHeight; y++)
+            {
+                for (int x = 0; x <= Columns - itemWidth; x++)
+                {
+                    bool fits = true;
+                    for (int dy = 0; dy < itemHeight && fits; dy++)
+                    {
+                        for (int dx = 0; dx < itemWidth; dx++)
+                        {
+                            if (grid[x + dx, y + dy])
+                            {
+                                fits = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (fits)
+                    {
+                        freeSlot = (byte)(pageOffset + y * Columns + x);
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool CanPlaceRawItemAtSlot(
+            IReadOnlyDictionary<byte, byte[]> allItems,
+            byte targetSlot,
+            int maxRows,
+            int pageOffset,
+            int itemWidth,
+            int itemHeight,
+            byte ignoreSlot)
+        {
+            int adj = targetSlot - pageOffset;
+            if (adj < 0 || adj >= MainInventorySlotCount)
+                return false;
+
+            int tx = adj % Columns;
+            int ty = adj / Columns;
+            if (tx + itemWidth > Columns || ty + itemHeight > maxRows)
+                return false;
+
+            var grid = new bool[Columns, Rows];
+            int endExclusive = pageOffset + MainInventorySlotCount;
+            foreach (var entry in allItems)
+            {
+                if (entry.Key == ignoreSlot || entry.Value == null)
+                    continue;
+                int slotIdx = entry.Key;
+                if (slotIdx < pageOffset || slotIdx >= endExclusive)
+                    continue;
+
+                int oAdj = slotIdx - pageOffset;
+                int ox = oAdj % Columns;
+                int oy = oAdj / Columns;
+                var def = ItemDatabase.GetItemDefinition(entry.Value);
+                int w = Math.Max(1, def?.Width ?? 1);
+                int h = Math.Max(1, def?.Height ?? 1);
+
+                for (int dy = 0; dy < h; dy++)
+                {
+                    for (int dx = 0; dx < w; dx++)
+                    {
+                        int cx = ox + dx;
+                        int cy = oy + dy;
+                        if (cx >= 0 && cx < Columns && cy >= 0 && cy < Rows)
+                            grid[cx, cy] = true;
+                    }
+                }
+            }
+
+            for (int dy = 0; dy < itemHeight; dy++)
+            {
+                for (int dx = 0; dx < itemWidth; dx++)
+                {
+                    if (grid[tx + dx, ty + dy])
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Equips an inventory item (slot >= 12) or unequips an equipped item (slot 0..11) on single tap.
+        /// Reuses InventoryControl's move request flow in online mode and safely updates CharacterState in offline mode.
+        /// </summary>
+        public bool TryToggleEquipItem(byte sourceSlot, int preferredPageOffset, out string statusMessage)
+        {
+            statusMessage = null;
+            var network = _networkManager ?? MuGame.Network;
+            var state = network?.GetCharacterState();
+            if (state == null)
+            {
+                statusMessage = "Không tìm thấy dữ liệu nhân vật.";
+                return false;
+            }
+
+            var allItems = state.GetInventoryItems();
+            if (!allItems.TryGetValue(sourceSlot, out var rawData) || rawData == null)
+                return false;
+
+            var def = ItemDatabase.GetItemDefinition(rawData);
+            string displayName = def?.Name ?? ItemDatabase.GetItemName(rawData) ?? "vật phẩm";
+            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
+
+            if (sourceSlot < InventorySlotOffsetConstant)
+            {
+                // Unequip to first free inventory slot (preferred page first, then alternate page)
+                int w = Math.Max(1, def?.Width ?? 1);
+                int h = Math.Max(1, def?.Height ?? 1);
+                int otherPageOffset = preferredPageOffset == ExtendedSlotOffsetConstant
+                    ? InventorySlotOffsetConstant
+                    : ExtendedSlotOffsetConstant;
+
+                byte destSlot;
+                int prefRows = GetUnlockedRowsForPage(preferredPageOffset, state.InventoryExpansionState);
+                int otherRows = GetUnlockedRowsForPage(otherPageOffset, state.InventoryExpansionState);
+
+                if (!TryFindFirstFreeSlotInPage(allItems, preferredPageOffset, prefRows, w, h, sourceSlot, out destSlot) &&
+                    !TryFindFirstFreeSlotInPage(allItems, otherPageOffset, otherRows, w, h, sourceSlot, out destSlot))
+                {
+                    statusMessage = "Túi đồ đã đầy.";
+                    return false;
+                }
+
+                ExecuteInventoryMove(network, state, sourceSlot, destSlot, rawData, isOffline);
+                statusMessage = $"Đã tháo: {displayName}";
+                return true;
+            }
+
+            // Equip inventory item -> resolve equipment slot (0..11)
+            var equippedMap = new Dictionary<byte, InventoryItem>();
+            BuildEquippedMap(allItems, equippedMap);
+            if (!TryResolveEquipSlot(def, equippedMap, state.Class, out byte equipSlot))
+            {
+                statusMessage = $"Không thể mặc: {displayName}";
+                return false;
+            }
+
+            if (isOffline)
+            {
+                if (allItems.TryGetValue(equipSlot, out var existingRaw) && existingRaw != null)
+                {
+                    var existingDef = ItemDatabase.GetItemDefinition(existingRaw);
+                    int ew = Math.Max(1, existingDef?.Width ?? 1);
+                    int eh = Math.Max(1, existingDef?.Height ?? 1);
+
+                    int sourcePage = sourceSlot >= ExtendedSlotOffsetConstant
+                        ? ExtendedSlotOffsetConstant
+                        : InventorySlotOffsetConstant;
+                    int sourceMaxRows = GetUnlockedRowsForPage(sourcePage, state.InventoryExpansionState);
+                    byte existingDestSlot = sourceSlot;
+
+                    if (!CanPlaceRawItemAtSlot(allItems, sourceSlot, sourceMaxRows, sourcePage, ew, eh, sourceSlot))
+                    {
+                        int mainRows = GetUnlockedRowsForPage(InventorySlotOffsetConstant, state.InventoryExpansionState);
+                        int extRows = GetUnlockedRowsForPage(ExtendedSlotOffsetConstant, state.InventoryExpansionState);
+                        if (!TryFindFirstFreeSlotInPage(allItems, InventorySlotOffsetConstant, mainRows, ew, eh, sourceSlot, out existingDestSlot) &&
+                            !TryFindFirstFreeSlotInPage(allItems, ExtendedSlotOffsetConstant, extRows, ew, eh, sourceSlot, out existingDestSlot))
+                        {
+                            statusMessage = "Túi đồ không đủ chỗ để đổi.";
+                            return false;
+                        }
+                    }
+
+                    state.RemoveInventoryItem(sourceSlot);
+                    state.RemoveInventoryItem(equipSlot);
+                    state.AddOrUpdateInventoryItem(equipSlot, rawData);
+                    state.AddOrUpdateInventoryItem(existingDestSlot, existingRaw);
+                    MuGame.OfflineSaveService?.RequestAutoSave(state);
+                }
+                else
+                {
+                    state.RemoveInventoryItem(sourceSlot);
+                    state.AddOrUpdateInventoryItem(equipSlot, rawData);
+                    MuGame.OfflineSaveService?.RequestAutoSave(state);
+                }
+
+                statusMessage = $"Đã mặc: {displayName}";
+                return true;
+            }
+
+            ExecuteInventoryMove(network, state, sourceSlot, equipSlot, rawData, isOffline: false);
+            statusMessage = $"Đã mặc: {displayName}";
+            return true;
+        }
+
+        private static void ExecuteInventoryMove(
+            NetworkManager network,
+            Core.Client.CharacterState state,
+            byte fromSlot,
+            byte toSlot,
+            byte[] rawData,
+            bool isOffline)
+        {
+            if (isOffline)
+            {
+                state.RemoveInventoryItem(fromSlot);
+                state.AddOrUpdateInventoryItem(toSlot, rawData);
+                MuGame.OfflineSaveService?.RequestAutoSave(state);
+                return;
+            }
+
+            if (network == null)
+                return;
+
+            var svc = network.GetCharacterService();
+            if (svc == null)
+                return;
+
+            var version = network.TargetVersion;
+            var raw = rawData ?? Array.Empty<byte>();
+            state.StashPendingInventoryMove(fromSlot, toSlot);
+            _ = Task.Run(async () =>
+            {
+                await svc.SendItemMoveRequestAsync(fromSlot, toSlot, version, raw);
+                await Task.Delay(1200);
+                if (state.IsInventoryMovePending(fromSlot, toSlot))
+                {
+                    MuGame.ScheduleOnMainThread(state.RaiseInventoryChanged);
+                }
+            });
         }
     }
 }
