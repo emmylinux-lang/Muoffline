@@ -23,6 +23,7 @@ using Client.Main.Helpers;
         private const float QuickSlotSize = 44f;
         private const float QuickSlotSpacing = 8f;
 
+        private static Texture2D _cachedSlotTexture;
         private static Texture2D _cachedCircleTexture;
         private static GraphicsDevice _cachedGraphicsDevice;
 
@@ -201,6 +202,65 @@ using Client.Main.Helpers;
             }
         }
 
+        private static Texture2D GetRoundedSlotTexture(GraphicsDevice device)
+        {
+            if (device == null || device.IsDisposed)
+                return null;
+
+            if (_cachedSlotTexture != null && !_cachedSlotTexture.IsDisposed && _cachedGraphicsDevice == device)
+                return _cachedSlotTexture;
+
+            _cachedSlotTexture?.Dispose();
+
+            const int size = 48;
+            const float radius = 10f;
+            const float borderWidth = 2f;
+            float half = (size - 1) * 0.5f;
+            float inner = half - radius;
+
+            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = MathF.Max(MathF.Abs(x - half) - inner, 0f);
+                    float dy = MathF.Max(MathF.Abs(y - half) - inner, 0f);
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    float inside = Math.Clamp(radius - dist + 0.5f, 0f, 1f);
+                    if (inside <= 0f)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    float alpha;
+                    byte r, g, b;
+                    if (radius - dist <= borderWidth)
+                    {
+                        r = 212; g = 175; b = 85;
+                        alpha = inside * (200f / 255f);
+                    }
+                    else
+                    {
+                        r = 20; g = 22; b = 30;
+                        alpha = inside * (180f / 255f);
+                    }
+
+                    pixels[y * size + x] = new Color(
+                        (byte)(r * alpha),
+                        (byte)(g * alpha),
+                        (byte)(b * alpha),
+                        (byte)(alpha * 255f));
+                }
+            }
+
+            texture.SetData(pixels);
+            _cachedSlotTexture = texture;
+            _cachedGraphicsDevice = device;
+            return _cachedSlotTexture;
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (!Visible || !Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
@@ -219,12 +279,17 @@ using Client.Main.Helpers;
             float quickBarStartX = joystickCenterX - ((QuickSlotSize * 4f + QuickSlotSpacing * 3f) / 2f) + (QuickSlotSize / 2f);
 
             Texture2D pixel = GraphicsManager.Instance.Pixel;
+            Texture2D slotTexture = GetRoundedSlotTexture(GraphicsManager.Instance.GraphicsDevice);
             for (int i = 0; i < 4; i++)
             {
                 float qx = quickBarStartX + i * (QuickSlotSize + QuickSlotSpacing);
                 var rect = new Rectangle((int)(qx - QuickSlotSize / 2f), (int)(quickBarY - QuickSlotSize / 2f), (int)QuickSlotSize, (int)QuickSlotSize);
 
-                if (pixel != null)
+                if (slotTexture != null)
+                {
+                    sb.Draw(slotTexture, rect, Color.White);
+                }
+                else if (pixel != null)
                 {
                     sb.Draw(pixel, rect, new Color(20, 22, 30, 180));
                     UiDrawHelper.DrawBorder(sb, rect, new Color(212, 175, 85, 200), (int)1f);
@@ -232,10 +297,13 @@ using Client.Main.Helpers;
 
                 if (font != null)
                 {
-                    string qLabel = $"Q{i + 1}";
-                    Vector2 textSize = font.MeasureString(qLabel) * 0.38f;
-                    Vector2 textPos = new Vector2(rect.X + (rect.Width - textSize.X) / 2f, rect.Y + (rect.Height - textSize.Y) / 2f);
-                    sb.DrawString(font, qLabel, textPos, Color.White, 0f, Vector2.Zero, 0.38f, SpriteEffects.None, 0f);
+                    const string plusLabel = "+";
+                    const float plusScale = 0.5f;
+                    Vector2 textSize = font.MeasureString(plusLabel) * plusScale;
+                    Vector2 textPos = new Vector2(
+                        rect.X + (rect.Width - textSize.X) * 0.5f,
+                        rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f);
+                    sb.DrawString(font, plusLabel, textPos, new Color(228, 202, 132, 230), 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
                 }
             }
 

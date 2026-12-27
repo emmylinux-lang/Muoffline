@@ -1185,14 +1185,6 @@ namespace Client.Main.Scenes
             {
                 var sb = GraphicsManager.Instance.Sprite;
                 DrawCharacterPanel(sb);
-
-                // Build marker (top-left)
-                var markerFont = GraphicsManager.Instance.Font;
-                if (markerFont != null)
-                {
-                    sb.DrawString(markerFont, "build: fix-enter-1", new Vector2(8, 8) + new Vector2(1, 1), Color.Black * 0.7f, 0f, Vector2.Zero, 0.45f, SpriteEffects.None, 0f);
-                    sb.DrawString(markerFont, "build: fix-enter-1", new Vector2(8, 8), Color.White, 0f, Vector2.Zero, 0.45f, SpriteEffects.None, 0f);
-                }
             }
 
             // Draw cursor and debug panel on top of everything

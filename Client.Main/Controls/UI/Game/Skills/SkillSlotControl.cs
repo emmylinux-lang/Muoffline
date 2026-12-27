@@ -114,9 +114,8 @@ namespace Client.Main.Controls.UI.Game.Skills
             }
             else
             {
-                _skillIdLabel.Text = "EMPTY";
-                _skillIdLabel.Visible = true;
-                _skillIdLabel.TextColor = Color.Gray;
+                _skillIdLabel.Text = string.Empty;
+                _skillIdLabel.Visible = false;
                 _skillLevelLabel.Visible = false;
             }
 

@@ -43,6 +43,7 @@ namespace Client.Main.Controls.UI.Game.Skills
             };
             // Scale it up to fit our slot
             _currentSkillSlot.Scale = SLOT_SIZE / (float)SkillSlotControl.SLOT_HEIGHT;
+            _currentSkillSlot.Visible = false; // Hide bottom-center slot box (and EMPTY placeholder)
             Controls.Add(_currentSkillSlot);
 
             // Hint label - compact
