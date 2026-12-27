@@ -362,6 +362,7 @@ namespace Client.Main.Controls.UI.Game
             if (IsMouseOver && (mouse.LeftButton == ButtonState.Pressed || mouse.RightButton == ButtonState.Pressed))
             {
                 Scene?.SetMouseInputConsumed();
+                Client.Main.Controls.UI.Mobile.MobileInputGuard.ConsumeFrame(Scene);
             }
 
             var playerState = _networkManager.GetCharacterState();
@@ -389,7 +390,7 @@ namespace Client.Main.Controls.UI.Game
                     if (mouse.LeftButton == ButtonState.Pressed && MuGame.Instance.PrevUiMouseState.LeftButton == ButtonState.Released)
                     {
                         OnMapClicked(i);
-                        if (Scene is BaseScene baseScene) baseScene.SetMouseInputConsumed(); // signal consumption
+                        Client.Main.Controls.UI.Mobile.MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
                         return;
                     }
                     break;

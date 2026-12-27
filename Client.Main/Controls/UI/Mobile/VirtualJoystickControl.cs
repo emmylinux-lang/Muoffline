@@ -232,6 +232,8 @@ namespace Client.Main.Controls.UI.Mobile
                         TouchLocation touch = touches[i];
                         if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
                             continue;
+                        if (MobileInputGuard.IsTouchBlocked(touch.Id))
+                            continue;
 
                         Vector2 virtualPos = ScreenToVirtual(touch.Position);
                         if (IsPointInside(virtualPos, in layout))

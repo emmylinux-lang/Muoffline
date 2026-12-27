@@ -257,7 +257,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             var mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed;
 
-            if (TextFieldControl.ShouldBlockGameTouch || AvatarInputBlocked?.Invoke() == true)
+            if (TextFieldControl.ShouldBlockGameTouch || AvatarInputBlocked?.Invoke() == true || Mobile.MobileInputGuard.IsFrameConsumed)
             {
                 _activeAvatarTouchId = null;
                 _avatarPressed = false;
@@ -272,62 +272,82 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             if (touches.Count > 0)
             {
-                for (int i = 0; i < touches.Count; i++)
+                if (_activeAvatarTouchId.HasValue)
                 {
-                    var touch = touches[i];
-                    if (touch.State != Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Pressed &&
-                        touch.State != Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Moved)
+                    if (Mobile.MobileInputGuard.TryFindActiveTouch(touches, _activeAvatarTouchId.Value, out var activeTouch))
                     {
-                        continue;
+                        Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(activeTouch.Position);
+                        held = avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
                     }
-
-                    if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
-                        continue;
-
-                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                    if (!avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
-                        continue;
-
-                    if (_activeAvatarTouchId == touch.Id)
+                    else
                     {
-                        held = true;
-                        break;
-                    }
-
-                    if (!_activeAvatarTouchId.HasValue &&
-                        touch.State == Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Pressed)
-                    {
-                        _activeAvatarTouchId = touch.Id;
-                        held = true;
-                        fired = true;
-                        break;
+                        bool insideOnRelease = true;
+                        for (int i = 0; i < touches.Count; i++)
+                        {
+                            if (touches[i].Id == _activeAvatarTouchId.Value)
+                            {
+                                Vector2 rel = Mobile.VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
+                                insideOnRelease = avatarBounds.Contains((int)MathF.Round(rel.X), (int)MathF.Round(rel.Y));
+                                break;
+                            }
+                        }
+                        if (insideOnRelease && _avatarPressed)
+                        {
+                            fired = true;
+                            Mobile.MobileInputGuard.ConsumeTouchUntilRelease(_activeAvatarTouchId.Value, Scene);
+                        }
+                        _activeAvatarTouchId = null;
+                        held = false;
                     }
                 }
+                else
+                {
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        var touch = touches[i];
+                        if (touch.State != Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Pressed)
+                            continue;
+                        if (Mobile.MobileInputGuard.IsTouchBlocked(touch.Id))
+                            continue;
+                        if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
+                            continue;
 
-                if (!held)
-                    _activeAvatarTouchId = null;
+                        Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                        if (avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                        {
+                            _activeAvatarTouchId = touch.Id;
+                            held = true;
+                            break;
+                        }
+                    }
+                }
 
                 _prevMouseLeftDown = false;
             }
             else
             {
                 if (_activeAvatarTouchId.HasValue)
+                {
+                    if (_avatarPressed)
+                        fired = true;
                     _activeAvatarTouchId = null;
+                }
 
-                if (mouseLeft)
+                if (!Mobile.MobileInputGuard.IsMouseBlocked)
                 {
                     Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                    if (avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    bool inside = avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
+                    if (mouseLeft)
                     {
-                        if (!_prevMouseLeftDown)
-                        {
-                            fired = true;
+                        if (!_prevMouseLeftDown && inside)
                             held = true;
-                        }
-                        else if (_avatarPressed)
-                        {
+                        else if (_avatarPressed && inside)
                             held = true;
-                        }
+                    }
+                    else if (_prevMouseLeftDown && _avatarPressed && inside)
+                    {
+                        fired = true;
+                        Mobile.MobileInputGuard.ConsumeMouseUntilRelease(Scene);
                     }
                 }
 

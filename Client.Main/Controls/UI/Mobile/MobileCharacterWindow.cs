@@ -512,6 +512,7 @@ namespace Client.Main.Controls.UI.Mobile
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
+            MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
             if (Scene != null && Scene.FocusControl == this)
             {
                 Scene.FocusControl = null;
@@ -952,6 +953,9 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
+            // Modal swallows every touch/mouse event while open so nothing reaches HUD or world.
+            MobileInputGuard.ConsumeFrame(Scene);
+
             WindowLayout layout = ComputeLayout(DisplayRectangle, _isDarkLordFamily);
             bool hasPoints = _lastPoints > 0;
             TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
@@ -963,17 +967,12 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (touches.Count > 0)
             {
-                for (int i = 0; i < touches.Count; i++)
+                if (_activeTouchId.HasValue)
                 {
-                    TouchLocation touch = touches[i];
-                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                        continue;
-
-                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                    HitTarget target = HitTest(vPos, in layout, hasPoints);
-
-                    if (_activeTouchId == touch.Id)
+                    if (MobileInputGuard.TryFindActiveTouch(touches, _activeTouchId.Value, out TouchLocation activeTouch))
                     {
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(activeTouch.Position);
+                        HitTarget target = HitTest(vPos, in layout, hasPoints);
                         if (_draggingModel)
                         {
                             float dx = vPos.X - _lastDragX;
@@ -985,29 +984,69 @@ namespace Client.Main.Controls.UI.Mobile
                         {
                             held = true;
                         }
-                        break;
+                        else
+                        {
+                            // Keep touch claimed so dragging off button never triggers background.
+                            held = true;
+                            _pressedTarget = HitTarget.None;
+                        }
                     }
-
-                    if (!_activeTouchId.HasValue && touch.State == TouchLocationState.Pressed)
+                    else
                     {
+                        // Finger released! Fire only if released inside the same button that was pressed.
+                        Vector2 releasePos = VirtualJoystickControl.ScreenToVirtual(Vector2.Zero);
+                        bool haveReleasePos = false;
+                        for (int i = 0; i < touches.Count; i++)
+                        {
+                            if (touches[i].Id == _activeTouchId.Value)
+                            {
+                                releasePos = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
+                                haveReleasePos = true;
+                                break;
+                            }
+                        }
+
+                        if (_pressedTarget != HitTarget.None && _pressedTarget != HitTarget.ModelPreview)
+                        {
+                            if (!haveReleasePos || HitTest(releasePos, in layout, hasPoints) == _pressedTarget)
+                            {
+                                firedTarget = _pressedTarget;
+                            }
+                        }
+                        else if (haveReleasePos && !_draggingModel && _activeTab == CharacterTab.Character)
+                        {
+                            TryHandleItemTap(releasePos, in layout);
+                        }
+
+                        MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                        _activeTouchId = null;
+                        _pressedTarget = HitTarget.None;
+                        _draggingModel = false;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        TouchLocation touch = touches[i];
+                        if (touch.State != TouchLocationState.Pressed)
+                            continue;
+
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                        HitTarget target = HitTest(vPos, in layout, hasPoints);
                         _activeTouchId = touch.Id;
                         _pressedTarget = target;
-                        held = target != HitTarget.None;
-                        firedTarget = target;
+                        held = true;
                         if (target == HitTarget.ModelPreview)
                         {
                             _draggingModel = true;
                             _lastDragX = vPos.X;
                         }
-                        else if (target == HitTarget.None && _activeTab == CharacterTab.Character)
-                        {
-                            TryHandleItemTap(vPos, in layout);
-                        }
                         break;
                     }
                 }
 
-                if (!held)
+                if (!held && _activeTouchId.HasValue)
                 {
                     _activeTouchId = null;
                     _pressedTarget = HitTarget.None;
@@ -1019,39 +1058,59 @@ namespace Client.Main.Controls.UI.Mobile
             else
             {
                 if (_activeTouchId.HasValue)
+                {
+                    // Touch vanished between frames (quick tap release): fire pending button safely.
+                    if (_pressedTarget != HitTarget.None && _pressedTarget != HitTarget.ModelPreview)
+                    {
+                        firedTarget = _pressedTarget;
+                    }
+                    MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
                     _activeTouchId = null;
+                    _pressedTarget = HitTarget.None;
+                    _draggingModel = false;
+                }
+
+                Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                HitTarget target = HitTest(mouseVirt, in layout, hasPoints);
 
                 if (mouseLeft)
                 {
-                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                    HitTarget target = HitTest(vPos, in layout, hasPoints);
-
                     if (!_prevMouseLeftDown)
                     {
                         _pressedTarget = target;
-                        held = target != HitTarget.None;
-                        firedTarget = target;
+                        held = true;
                         if (target == HitTarget.ModelPreview)
                         {
                             _draggingModel = true;
-                            _lastDragX = vPos.X;
-                        }
-                        else if (target == HitTarget.None && _activeTab == CharacterTab.Character)
-                        {
-                            TryHandleItemTap(vPos, in layout);
+                            _lastDragX = mouseVirt.X;
                         }
                     }
                     else if (_draggingModel)
                     {
-                        float dx = vPos.X - _lastDragX;
-                        _lastDragX = vPos.X;
+                        float dx = mouseVirt.X - _lastDragX;
+                        _lastDragX = mouseVirt.X;
                         _previewYawOffset -= dx * 0.015f;
                         held = true;
                     }
-                    else if (_pressedTarget != HitTarget.None && target == _pressedTarget)
+                    else if (_pressedTarget != HitTarget.None && target != _pressedTarget)
                     {
-                        held = true;
+                        _pressedTarget = HitTarget.None;
                     }
+                }
+                else if (_prevMouseLeftDown)
+                {
+                    // Mouse released inside the same button -> activate!
+                    if (_pressedTarget != HitTarget.None && _pressedTarget != HitTarget.ModelPreview && target == _pressedTarget)
+                    {
+                        firedTarget = _pressedTarget;
+                    }
+                    else if (!_draggingModel && _activeTab == CharacterTab.Character && target == HitTarget.None)
+                    {
+                        TryHandleItemTap(mouseVirt, in layout);
+                    }
+                    MobileInputGuard.ConsumeMouseUntilRelease(Scene);
+                    _pressedTarget = HitTarget.None;
+                    _draggingModel = false;
                 }
                 else
                 {

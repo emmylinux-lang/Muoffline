@@ -92,6 +92,7 @@ namespace Client.Main.Controls.UI.Mobile
             _errorMessage = string.Empty;
             _confirmSubmitted = false;
             _onConfirm = null;
+            MobileInputGuard.ConsumeAllActivePointersUntilRelease();
         }
 
         public void Dispose()
@@ -226,46 +227,62 @@ namespace Client.Main.Controls.UI.Mobile
             if (!_visible)
                 return;
 
+            MobileInputGuard.ConsumeFrame();
+
             KeypadLayout layout = ComputeLayout(UiScaler.VirtualSize);
             TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             MouseState mouse = Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
 
             KeyId fired = KeyId.None;
-            bool held = false;
 
             if (touches.Count > 0)
             {
-                for (int i = 0; i < touches.Count; i++)
+                if (_activeTouchId.HasValue)
                 {
-                    TouchLocation touch = touches[i];
-                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                        continue;
-
-                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                    KeyId hit = HitTest(vPos, in layout);
-
-                    if (_activeTouchId == touch.Id)
+                    if (MobileInputGuard.TryFindActiveTouch(touches, _activeTouchId.Value, out TouchLocation activeTouch))
                     {
-                        if (hit == _pressedKey && hit != KeyId.None)
-                            held = true;
-                        break;
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(activeTouch.Position);
+                        if (HitTest(vPos, in layout) != _pressedKey)
+                            _pressedKey = KeyId.None;
                     }
-
-                    if (!_activeTouchId.HasValue && touch.State == TouchLocationState.Pressed)
+                    else
                     {
-                        _activeTouchId = touch.Id;
-                        _pressedKey = hit;
-                        held = hit != KeyId.None;
-                        fired = hit;
-                        break;
+                        bool haveRelease = false;
+                        Vector2 releasePos = Vector2.Zero;
+                        for (int i = 0; i < touches.Count; i++)
+                        {
+                            if (touches[i].Id == _activeTouchId.Value)
+                            {
+                                releasePos = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
+                                haveRelease = true;
+                                break;
+                            }
+                        }
+
+                        if (_pressedKey != KeyId.None && (!haveRelease || HitTest(releasePos, in layout) == _pressedKey))
+                        {
+                            fired = _pressedKey;
+                        }
+
+                        MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value);
+                        _activeTouchId = null;
+                        _pressedKey = KeyId.None;
                     }
                 }
-
-                if (!held)
+                else
                 {
-                    _activeTouchId = null;
-                    _pressedKey = KeyId.None;
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        TouchLocation touch = touches[i];
+                        if (touch.State != TouchLocationState.Pressed)
+                            continue;
+
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                        _activeTouchId = touch.Id;
+                        _pressedKey = HitTest(vPos, in layout);
+                        break;
+                    }
                 }
 
                 _prevMouseDown = false;
@@ -273,22 +290,33 @@ namespace Client.Main.Controls.UI.Mobile
             else
             {
                 if (_activeTouchId.HasValue)
+                {
+                    if (_pressedKey != KeyId.None)
+                        fired = _pressedKey;
+                    MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value);
                     _activeTouchId = null;
+                    _pressedKey = KeyId.None;
+                }
 
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                KeyId hit = HitTest(vPos, in layout);
                 if (mouseLeft)
                 {
-                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                    KeyId hit = HitTest(vPos, in layout);
                     if (!_prevMouseDown)
                     {
                         _pressedKey = hit;
-                        held = hit != KeyId.None;
-                        fired = hit;
                     }
-                    else if (_pressedKey != KeyId.None && hit == _pressedKey)
+                    else if (_pressedKey != KeyId.None && hit != _pressedKey)
                     {
-                        held = true;
+                        _pressedKey = KeyId.None;
                     }
+                }
+                else if (_prevMouseDown)
+                {
+                    if (_pressedKey != KeyId.None && hit == _pressedKey)
+                        fired = _pressedKey;
+                    MobileInputGuard.ConsumeMouseUntilRelease();
+                    _pressedKey = KeyId.None;
                 }
                 else
                 {

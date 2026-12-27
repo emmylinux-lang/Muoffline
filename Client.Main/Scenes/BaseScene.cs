@@ -141,7 +141,7 @@ namespace Client.Main.Scenes
             GameControl topmostInteractiveForScroll = null;
 
             // Simulate mouse click by touch input
-            bool blockTouch = TextFieldControl.ShouldBlockGameTouch;
+            bool blockTouch = TextFieldControl.ShouldBlockGameTouch || Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed;
             if (blockTouch)
             {
                 IsMouseInputConsumedThisFrame = true;
@@ -153,7 +153,8 @@ namespace Client.Main.Scenes
                 var touch = touchState[0];
                 int x = (int)touch.Position.X;
                 int y = (int)touch.Position.Y;
-                bool isTouchDown = touch.State == TouchLocationState.Pressed || touch.State == TouchLocationState.Moved;
+                bool isTouchDown = (touch.State == TouchLocationState.Pressed || touch.State == TouchLocationState.Moved)
+                    && !Client.Main.Controls.UI.Mobile.MobileInputGuard.IsTouchBlocked(touch.Id);
 
                 if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
                     Mouse.SetPosition(x, y);
@@ -236,8 +237,10 @@ namespace Client.Main.Scenes
                 FocusControl?.OnFocus();
             }
 
+            bool guardBlocked = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed || Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
+
             // scroll handling - using the MouseControl determined above
-            if (MouseControl != null && MouseControl.Interactive) // MouseControl here is the target for scroll
+            if (!guardBlocked && MouseControl != null && MouseControl.Interactive) // MouseControl here is the target for scroll
             {
                 int scrollWheelChange = MuGame.Instance.UiMouseState.ScrollWheelValue - MuGame.Instance.PrevUiMouseState.ScrollWheelValue;
                 if (scrollWheelChange != 0)
@@ -271,9 +274,13 @@ namespace Client.Main.Scenes
                     currentMouseControl.IsMousePressed = false;
                 }
             }
+            else if (guardBlocked && currentMouseControl != null && currentMouseControl.IsMousePressed)
+            {
+                currentMouseControl.IsMousePressed = false;
+            }
 
             // handle 3D world object clicks if UI didn't consume input
-            if (!IsMouseInputConsumedThisFrame && MouseHoverObject != null &&
+            if (!guardBlocked && !IsMouseInputConsumedThisFrame && MouseHoverObject != null &&
                 MuGame.Instance.PrevMouseState.LeftButton == ButtonState.Pressed &&
                 MuGame.Instance.UiMouseState.LeftButton == ButtonState.Released)
             {

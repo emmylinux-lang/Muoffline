@@ -364,6 +364,7 @@ namespace Client.Main.Controls.UI.Game.Skills
 
             _slotSelectorEnabled = false;
             Visible = false;
+            MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
             if (Scene != null && Scene.FocusControl == this)
             {
                 Scene.FocusControl = null;
@@ -502,9 +503,10 @@ namespace Client.Main.Controls.UI.Game.Skills
             if (!Visible)
                 return;
 
-            // Consume input so touches never pass through to the world behind the modal.
+            // Update child controls first so clicks inside the panel work, then lock the frame via MobileInputGuard.
             Scene?.SetMouseInputConsumed();
             base.Update(gameTime);
+            MobileInputGuard.ConsumeFrame(Scene);
         }
 
         public override void Draw(GameTime gameTime)

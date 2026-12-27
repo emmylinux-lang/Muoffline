@@ -172,7 +172,17 @@ namespace Client.Main.Controls
 
             if (Interactive && Visible) // process clicks only if interactive and visible
             {
-                if (IsMouseOver) // mouse is currently over this control
+                bool blockedByGuard = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed ||
+                                      Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
+                if (blockedByGuard)
+                {
+                    if (mouse.LeftButton == ButtonState.Released)
+                    {
+                        _isCurrentlyPressedByMouse = false;
+                    }
+                    IsMousePressed = false;
+                }
+                else if (IsMouseOver) // mouse is currently over this control
                 {
                     if (mouse.LeftButton == ButtonState.Pressed)
                     {
@@ -194,6 +204,7 @@ namespace Client.Main.Controls
                                 if (Scene is BaseScene baseScene && this != baseScene.World)
                                 {
                                     baseScene.SetMouseInputConsumed();
+                                    Client.Main.Controls.UI.Mobile.MobileInputGuard.ConsumeMouseUntilRelease(baseScene);
                                 }
                             }
                         }

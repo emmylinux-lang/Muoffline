@@ -102,10 +102,13 @@ namespace Client.Main.Controls
             MonsterObject hoveredMonster = Scene.MouseHoverObject as MonsterObject;
 
             // Handle click‐to‐move with a simple cooldown
+            bool blockedByUiGuard = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed ||
+                                    Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
             bool blockedByJoystick = Scene is Client.Main.Scenes.GameScene gameScene &&
                                      gameScene.ShouldBlockWorldTouchForJoystick(
                                          new Vector2(MuGame.Instance.Mouse.X, MuGame.Instance.Mouse.Y));
-            if (!Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
+            if (!blockedByUiGuard &&
+                !Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
                 !blockedByJoystick &&
                 (Scene.MouseControl == this || Scene.MouseControl == World) && // ensure this world or its base is the target
                 MuGame.Instance.Mouse.LeftButton == ButtonState.Pressed &&
