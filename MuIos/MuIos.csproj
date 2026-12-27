@@ -14,7 +14,7 @@
     <RunAOTCompilation>false</RunAOTCompilation>
     <MtouchUseLlvm>false</MtouchUseLlvm>
     <TrimMode>copyused</TrimMode>
-    <UseInterpreter>true</UseInterpreter>
+    <MtouchInterpreter>-all</MtouchInterpreter>
     <MtouchLink>SdkOnly</MtouchLink>
     <MtouchFloat32>true</MtouchFloat32>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
