@@ -76,6 +76,7 @@ namespace Client.Main.Controls.UI
         private bool _mobileLayoutEnabled;
         private bool _isCollapsed;
         private int _mobileBottomY;
+        private int _mobileTargetHeight;
         private bool _hasMobileBottomAnchor;
         private bool _hasUnreadWhileCollapsed;
         private int? _activeToggleTouchId;
@@ -219,17 +220,31 @@ namespace Client.Main.Controls.UI
         /// <summary>
         /// Enables mobile-optimized bottom-center layout with translucent background and collapsible header.
         /// </summary>
-        public void ConfigureMobileLayout(int x, int width, int bottomY, bool startCollapsed = false)
+        public void ConfigureMobileLayout(int x, int width, int bottomY, bool startCollapsed = false, int targetHeight = 0)
         {
             _mobileLayoutEnabled = true;
             _isCollapsed = startCollapsed;
             _showingLines = MOBILE_DEFAULT_SHOWING_LINES;
             _backgroundAlpha = MOBILE_BACK_ALPHA;
             _mobileBottomY = bottomY;
+            _mobileTargetHeight = Math.Max(0, targetHeight);
             _hasMobileBottomAnchor = true;
             _hasUnreadWhileCollapsed = false;
             Width = Math.Max(MIN_WIDTH, width);
             X = x;
+            UpdateLayout();
+        }
+
+        /// <summary>
+        /// Sets the expanded height target for mobile chat layout (lines adjust to fit inside).
+        /// </summary>
+        public void SetMobileTargetHeight(int height)
+        {
+            int clamped = Math.Max(0, height);
+            if (_mobileTargetHeight == clamped)
+                return;
+
+            _mobileTargetHeight = clamped;
             UpdateLayout();
         }
 
@@ -915,9 +930,22 @@ namespace Client.Main.Controls.UI
             int newHeight;
             if (_mobileLayoutEnabled)
             {
-                newHeight = _isCollapsed
-                    ? MOBILE_HEADER_HEIGHT
-                    : MOBILE_HEADER_HEIGHT + (int)(_lineHeight * _showingLines) + WND_TOP_BOTTOM_EDGE * 2;
+                if (_isCollapsed)
+                {
+                    newHeight = MOBILE_HEADER_HEIGHT;
+                }
+                else if (_mobileTargetHeight > 0)
+                {
+                    int minBodyHeight = MOBILE_HEADER_HEIGHT + WND_TOP_BOTTOM_EDGE * 2 + (int)MathF.Ceiling(_lineHeight);
+                    newHeight = Math.Max(minBodyHeight, _mobileTargetHeight);
+                    int bodyHeight = Math.Max(0, newHeight - MOBILE_HEADER_HEIGHT - WND_TOP_BOTTOM_EDGE * 2);
+                    _showingLines = Math.Clamp((int)MathF.Floor(bodyHeight / _lineHeight), 1, MAX_SHOWING_LINES);
+                    ClampScrollOffset();
+                }
+                else
+                {
+                    newHeight = MOBILE_HEADER_HEIGHT + (int)(_lineHeight * _showingLines) + WND_TOP_BOTTOM_EDGE * 2;
+                }
             }
             else
             {

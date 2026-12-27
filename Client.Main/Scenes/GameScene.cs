@@ -231,7 +231,7 @@ namespace Client.Main.Scenes
                 }
 
                 var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
-                _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false);
+                _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false, targetHeight: mobileChat.Height);
                 UpdateMobileChatPositions();
 
                 _miniMap = new MiniMapControl(this);
@@ -1152,9 +1152,13 @@ namespace Client.Main.Scenes
             int logBottomY = inputVisible
                 ? layout.BottomY - ChatInputBoxControl.CHATBOX_HEIGHT - 4
                 : layout.BottomY;
+            int logTargetHeight = inputVisible
+                ? Math.Max(ChatLogWindow.MOBILE_HEADER_HEIGHT + 16, layout.Height - ChatInputBoxControl.CHATBOX_HEIGHT - 4)
+                : layout.Height;
 
             if (_chatLog.X != layout.X) _chatLog.X = layout.X;
             _chatLog.SetWidth(layout.Width);
+            _chatLog.SetMobileTargetHeight(logTargetHeight);
             _chatLog.SetBottomAnchor(logBottomY);
         }
 
