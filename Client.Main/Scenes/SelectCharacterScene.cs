@@ -596,9 +596,15 @@ namespace Client.Main.Scenes
                 MuGame.OfflineSaveService?.ApplyToCharacterState(MuGame.Network.GetCharacterState());
                 MuGame.Network.GetCharacterState().Name = characterName;
                 MuGame.Network.GetCharacterState().IsInGame = true;
-                var info = _characters.FirstOrDefault(c => c.Name == characterName);
-                if (info.Name == null) info = _characters.First();
-                MuGame.Instance.ChangeScene(new GameScene(info, _networkManager));
+                _selectedCharacterInfo = _characters.FirstOrDefault(c => c.Name == characterName);
+                if (_selectedCharacterInfo.Value.Name == null)
+                {
+                    _selectedCharacterInfo = _characters.First();
+                }
+                _currentCharacterIndex = _characters.IndexOf(_selectedCharacterInfo.Value);
+                _logger.LogInformation("Offline mode: entering game as character '{CharacterName}'.", characterName);
+                _networkManager.UpdateState(ClientConnectionState.InGame);
+                MuGame.Instance.ChangeScene(new GameScene(_selectedCharacterInfo.Value, _networkManager));
                 return;
             }
             if (_loadingScreen != null && _loadingScreen.Visible)

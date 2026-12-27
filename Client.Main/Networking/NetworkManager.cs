@@ -220,7 +220,9 @@ namespace Client.Main.Networking
             if (_settings.OfflineMode)
             {
                 _logger.LogInformation("OfflineMode is true. Bypassing network connection and initializing offline state.");
-                UpdateState(ClientConnectionState.InGame);
+                // Offline mode starts in character selection, not in-game: keep the state selectable so
+                // character selection is not rejected before the player clicks ENTER GAME.
+                UpdateState(ClientConnectionState.ConnectedToGameServer);
                 var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
                 var c = save.Character;
                 var list = new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>
