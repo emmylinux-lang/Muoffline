@@ -86,6 +86,9 @@ namespace Client.Main
         private Vector2 _lastValidMouseInBackBuffer;
         private int _diagnosticUpdateFrames;
         private int _diagnosticDrawFrames;
+        private readonly StringBuilder _fpsOverlayText = new StringBuilder(16);
+        private int _lastDisplayedFps = -1;
+        private Vector2 _fpsOverlayTextSize;
 
         // Public Instance Properties
         public BaseScene ActiveScene { get; private set; }
@@ -145,7 +148,7 @@ namespace Client.Main
                 _graphics.IsFullScreen = true;
                 _graphics.SynchronizeWithVerticalRetrace = true;
                 IsFixedTimeStep = true;
-                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 30.0);
+                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 60.0);
             }
             else if (Constants.UNLIMITED_FPS)
             {
@@ -678,6 +681,7 @@ namespace Client.Main
                 DrawSceneToMainRenderTarget(gameTime);
                 ApplyPostProcessingEffects();
                 base.Draw(gameTime);
+                DrawFpsOverlay();
             }
             catch (Exception e)
             {
@@ -1061,6 +1065,94 @@ namespace Client.Main
 
             GraphicsManager.Instance.Sprite.Draw(sourceTarget, GraphicsDevice.Viewport.Bounds, Color.White);
             GraphicsManager.Instance.Sprite.End();
+        }
+
+        private void DrawFpsOverlay()
+        {
+            var gd = GraphicsDevice;
+            var gm = GraphicsManager.Instance;
+            var spriteBatch = gm?.Sprite;
+            var font = gm?.Font;
+            var pixel = gm?.Pixel;
+            if (gd == null || gd.IsDisposed || spriteBatch == null || font == null || pixel == null)
+            {
+                return;
+            }
+
+            const float fontScale = 0.48f;
+            const int padX = 6;
+            const int padY = 2;
+
+            double rawFps = FPSCounter.Instance.FPS_AVG > 0
+                ? FPSCounter.Instance.FPS_AVG
+                : FPSCounter.Instance.FPS;
+            if (!double.IsFinite(rawFps))
+            {
+                rawFps = 0;
+            }
+            int fps = Math.Clamp((int)Math.Round(rawFps), 0, 999);
+
+            if (fps != _lastDisplayedFps)
+            {
+                _lastDisplayedFps = fps;
+                _fpsOverlayText.Clear();
+                _fpsOverlayText.Append("FPS ").Append(fps);
+                _fpsOverlayTextSize = font.MeasureString(_fpsOverlayText) * fontScale;
+            }
+
+            int x = 8;
+            int y = 8;
+            if (Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
+            {
+                var virtualSize = UiScaler.VirtualSize;
+                if (ActiveScene is GameScene)
+                {
+                    var statusBounds = Controls.UI.Game.Hud.PlayerStatusHudControl.ComputeMobileBounds(virtualSize);
+                    x = statusBounds.X;
+                    y = statusBounds.Bottom + 4;
+                }
+                else
+                {
+                    var safe = Controls.UI.Mobile.MobileHudMetrics.GetSafeInsets(virtualSize.ToVector2());
+                    x = (int)MathF.Round(safe.Left);
+                    y = (int)MathF.Round(safe.Top);
+                }
+            }
+
+            var bgRect = new Rectangle(
+                x,
+                y,
+                (int)MathF.Ceiling(_fpsOverlayTextSize.X) + padX * 2,
+                (int)MathF.Ceiling(_fpsOverlayTextSize.Y) + padY * 2);
+
+            Color textColor = fps >= 50
+                ? Color.LightGreen
+                : fps >= 30
+                    ? Color.Yellow
+                    : Color.OrangeRed;
+
+            spriteBatch.Begin(
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                null,
+                UiScaler.SpriteTransform);
+
+            spriteBatch.Draw(pixel, bgRect, Color.Black * 0.55f);
+            spriteBatch.DrawString(
+                font,
+                _fpsOverlayText,
+                new Vector2(x + padX, y + padY),
+                textColor,
+                0f,
+                Vector2.Zero,
+                fontScale,
+                SpriteEffects.None,
+                0f);
+
+            spriteBatch.End();
         }
 
         public void ApplyGraphicsConfiguration(GraphicsSettings graphics)
