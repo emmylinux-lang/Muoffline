@@ -118,10 +118,9 @@ namespace Client.Main.Controls.UI.Mobile
             Vector2 viewSize = virtualSize.ToVector2();
             Rectangle miniMapBounds = MiniMapControl.ComputeMobileDockedBounds(virtualSize);
             Rectangle statusBounds = PlayerStatusHudControl.ComputeMobileBounds(virtualSize);
-            Rectangle charBtnBounds = CharacterHudButton.ComputeBounds(virtualSize);
 
             int rightLimit = miniMapBounds.X - GapToMiniMap;
-            int leftLimit = Math.Max(statusBounds.Right, charBtnBounds.Right) + GapFromHpHud;
+            int leftLimit = statusBounds.Right + GapFromHpHud;
             int availWidth = Math.Max(0, rightLimit - leftLimit);
 
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
@@ -172,6 +171,11 @@ namespace Client.Main.Controls.UI.Mobile
             return false;
         }
 
+        /// <summary>
+        /// Optional guard returning true when a modal window should block top menu buttons.
+        /// </summary>
+        public Func<bool> InputBlocked { get; set; }
+
         public override void Update(GameTime gameTime)
         {
             if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
@@ -179,7 +183,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             base.Update(gameTime);
 
-            if (TextFieldControl.ShouldBlockGameTouch)
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
             {
                 for (int i = 0; i < ButtonCount; i++)
                     _wasPressed[i] = false;

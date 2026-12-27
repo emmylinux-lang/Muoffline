@@ -94,6 +94,25 @@ namespace Client.Main.Controls.UI.Game.Hud
         private CharacterClassNumber _lastClass;
         private bool _hasPortraitClass;
 
+        private int? _activeAvatarTouchId;
+        private bool _avatarPressed;
+        private bool _prevMouseLeftDown;
+
+        /// <summary>
+        /// Fired on mobile when the player taps the class avatar box.
+        /// </summary>
+        public event Action? AvatarPressed;
+
+        /// <summary>
+        /// Optional joystick reference so touches owned by the joystick are ignored by the avatar.
+        /// </summary>
+        public Mobile.VirtualJoystickControl? Joystick { get; set; }
+
+        /// <summary>
+        /// Optional guard returning true when a modal window should block tapping the avatar.
+        /// </summary>
+        public Func<bool>? AvatarInputBlocked { get; set; }
+
         public PlayerStatusHudControl(CharacterState characterState)
         {
             _characterState = characterState ?? throw new ArgumentNullException(nameof(characterState));
@@ -130,6 +149,38 @@ namespace Client.Main.Controls.UI.Game.Hud
                 height);
         }
 
+        private static Rectangle ComputeAvatarRect(Rectangle frame, bool isMobile)
+        {
+            float scale = frame.Width / (float)HUD_WIDTH;
+            int pad = isMobile ? Math.Max(3, (int)MathF.Round(PADDING * scale)) : PADDING;
+            int avatarH = isMobile ? Math.Max(20, frame.Height - pad * 2) : AVATAR_SIZE;
+            int avatarW = isMobile
+                ? Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor))
+                : AVATAR_SIZE;
+            return new Rectangle(frame.X + pad, frame.Y + pad, avatarW, avatarH);
+        }
+
+        /// <summary>
+        /// Computes the virtual-space bounding rectangle for the class avatar box on mobile.
+        /// </summary>
+        public static Rectangle ComputeMobileAvatarBounds(Point virtualSize)
+        {
+            return ComputeAvatarRect(ComputeMobileBounds(virtualSize), isMobile: true);
+        }
+
+        /// <summary>
+        /// Returns true if the raw screen coordinate lands inside this HUD frame on mobile.
+        /// </summary>
+        public bool ShouldConsumeScreenPoint(Vector2 screenPoint)
+        {
+            if (!Visible || !Mobile.VirtualJoystickControl.IsSupportedPlatform)
+                return false;
+
+            Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(screenPoint);
+            Rectangle bounds = ComputeMobileBounds(UiScaler.VirtualSize);
+            return bounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
+        }
+
         private void ApplyMobileLayoutIfNeeded()
         {
             if (!Mobile.VirtualJoystickControl.IsSupportedPlatform)
@@ -156,6 +207,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             base.Update(gameTime);
 
             SyncFromState(snap: !_ratiosInitialized);
+            UpdateMobileAvatarTouch();
 
             float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
             float t = MathHelper.Clamp(LERP_SPEED * dt, 0f, 1f);
@@ -169,6 +221,102 @@ namespace Client.Main.Controls.UI.Game.Hud
             _agRatio = MathF.Abs(_agRatio - _agTargetRatio) < 0.001f
                 ? _agTargetRatio
                 : MathHelper.Lerp(_agRatio, _agTargetRatio, t);
+        }
+
+        private void UpdateMobileAvatarTouch()
+        {
+            if (!Visible || !Mobile.VirtualJoystickControl.IsSupportedPlatform)
+            {
+                _activeAvatarTouchId = null;
+                _avatarPressed = false;
+                _prevMouseLeftDown = false;
+                return;
+            }
+
+            var touches = Microsoft.Xna.Framework.Input.Touch.TouchPanel.GetState();
+            var mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
+            bool mouseLeft = mouse.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed;
+
+            if (TextFieldControl.ShouldBlockGameTouch || AvatarInputBlocked?.Invoke() == true)
+            {
+                _activeAvatarTouchId = null;
+                _avatarPressed = false;
+                _prevMouseLeftDown = mouseLeft;
+                return;
+            }
+
+            Rectangle avatarBounds = ComputeMobileAvatarBounds(UiScaler.VirtualSize);
+            int? joystickTouchId = Joystick?.ActiveTouchId;
+            bool held = false;
+            bool fired = false;
+
+            if (touches.Count > 0)
+            {
+                for (int i = 0; i < touches.Count; i++)
+                {
+                    var touch = touches[i];
+                    if (touch.State != Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Pressed &&
+                        touch.State != Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Moved)
+                    {
+                        continue;
+                    }
+
+                    if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
+                        continue;
+
+                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                    if (!avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                        continue;
+
+                    if (_activeAvatarTouchId == touch.Id)
+                    {
+                        held = true;
+                        break;
+                    }
+
+                    if (!_activeAvatarTouchId.HasValue &&
+                        touch.State == Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Pressed)
+                    {
+                        _activeAvatarTouchId = touch.Id;
+                        held = true;
+                        fired = true;
+                        break;
+                    }
+                }
+
+                if (!held)
+                    _activeAvatarTouchId = null;
+
+                _prevMouseLeftDown = false;
+            }
+            else
+            {
+                if (_activeAvatarTouchId.HasValue)
+                    _activeAvatarTouchId = null;
+
+                if (mouseLeft)
+                {
+                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                    if (avatarBounds.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    {
+                        if (!_prevMouseLeftDown)
+                        {
+                            fired = true;
+                            held = true;
+                        }
+                        else if (_avatarPressed)
+                        {
+                            held = true;
+                        }
+                    }
+                }
+
+                _prevMouseLeftDown = mouseLeft;
+            }
+
+            _avatarPressed = held;
+            if (fired)
+                AvatarPressed?.Invoke();
         }
 
         private void SyncFromState(bool snap)
@@ -255,20 +403,16 @@ namespace Client.Main.Controls.UI.Game.Hud
                 Rectangle frame = DisplayRectangle;
                 float scale = frame.Width / (float)HUD_WIDTH;
                 bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
+                var avatarRect = ComputeAvatarRect(frame, isMobile);
                 int pad = isMobile ? Math.Max(3, (int)MathF.Round(PADDING * scale)) : PADDING;
-                int avatarH = isMobile ? Math.Max(20, frame.Height - pad * 2) : AVATAR_SIZE;
-                int avatarW = isMobile
-                    ? Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor))
-                    : AVATAR_SIZE;
                 int barGap = isMobile ? Math.Max(2, (int)MathF.Round(BAR_GAP * scale)) : BAR_GAP;
-                int barH = isMobile ? Math.Max(14, (avatarH - barGap * 2) / 3) : BAR_HEIGHT;
-                int barX = frame.X + pad + avatarW + pad;
+                int barH = isMobile ? Math.Max(14, (avatarRect.Height - barGap * 2) / 3) : BAR_HEIGHT;
+                int barX = avatarRect.Right + pad;
                 int barW = Math.Max(20, frame.Right - pad - barX);
-                int barY = frame.Y + pad + Math.Max(0, (avatarH - (barH * 3 + barGap * 2)) / 2);
+                int barY = frame.Y + pad + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
 
                 DrawFrame(sb, pixel, frame);
 
-                var avatarRect = new Rectangle(frame.X + pad, frame.Y + pad, avatarW, avatarH);
                 DrawAvatarBox(sb, pixel, avatarRect, scale);
 
                 DrawResourceBar(
@@ -327,7 +471,24 @@ namespace Client.Main.Controls.UI.Game.Hud
                 sb.Draw(_portraitTexture, imgRect, Color.White * Alpha);
             }
 
-            UiDrawHelper.DrawBorder(sb, borderRect, Theme.AccentDim * (0.9f * Alpha), 1);
+            if (_avatarPressed)
+            {
+                sb.Draw(pixel, borderRect, Theme.Accent * (0.28f * Alpha));
+            }
+
+            Color borderColor = _avatarPressed
+                ? Theme.Accent * Alpha
+                : Theme.AccentDim * (0.9f * Alpha);
+            UiDrawHelper.DrawBorder(sb, borderRect, borderColor, 1);
+
+            if (Mobile.VirtualJoystickControl.IsSupportedPlatform && _characterState.LevelUpPoints > 0)
+            {
+                int dotH = Math.Max(6, (int)MathF.Round(8f * Math.Max(0.75f, uiScale)));
+                int dotW = Math.Max(6, (int)MathF.Round(dotH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor));
+                var dotRect = new Rectangle(avatarRect.Right - dotW - 2, avatarRect.Y + 2, dotW, dotH);
+                sb.Draw(pixel, new Rectangle(dotRect.X - 1, dotRect.Y - 1, dotRect.Width + 2, dotRect.Height + 2), Color.Black * (0.75f * Alpha));
+                sb.Draw(pixel, dotRect, new Color(255, 168, 42) * Alpha);
+            }
 
             // Level badge anchored cleanly along bottom inside edge of avatar box
             if (_font != null)
@@ -428,11 +589,15 @@ namespace Client.Main.Controls.UI.Game.Hud
             _portraitDevice = gd;
             _lastClass = charClass;
             _hasPortraitClass = true;
+            _portraitTexture = CreatePortraitTexture(gd, charClass, AVATAR_INNER_SIZE);
+        }
 
+        internal static Texture2D CreatePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass, int size = AVATAR_INNER_SIZE)
+        {
             GetClassPalette(charClass, out Color bgCenter, out Color bgEdge, out Color accent);
             int archetype = GetClassArchetype(charClass);
 
-            const int size = AVATAR_INNER_SIZE;
+            size = Math.Max(16, size);
             var pixels = new Color[size * size];
 
             for (int y = 0; y < size; y++)
@@ -589,8 +754,9 @@ namespace Client.Main.Controls.UI.Game.Hud
                 }
             }
 
-            _portraitTexture = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
-            _portraitTexture.SetData(pixels);
+            var texture = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
+            texture.SetData(pixels);
+            return texture;
         }
 
         private static int GetClassArchetype(CharacterClassNumber charClass)

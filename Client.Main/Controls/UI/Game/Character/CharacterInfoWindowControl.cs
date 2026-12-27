@@ -1302,7 +1302,7 @@ namespace Client.Main.Controls.UI.Game.Character
             }
         }
 
-        private static (int min, int max) GetPhysicalDamage(CharacterState state)
+        internal static (int min, int max) GetPhysicalDamage(CharacterState state)
         {
             if (state == null) return (0, 0);
 
@@ -1326,7 +1326,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static (int min, int max) GetMagicalDamage(CharacterState state)
+        internal static (int min, int max) GetMagicalDamage(CharacterState state)
         {
             if (state == null) return (0, 0);
 
@@ -1344,7 +1344,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static int GetDefense(CharacterState state)
+        internal static int GetDefense(CharacterState state)
         {
             if (state == null) return 0;
 
@@ -1370,7 +1370,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static int GetPvPAttackRate(CharacterState state)
+        internal static int GetPvPAttackRate(CharacterState state)
         {
             if (state == null) return 0;
 
@@ -1393,7 +1393,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static int GetPvPDefenseRate(CharacterState state)
+        internal static int GetPvPDefenseRate(CharacterState state)
         {
             if (state == null) return 0;
 
@@ -1416,7 +1416,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static int GetPvMAttackRate(CharacterState state)
+        internal static int GetPvMAttackRate(CharacterState state)
         {
             if (state == null) return 0;
 
@@ -1433,7 +1433,7 @@ namespace Client.Main.Controls.UI.Game.Character
             };
         }
 
-        private static int GetPvMDefenseRate(CharacterState state)
+        internal static int GetPvMDefenseRate(CharacterState state)
         {
             if (state == null) return 0;
 

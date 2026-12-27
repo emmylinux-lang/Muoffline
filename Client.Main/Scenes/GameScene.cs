@@ -44,7 +44,8 @@ namespace Client.Main.Scenes
         private VirtualJoystickControl _virtualJoystick;
         private MobileHudControl _mobileHud;
         private MobileTopMenuControl _mobileTopMenu;
-        private CharacterHudButton _characterHudButton;
+        private MobileCharacterWindow _mobileCharacterWindow;
+        private PlayerStatusHudControl _playerStatusHud;
         private MiniMapControl _miniMap;
         private GameSceneMapController _mapController;
         private MapListControl _mapListControl;
@@ -216,13 +217,17 @@ namespace Client.Main.Scenes
 
             if (VirtualJoystickControl.IsSupportedPlatform)
             {
-                _virtualJoystick = new VirtualJoystickControl();
+                _virtualJoystick = new VirtualJoystickControl
+                {
+                    InputBlocked = IsMobileCharacterModalOpen
+                };
                 Controls.Add(_virtualJoystick);
                 _virtualJoystick.BringToFront();
 
                 _mobileHud = new MobileHudControl
                 {
-                    Joystick = _virtualJoystick
+                    Joystick = _virtualJoystick,
+                    InputBlocked = IsMobileCharacterModalOpen
                 };
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
@@ -251,7 +256,10 @@ namespace Client.Main.Scenes
                 Controls.Add(_miniMap);
                 _miniMap.BringToFront();
 
-                _mobileTopMenu = new MobileTopMenuControl();
+                _mobileTopMenu = new MobileTopMenuControl
+                {
+                    InputBlocked = IsMobileCharacterModalOpen
+                };
                 // Buttons without existing windows are intentionally left as empty handlers.
                 _mobileTopMenu.MailPressed += () => { };
                 _mobileTopMenu.GuildPressed += () => { };
@@ -261,13 +269,9 @@ namespace Client.Main.Scenes
                 Controls.Add(_mobileTopMenu);
                 _mobileTopMenu.BringToFront();
 
-                _characterHudButton = new CharacterHudButton
-                {
-                    Joystick = _virtualJoystick
-                };
-                _characterHudButton.Pressed += OnMobileCharacterPressed;
-                Controls.Add(_characterHudButton);
-                _characterHudButton.BringToFront();
+                _mobileCharacterWindow = new MobileCharacterWindow();
+                _mobileCharacterWindow.SkillPanelRequested += OnCharacterSkillPanelRequested;
+                Controls.Add(_mobileCharacterWindow);
             }
 
 
@@ -301,9 +305,15 @@ namespace Client.Main.Scenes
             _skillController = new GameSceneSkillController(this, _skillQuickSlot, _logger, _duelController.IsDuelAttackTarget);
 
             // Player status HUD (top-left corner: avatar + HP/MP/AG bars)
-            var playerStatusHud = new PlayerStatusHudControl(MuGame.Network.GetCharacterState());
-            Controls.Add(playerStatusHud);
-            playerStatusHud.BringToFront();
+            _playerStatusHud = new PlayerStatusHudControl(MuGame.Network.GetCharacterState());
+            if (VirtualJoystickControl.IsSupportedPlatform)
+            {
+                _playerStatusHud.Joystick = _virtualJoystick;
+                _playerStatusHud.AvatarInputBlocked = IsMobileCharacterModalOpen;
+                _playerStatusHud.AvatarPressed += OnMobileCharacterPressed;
+            }
+            Controls.Add(_playerStatusHud);
+            _playerStatusHud.BringToFront();
 
             // Experience bar (thin full-width bar flush at bottom edge)
             var experienceBar = new ExperienceBarControl(MuGame.Network.GetCharacterState());
@@ -830,12 +840,20 @@ namespace Client.Main.Scenes
             }
         }
 
+        private bool IsMobileCharacterModalOpen() => _mobileCharacterWindow?.Visible == true;
+
         private void OnMobileCharacterPressed()
         {
+            SetMouseInputConsumed();
+            if (_mobileCharacterWindow != null)
+            {
+                _mobileCharacterWindow.Toggle();
+                return;
+            }
+
             if (_characterInfoWindow == null)
                 return;
 
-            SetMouseInputConsumed();
             if (_characterInfoWindow.Visible)
             {
                 _characterInfoWindow.HideWindow();
@@ -1365,6 +1383,9 @@ namespace Client.Main.Scenes
 
         internal bool ShouldBlockWorldTouchForJoystick(Vector2 screenPoint)
         {
+            if (IsMobileCharacterModalOpen())
+                return true;
+
             if (_virtualJoystick != null && _virtualJoystick.ShouldConsumeScreenPoint(screenPoint))
                 return true;
 
@@ -1372,6 +1393,9 @@ namespace Client.Main.Scenes
                 return true;
 
             if (_mobileTopMenu != null && _mobileTopMenu.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+
+            if (_playerStatusHud != null && _playerStatusHud.ShouldConsumeScreenPoint(screenPoint))
                 return true;
 
             if (_miniMap != null && _miniMap.Visible && _miniMap.ContainsScreenPoint(screenPoint))
@@ -1500,7 +1524,14 @@ namespace Client.Main.Scenes
                 ChaosMixControl.Instance?.DrawPickedPreview(sprite, gameTime);
                 TradeControl.Instance?.DrawPickedPreview(sprite, gameTime);
             }
-            _characterInfoWindow?.BringToFront();
+            if (_mobileCharacterWindow?.Visible == true)
+            {
+                _mobileCharacterWindow.BringToFront();
+            }
+            else
+            {
+                _characterInfoWindow?.BringToFront();
+            }
         }
 
         private new void DrawBackground()
@@ -1592,9 +1623,13 @@ namespace Client.Main.Scenes
             {
                 _characterInfoWindow.SkillPanelRequested -= OnCharacterSkillPanelRequested;
             }
-            if (_characterHudButton != null)
+            if (_mobileCharacterWindow != null)
             {
-                _characterHudButton.Pressed -= OnMobileCharacterPressed;
+                _mobileCharacterWindow.SkillPanelRequested -= OnCharacterSkillPanelRequested;
+            }
+            if (_playerStatusHud != null)
+            {
+                _playerStatusHud.AvatarPressed -= OnMobileCharacterPressed;
             }
             if (_skillSelectionPanel != null)
             {

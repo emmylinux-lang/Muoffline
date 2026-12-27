@@ -160,13 +160,18 @@ namespace Client.Main.Controls.UI.Mobile
         }
 
         /// <summary>
+        /// Optional guard returning true when a modal window should block joystick input.
+        /// </summary>
+        public Func<bool> InputBlocked { get; set; }
+
+        /// <summary>
         /// Updates multi-touch state using <see cref="TouchPanel.GetState"/> and tracks the owning <see cref="TouchLocation.Id"/>.
         /// </summary>
         public void ProcessTouchInput()
         {
             _lastTouchStartedInside = false;
 
-            if (!Visible || !IsSupportedPlatform || TextFieldControl.ShouldBlockGameTouch)
+            if (!Visible || !IsSupportedPlatform || TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
             {
                 Reset();
                 return;

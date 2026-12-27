@@ -615,6 +615,11 @@ using Client.Main.Helpers;
             }
         }
 
+        /// <summary>
+        /// Optional guard returning true when a modal window should block mobile HUD buttons.
+        /// </summary>
+        public Func<bool> InputBlocked { get; set; }
+
         public override void Update(GameTime gameTime)
         {
             if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
@@ -622,7 +627,7 @@ using Client.Main.Helpers;
 
             base.Update(gameTime);
 
-            if (TextFieldControl.ShouldBlockGameTouch)
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
             {
                 _activeAtkTouchId = null;
                 _isAttacking = false;
