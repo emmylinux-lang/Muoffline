@@ -25,14 +25,49 @@ namespace Client.Main.Core.Utilities
         }
 
         /// <summary>
-        /// Loads skill_eng.bmd from an embedded resource and builds the definition table.
+        /// Loads skill.bmd (or skill_eng.bmd fallback) from DataPath and builds the definition table.
         /// </summary>
         private static async Task<Dictionary<int, SkillBMD>> InitializeSkillData()
         {
-            var skillPath = Path.Combine(Constants.DataPath, "Local", "skill.bmd");
+            string[] candidates =
+            {
+                Path.Combine(Constants.DataPath, "Local", "skill.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "Skill.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "Eng", "skill_eng.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "Eng", "Skill_eng.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "Eng", "skill.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "skill_eng.bmd"),
+                Path.Combine(Constants.DataPath, "Local", "Skill_eng.bmd")
+            };
+
+            string? resolvedPath = null;
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i]))
+                {
+                    resolvedPath = candidates[i];
+                    break;
+                }
+            }
+
+            if (resolvedPath == null)
+            {
+                string localDir = Path.Combine(Constants.DataPath, "Local");
+                if (Directory.Exists(localDir))
+                {
+                    resolvedPath = Directory.EnumerateFiles(localDir, "*skill*.bmd", SearchOption.AllDirectories).FirstOrDefault();
+                }
+            }
+
+            if (resolvedPath == null)
+            {
+                _logger?.LogWarning("Skill BMD file not found under {DataPath}/Local.", Constants.DataPath);
+                return [];
+            }
+
             var reader = new SkillBMDReader();
-            var skills = await reader.Load(skillPath);
-            _logger?.LogInformation($"Loaded {skills.Count} skills from skill_eng.bmd");
+            var skills = await reader.Load(resolvedPath);
+            _logger?.LogInformation("Loaded {Count} skills from {Path}", skills.Count, resolvedPath);
             return skills;
         }
 

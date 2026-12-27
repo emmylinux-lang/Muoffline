@@ -227,9 +227,30 @@ namespace Client.Main.Scenes
                     UpdateProgress(p =>
                     {
                         p.StatusText = "Offline mode active – loading character...";
+                        p.Progress = 0.6f;
+                    });
+                    try
+                    {
+                        await GateDataManager.Instance.LoadData();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[LoadScene] GateDataManager load failed in offline mode: {ex.Message}");
+                    }
+                    try
+                    {
+                        await SkillDatabase.Initialize();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[LoadScene] SkillDatabase load failed in offline mode: {ex.Message}");
+                    }
+                    UpdateProgress(p =>
+                    {
+                        p.StatusText = "Offline mode active – loading character...";
                         p.Progress = 1f;
                     });
-                    await Task.Delay(400, ct);
+                    await Task.Delay(250, ct);
                     var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
                     var c = save.Character;
                     var list = new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>

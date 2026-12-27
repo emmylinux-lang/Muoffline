@@ -902,7 +902,10 @@ namespace Client.Main.Scenes
                 }
 
                 _pendingMobileSkillSlotIndex = globalIndex;
+                if (_chatInput?.Visible == true)
+                    _chatInput.Hide();
                 _skillSelectionPanel.Open(charState);
+                _skillSelectionPanel.BringToFront();
                 return;
             }
 
@@ -916,11 +919,14 @@ namespace Client.Main.Scenes
             }
         }
 
-        private bool IsMobileCharacterModalOpen() => _mobileCharacterWindow?.Visible == true;
+        private bool IsMobileCharacterModalOpen()
+            => _mobileCharacterWindow?.Visible == true || _skillSelectionPanel?.Visible == true;
 
         private void OnMobileCharacterPressed()
         {
             SetMouseInputConsumed();
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
             if (_mobileCharacterWindow != null)
             {
                 _mobileCharacterWindow.Toggle();
@@ -947,6 +953,8 @@ namespace Client.Main.Scenes
                 return;
 
             SetMouseInputConsumed();
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
             if (_mobileHud != null)
             {
                 if (_skillSelectionPanel.Visible)
