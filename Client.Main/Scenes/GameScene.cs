@@ -45,6 +45,8 @@ namespace Client.Main.Scenes
         private MobileHudControl _mobileHud;
         private MobileTopMenuControl _mobileTopMenu;
         private MobileCharacterWindow _mobileCharacterWindow;
+        private MobileInventoryPanel _mobileInventoryPanel;
+        private MobileMapWarpDropdown _mobileMapWarpDropdown;
         private Client.Main.Controls.UI.Mobile.IMobileHudActionService _mobileHudActions;
         private PlayerStatusHudControl _playerStatusHud;
         private MiniMapControl _miniMap;
@@ -284,6 +286,7 @@ namespace Client.Main.Scenes
                 _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false, targetHeight: mobileChat.Height);
                 _chatLog.InputBlocked = IsMobileCharacterModalOpen;
                 _chatLog.ChatBodyPressed += OnMobileChatBodyPressed;
+                _chatLog.WhisperTargetRequested += StartWhisperToPlayer;
                 UpdateMobileChatPositions();
 
                 _miniMap = new MiniMapControl(this)
@@ -316,9 +319,25 @@ namespace Client.Main.Scenes
                 Controls.Add(_mobileTopMenu);
                 _mobileTopMenu.BringToFront();
 
+                _mobileMapWarpDropdown = new MobileMapWarpDropdown();
+                _mobileMapWarpDropdown.SetHeaderRectProvider(() => MiniMapControl.ComputeMobileDockedLayout(UiScaler.VirtualSize).HeaderRect);
+                _mobileMapWarpDropdown.MapSelected += OnMobileMapWarpSelected;
+                _mobileMapWarpDropdown.MapBlocked += msg =>
+                {
+                    SetMouseInputConsumed();
+                    ShowMobileNotice(msg, new Color(255, 160, 120), logToChat: false);
+                };
+                _mobileMapWarpDropdown.Closed += SyncMobileMapDropdownState;
+                Controls.Add(_mobileMapWarpDropdown);
+
                 _mobileCharacterWindow = new MobileCharacterWindow(_inventoryControl);
                 _mobileCharacterWindow.SkillPanelRequested += OnCharacterSkillPanelRequested;
                 Controls.Add(_mobileCharacterWindow);
+
+                _mobileInventoryPanel = new MobileInventoryPanel(_inventoryControl);
+                _mobileInventoryPanel.Closed += SyncMobileInventoryVisibility;
+                _mobileInventoryPanel.NoticeRequested += (msg, color) => ShowMobileNotice(msg, color, logToChat: false);
+                Controls.Add(_mobileInventoryPanel);
             }
 
 
@@ -704,6 +723,10 @@ namespace Client.Main.Scenes
         // ─────────────────────────── Update Loop ───────────────────────────
         public override void Update(GameTime gameTime)
         {
+            MobileInputGuard.BeginFrame(
+                MuGame.Instance != null ? MuGame.Instance.Touch : default,
+                Mouse.GetState().LeftButton == ButtonState.Pressed);
+
             if (_mapController?.IsChangingWorld == true)
             {
                 _virtualJoystick?.Reset();
@@ -722,8 +745,7 @@ namespace Client.Main.Scenes
             {
                 _mobileTopMenu.SettingsActive = _pauseMenu?.Visible == true;
                 _mobileTopMenu.InventoryActive =
-                    (_mobileCharacterWindow?.Visible == true &&
-                     _mobileCharacterWindow.ActiveTab == MobileCharacterWindow.CharacterTab.Character) ||
+                    _mobileInventoryPanel?.Visible == true ||
                     _inventoryControl?.Visible == true;
                 _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
                 _mobileTopMenu.HelperActive = _mobileHelperEnabled;
@@ -927,6 +949,10 @@ namespace Client.Main.Scenes
             SetMouseInputConsumed();
             if (_chatInput?.Visible == true)
                 _chatInput.Hide();
+            if (_mobileMapWarpDropdown?.Visible == true)
+                _mobileMapWarpDropdown.Close();
+            if (_mobileInventoryPanel?.Visible == true)
+                _mobileInventoryPanel.HidePanel();
             if (_mobileCharacterWindow != null)
             {
                 _mobileCharacterWindow.Toggle();
@@ -1507,12 +1533,143 @@ namespace Client.Main.Scenes
 
         private void OnMobileMapHeaderPressed()
         {
-            if (IsMobileCharacterModalOpen() || _moveCommandWindow == null)
+            if (IsMobileCharacterModalOpen() || _mobileInventoryPanel?.Visible == true)
                 return;
 
             SetMouseInputConsumed();
-            _moveCommandWindow.ToggleVisibility();
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            if (_mobileMapWarpDropdown != null)
+            {
+                _mobileMapWarpDropdown.Toggle();
+                SyncMobileMapDropdownState();
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                return;
+            }
+
+            if (_moveCommandWindow != null)
+            {
+                _moveCommandWindow.ToggleVisibility();
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            }
+        }
+
+        private void SyncMobileMapDropdownState()
+        {
+            if (_miniMap != null)
+                _miniMap.IsWarpDropdownOpen = _mobileMapWarpDropdown?.Visible == true;
+        }
+
+        private void SyncMobileInventoryVisibility()
+        {
+            bool bagOpen = _mobileInventoryPanel?.Visible == true;
+            bool hudEnabled = _mobileTopMenu?.TopToggleOn ?? true;
+            if (_mobileTopMenu != null)
+                _mobileTopMenu.RightMenuVisible = !bagOpen;
+            if (_miniMap != null)
+                _miniMap.Visible = !bagOpen && hudEnabled;
+            if (_mobileHud != null)
+                _mobileHud.CombatClusterVisible = !bagOpen;
+            if (bagOpen && _mobileMapWarpDropdown?.Visible == true)
+                _mobileMapWarpDropdown.Close();
+        }
+
+        private async void OnMobileMapWarpSelected(MoveCommandInfo info)
+        {
+            if (MuGame.AppSettings?.OfflineMode != true)
+            {
+                // Online mode: server validates level/Zen/state and deducts Zen.
+                OnMapWarpRequested(info.Index, info.DisplayName);
+                return;
+            }
+
+            var state = MuGame.Network?.GetCharacterState();
+            if (state == null)
+            {
+                ShowMobileNotice("Không tìm thấy dữ liệu nhân vật.", new Color(255, 134, 120), logToChat: false);
+                return;
+            }
+
+            int reqLv = MobileMapWarpDropdown.GetEffectiveRequiredLevel(info, state);
+            if (state.Level < reqLv)
+            {
+                ShowMobileNotice($"Cần tối thiểu Lv {reqLv} (hiện tại Lv {state.Level}).", new Color(255, 160, 120), logToChat: false);
+                return;
+            }
+
+            if (state.InventoryZen < info.RequiredZen)
+            {
+                ShowMobileNotice($"Không đủ Zen để dịch chuyển tới {info.DisplayName}.", new Color(255, 160, 120), logToChat: false);
+                return;
+            }
+
+            Type worldType = ResolveOfflineWorldType(info);
+            if (worldType == null)
+            {
+                ShowMobileNotice($"Chưa hỗ trợ bản đồ {info.DisplayName} ở chế độ Offline (chưa trừ Zen).", new Color(255, 220, 120), logToChat: false);
+                return;
+            }
+
+            try
+            {
+                await ChangeMap(worldType);
+                // Deduct Zen ONLY after map load succeeded.
+                uint newZen = state.InventoryZen >= (uint)info.RequiredZen
+                    ? state.InventoryZen - (uint)info.RequiredZen
+                    : 0u;
+                state.UpdateInventoryZen(newZen);
+                MuGame.OfflineSaveService?.RequestAutoSave(state);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Offline warp to {Map} failed.", info.DisplayName);
+                ShowMobileNotice($"Dịch chuyển thất bại tới {info.DisplayName} (chưa trừ Zen).", new Color(255, 134, 120), logToChat: false);
+            }
+        }
+
+        private static Type ResolveOfflineWorldType(MoveCommandInfo info)
+        {
+            static string Normalize(string s)
+            {
+                if (string.IsNullOrWhiteSpace(s))
+                    return string.Empty;
+                return s.Replace(" ", string.Empty).Replace("_", string.Empty).Trim().ToLowerInvariant();
+            }
+
+            static string StripTrailingDigits(string s)
+            {
+                int end = s.Length;
+                while (end > 0 && char.IsDigit(s[end - 1]))
+                    end--;
+                return end > 0 ? s.Substring(0, end) : s;
+            }
+
+            string nDisplay = Normalize(info.DisplayName);
+            string nServer = Normalize(info.ServerMapName);
+            string nDisplayBase = StripTrailingDigits(nDisplay);
+            string nServerBase = StripTrailingDigits(nServer);
+
+            var asm = typeof(GameScene).Assembly;
+            Type baseMatch = null;
+            foreach (var type in asm.GetTypes())
+            {
+                if (type.IsAbstract || !typeof(WalkableWorldControl).IsAssignableFrom(type))
+                    continue;
+
+                var attr = type.GetCustomAttribute<WorldInfoAttribute>();
+                if (attr == null)
+                    continue;
+
+                string nAttr = Normalize(attr.DisplayName);
+                if (!string.IsNullOrEmpty(nAttr) && (nAttr == nDisplay || nAttr == nServer))
+                    return type;
+
+                if (baseMatch == null && !string.IsNullOrEmpty(nAttr) &&
+                    (nAttr == nDisplayBase || nAttr == nServerBase))
+                {
+                    baseMatch = type;
+                }
+            }
+
+            return baseMatch;
         }
 
         private void OnMobileBatteryPressed()
@@ -1555,6 +1712,7 @@ namespace Client.Main.Scenes
             {
                 _chatInput.Hide();
             }
+            SyncMobileInventoryVisibility();
 
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
@@ -1622,9 +1780,14 @@ namespace Client.Main.Scenes
         private void OnMobileInventoryPressed()
         {
             SetMouseInputConsumed();
-            if (_mobileCharacterWindow != null)
+            if (_mobileInventoryPanel != null)
             {
-                _mobileCharacterWindow.ToggleTab(MobileCharacterWindow.CharacterTab.Character);
+                if (_mobileCharacterWindow?.Visible == true)
+                    _mobileCharacterWindow.HideWindow();
+                if (_mobileMapWarpDropdown?.Visible == true)
+                    _mobileMapWarpDropdown.Close();
+                _mobileInventoryPanel.Toggle();
+                SyncMobileInventoryVisibility();
                 return;
             }
 
@@ -1671,7 +1834,13 @@ namespace Client.Main.Scenes
 
         internal bool ShouldBlockWorldTouchForJoystick(Vector2 screenPoint)
         {
-            if (IsMobileCharacterModalOpen() || _pauseMenu?.Visible == true)
+            if (MobileInputGuard.IsFrameConsumed || MobileInputGuard.IsMouseBlocked)
+                return true;
+
+            if (IsMobileCharacterModalOpen() || _pauseMenu?.Visible == true || _mobileMapWarpDropdown?.Visible == true)
+                return true;
+
+            if (_mobileInventoryPanel != null && _mobileInventoryPanel.Visible && _mobileInventoryPanel.ContainsScreenPoint(screenPoint))
                 return true;
 
             if (_virtualJoystick != null && _virtualJoystick.ShouldConsumeScreenPoint(screenPoint))
@@ -1963,9 +2132,19 @@ namespace Client.Main.Scenes
                     _mobileTopMenu.TopToggleChanged -= OnMobileHudToggleChanged;
                 }
             }
+            if (_mobileMapWarpDropdown != null)
+            {
+                _mobileMapWarpDropdown.MapSelected -= OnMobileMapWarpSelected;
+                _mobileMapWarpDropdown.Closed -= SyncMobileMapDropdownState;
+            }
+            if (_mobileInventoryPanel != null)
+            {
+                _mobileInventoryPanel.Closed -= SyncMobileInventoryVisibility;
+            }
             if (_chatLog != null)
             {
                 _chatLog.ChatBodyPressed -= OnMobileChatBodyPressed;
+                _chatLog.WhisperTargetRequested -= StartWhisperToPlayer;
             }
             base.Dispose();
         }
