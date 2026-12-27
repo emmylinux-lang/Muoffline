@@ -247,6 +247,13 @@ namespace Client.Main.Scenes
             _skillQuickSlot.SetSelectionPanel(_skillSelectionPanel); // Connect panel
             Controls.Add(_skillQuickSlot);
             _skillQuickSlot.BringToFront();
+            if (VirtualJoystickControl.IsSupportedPlatform)
+            {
+                // Mobile HUD replaces the bottom-center SkillQuickSlot; keep it non-interactive
+                // so the invisible box does not intercept taps over the chat log or chat input.
+                _skillQuickSlot.Visible = false;
+                _skillQuickSlot.Interactive = false;
+            }
             _skillController = new GameSceneSkillController(this, _skillQuickSlot, _logger, _duelController.IsDuelAttackTarget);
 
             // Player status HUD (top-left corner: avatar + HP/MP/AG bars)
@@ -730,7 +737,7 @@ namespace Client.Main.Scenes
 
             if (_chatInput != null)
             {
-                int inputX = (UiScaler.VirtualSize.X - ChatInputBoxControl.CHATBOX_WIDTH) / 2;
+                int inputX = layout.X + (layout.Width - ChatInputBoxControl.CHATBOX_WIDTH) / 2;
                 int inputY = layout.BottomY - ChatInputBoxControl.CHATBOX_HEIGHT;
                 if (_chatInput.X != inputX) _chatInput.X = inputX;
                 if (_chatInput.Y != inputY) _chatInput.Y = inputY;
