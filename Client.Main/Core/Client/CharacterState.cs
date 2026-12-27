@@ -89,7 +89,7 @@ namespace Client.Main.Core.Client
         // Level and Experience Information
         public ushort Level { get; set; } = 1;
         public ulong Experience { get; set; } = 0;
-        public ulong ExperienceForNextLevel { get; set; } = 1;
+        public ulong ExperienceForNextLevel { get; set; } = 100;
         public ushort LevelUpPoints { get; set; } = 0;
         public ushort MasterLevel { get; set; } = 0;
         public ulong MasterExperience { get; set; } = 0;
@@ -1165,15 +1165,46 @@ namespace Client.Main.Core.Client
         }
 
         /// <summary>
+        /// Computes the standard MU Online cumulative EXP threshold required to reach <paramref name="targetLevel"/>.
+        /// Returns 0 for level 0 or 1.
+        /// </summary>
+        public static ulong CalculateCumulativeExpForLevel(int targetLevel)
+        {
+            if (targetLevel <= 1)
+                return 0UL;
+
+            ulong prev = (ulong)(targetLevel - 1);
+            ulong exp = (prev + 9UL) * prev * prev * 10UL;
+            if (targetLevel > 256)
+            {
+                ulong extra = (ulong)(targetLevel - 256);
+                exp += (extra + 9UL) * extra * extra * 1000UL;
+            }
+
+            return exp;
+        }
+
+        /// <summary>
+        /// Computes the standard MU Online cumulative EXP threshold needed to advance past <paramref name="currentLevel"/>.
+        /// </summary>
+        public static ulong CalculateExperienceForNextLevel(ushort currentLevel)
+        {
+            int nextLevel = Math.Max(2, currentLevel + 1);
+            return Math.Max(100UL, CalculateCumulativeExpForLevel(nextLevel));
+        }
+
+        /// <summary>
         /// Updates the character's level, experience, and level up points.
         /// </summary>
         public void UpdateLevelAndExperience(ushort level, ulong currentExperience, ulong nextLevelExperience, ushort levelUpPoints)
         {
             Level = level;
             Experience = currentExperience;
-            ExperienceForNextLevel = Math.Max(1, nextLevelExperience);
+            ExperienceForNextLevel = nextLevelExperience > 1UL
+                ? nextLevelExperience
+                : CalculateExperienceForNextLevel(level);
             LevelUpPoints = levelUpPoints;
-            _logger.LogInformation("Level and experience updated. Level: {Level}, Exp: {Experience}, Next Level Exp: {NextLevelExperience}, LevelUpPoints: {LevelUpPoints}", level, currentExperience, nextLevelExperience, levelUpPoints);
+            _logger.LogInformation("Level and experience updated. Level: {Level}, Exp: {Experience}, Next Level Exp: {NextLevelExperience}, LevelUpPoints: {LevelUpPoints}", level, currentExperience, ExperienceForNextLevel, levelUpPoints);
         }
 
         /// <summary>

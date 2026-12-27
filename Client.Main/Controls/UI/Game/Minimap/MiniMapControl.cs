@@ -139,6 +139,9 @@ namespace Client.Main.Controls.UI.Game
         private string _headerMapName = string.Empty;
         private string _headerCoordsText = "--, --";
         private string _headerTitleText = "Map (--, --)";
+        private SpriteFont _cachedHeaderFont;
+        private Vector2 _headerTitleRawSize;
+        private bool _headerTitleSizeDirty = true;
 
         // --- References ---
         private GameScene _gameScene; // Reference to the main game scene
@@ -657,6 +660,7 @@ namespace Client.Main.Controls.UI.Game
             if (changed)
             {
                 _headerTitleText = $"{_headerMapName} ({_headerCoordsText})";
+                _headerTitleSizeDirty = true;
             }
         }
 
@@ -800,24 +804,41 @@ namespace Client.Main.Controls.UI.Game
             if (_mobileDockedMode)
             {
                 UpdateHeaderState();
-                DrawMobileHeader(spriteBatch);
-            }
+                MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize);
+                EnsureMobileUiTextures(GraphicsManager.Instance?.GraphicsDevice);
 
-            // Draw Map Content
-            DrawMap(spriteBatch);
-
-            // Draw Player Marker on top of map content
-            DrawPlayerMarker(spriteBatch);
-
-            // Draw Frame around the map area
-            if (_mobileDockedMode)
-            {
-                DrawMobileMapFrame(spriteBatch);
-                DrawMobileZoomButtons(spriteBatch);
+                using (new SpriteBatchScope(
+                    spriteBatch,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.LinearClamp,
+                    DepthStencilState.None,
+                    RasterizerState.CullNone,
+                    transform: UiScaler.SpriteTransform))
+                {
+                    DrawMobileHeader(spriteBatch, in layout);
+                    DrawMap(spriteBatch, layout.MapRect);
+                    DrawPlayerMarker(spriteBatch, layout.MapRect);
+                    DrawMobileMapFrame(spriteBatch, layout.MapRect);
+                    DrawMobileZoomButtons(spriteBatch, in layout);
+                }
             }
             else
             {
-                DrawFrame(spriteBatch);
+                Rectangle destRect = GetMapScreenRect();
+                using (new SpriteBatchScope(
+                    spriteBatch,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.LinearClamp,
+                    DepthStencilState.None,
+                    RasterizerState.CullNone,
+                    transform: UiScaler.SpriteTransform))
+                {
+                    DrawMap(spriteBatch, destRect);
+                    DrawPlayerMarker(spriteBatch, destRect);
+                    DrawFrame(spriteBatch);
+                }
                 base.Draw(gameTime);
             }
         }
@@ -933,108 +954,80 @@ namespace Client.Main.Controls.UI.Game
             return texture;
         }
 
-        private void DrawMobileHeader(SpriteBatch spriteBatch)
+        private void DrawMobileHeader(SpriteBatch spriteBatch, in MobileDockedLayout layout)
         {
-            GraphicsDevice gd = GraphicsManager.Instance?.GraphicsDevice;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
             SpriteFont font = GraphicsManager.Instance.Font;
             if (pixel == null)
                 return;
 
-            EnsureMobileUiTextures(gd);
-
-            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
             float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
-            Rectangle headerRect = ComputeMobileDockedLayout(UiScaler.VirtualSize).HeaderRect;
+            Rectangle headerRect = layout.HeaderRect;
 
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                transform: UiScaler.SpriteTransform))
+            spriteBatch.Draw(pixel, headerRect, MobileTheme.HeaderBg);
+            UiDrawHelper.DrawBorder(spriteBatch, headerRect, MobileTheme.HeaderBorder, 1);
+
+            if (font != null)
             {
-                spriteBatch.Draw(pixel, headerRect, MobileTheme.HeaderBg);
-                UiDrawHelper.DrawBorder(spriteBatch, headerRect, MobileTheme.HeaderBorder, 1);
-
-                if (font != null)
+                if (_headerTitleSizeDirty || !ReferenceEquals(_cachedHeaderFont, font))
                 {
-                    float padX = MathF.Max(4f, headerRect.Width * (MOBILE_HEADER_PAD_X / Mobile.MobileHudMetrics.MiniMapRefWidth));
-                    float triGap = MathF.Max(3f, headerRect.Width * (MOBILE_TRIANGLE_GAP / Mobile.MobileHudMetrics.MiniMapRefWidth));
-                    float triH = MathF.Max(8f, headerRect.Height * 0.24f);
-                    float triW = triH * y2x;
+                    _cachedHeaderFont = font;
+                    _headerTitleRawSize = font.MeasureString(_headerTitleText);
+                    _headerTitleSizeDirty = false;
+                }
 
-                    float baseScale = MOBILE_HEADER_TEXT_SCALE_REF * (headerRect.Height / Mobile.MobileHudMetrics.MiniMapHeaderRefHeight);
-                    Vector2 rawSize = font.MeasureString(_headerTitleText);
-                    float maxTextW = MathF.Max(16f, headerRect.Width - padX * 2f - triGap - triW);
-                    float maxTextH = MathF.Max(10f, headerRect.Height * 0.72f);
-                    float textScale = MathF.Min(
-                        baseScale,
-                        MathF.Min(maxTextW / MathF.Max(rawSize.X, 1f), maxTextH / MathF.Max(rawSize.Y, 1f)));
+                float padX = MathF.Max(4f, headerRect.Width * (MOBILE_HEADER_PAD_X / Mobile.MobileHudMetrics.MiniMapRefWidth));
+                float triGap = MathF.Max(3f, headerRect.Width * (MOBILE_TRIANGLE_GAP / Mobile.MobileHudMetrics.MiniMapRefWidth));
+                float triH = MathF.Max(8f, headerRect.Height * 0.24f);
+                float triW = triH * y2x;
 
-                    Vector2 textSize = rawSize * textScale;
-                    float totalContentW = textSize.X + triGap + triW;
-                    float startX = headerRect.X + (headerRect.Width - totalContentW) * 0.5f;
-                    Vector2 textPos = new(
-                        startX,
-                        headerRect.Y + (headerRect.Height - textSize.Y) * 0.5f);
+                float baseScale = MOBILE_HEADER_TEXT_SCALE_REF * (headerRect.Height / Mobile.MobileHudMetrics.MiniMapHeaderRefHeight);
+                Vector2 rawSize = _headerTitleRawSize;
+                float maxTextW = MathF.Max(16f, headerRect.Width - padX * 2f - triGap - triW);
+                float maxTextH = MathF.Max(10f, headerRect.Height * 0.72f);
+                float textScale = MathF.Min(
+                    baseScale,
+                    MathF.Min(maxTextW / MathF.Max(rawSize.X, 1f), maxTextH / MathF.Max(rawSize.Y, 1f)));
 
-                    spriteBatch.DrawString(font, _headerTitleText, textPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
-                    spriteBatch.DrawString(font, _headerTitleText, textPos, MobileTheme.TextWhite, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                Vector2 textSize = rawSize * textScale;
+                float totalContentW = textSize.X + triGap + triW;
+                float startX = headerRect.X + (headerRect.Width - totalContentW) * 0.5f;
+                Vector2 textPos = new(
+                    startX,
+                    headerRect.Y + (headerRect.Height - textSize.Y) * 0.5f);
 
-                    if (_cachedDownTriangleTexture != null)
-                    {
-                        var triRect = new Rectangle(
-                            (int)MathF.Round(startX + textSize.X + triGap),
-                            (int)MathF.Round(headerRect.Y + (headerRect.Height - triH) * 0.5f + 1f),
-                            Math.Max(6, (int)MathF.Round(triW)),
-                            Math.Max(6, (int)MathF.Round(triH)));
-                        spriteBatch.Draw(_cachedDownTriangleTexture, triRect, MobileTheme.TextWhite);
-                    }
+                spriteBatch.DrawString(font, _headerTitleText, textPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, _headerTitleText, textPos, MobileTheme.TextWhite, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+
+                if (_cachedDownTriangleTexture != null)
+                {
+                    var triRect = new Rectangle(
+                        (int)MathF.Round(startX + textSize.X + triGap),
+                        (int)MathF.Round(headerRect.Y + (headerRect.Height - triH) * 0.5f + 1f),
+                        Math.Max(6, (int)MathF.Round(triW)),
+                        Math.Max(6, (int)MathF.Round(triH)));
+                    spriteBatch.Draw(_cachedDownTriangleTexture, triRect, MobileTheme.TextWhite);
                 }
             }
         }
 
-        private void DrawMobileMapFrame(SpriteBatch spriteBatch)
+        private void DrawMobileMapFrame(SpriteBatch spriteBatch, Rectangle mapRect)
         {
             Texture2D pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null)
                 return;
 
-            Rectangle mapRect = GetMapScreenRect();
-
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.PointClamp,
-                DepthStencilState.None,
-                transform: UiScaler.SpriteTransform))
-            {
-                UiDrawHelper.DrawBorder(spriteBatch, mapRect, MobileTheme.MapBorder, 1);
-            }
+            UiDrawHelper.DrawBorder(spriteBatch, mapRect, MobileTheme.MapBorder, 1);
         }
 
-        private void DrawMobileZoomButtons(SpriteBatch spriteBatch)
+        private void DrawMobileZoomButtons(SpriteBatch spriteBatch, in MobileDockedLayout layout)
         {
             Texture2D pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null)
                 return;
 
-            MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize);
-
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.PointClamp,
-                DepthStencilState.None,
-                transform: UiScaler.SpriteTransform))
-            {
-                DrawZoomButton(spriteBatch, pixel, layout.ZoomOutRect, isPlus: false, _wasZoomOutPressed);
-                DrawZoomButton(spriteBatch, pixel, layout.ZoomInRect, isPlus: true, _wasZoomInPressed);
-            }
+            DrawZoomButton(spriteBatch, pixel, layout.ZoomOutRect, isPlus: false, _wasZoomOutPressed);
+            DrawZoomButton(spriteBatch, pixel, layout.ZoomInRect, isPlus: true, _wasZoomInPressed);
         }
 
         private static void DrawZoomButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool isPlus, bool pressed)
@@ -1065,32 +1058,21 @@ namespace Client.Main.Controls.UI.Game
             if (pixel == null)
                 return;
 
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.PointClamp,
-                DepthStencilState.None,
-                transform: UiScaler.SpriteTransform))
-            {
-                spriteBatch.Draw(pixel, destRect, MobileTheme.MapBg);
+            spriteBatch.Draw(pixel, destRect, MobileTheme.MapBg);
 
-                // Subtle radar grid lines only while terrain data is still loading.
-                const int divisions = 4;
-                for (int i = 1; i < divisions; i++)
-                {
-                    int gx = destRect.X + (destRect.Width * i) / divisions;
-                    int gy = destRect.Y + (destRect.Height * i) / divisions;
-                    spriteBatch.Draw(pixel, new Rectangle(gx, destRect.Y, 1, destRect.Height), MobileTheme.MapGridLine);
-                    spriteBatch.Draw(pixel, new Rectangle(destRect.X, gy, destRect.Width, 1), MobileTheme.MapGridLine);
-                }
+            // Subtle radar grid lines only while terrain data is still loading.
+            const int divisions = 4;
+            for (int i = 1; i < divisions; i++)
+            {
+                int gx = destRect.X + (destRect.Width * i) / divisions;
+                int gy = destRect.Y + (destRect.Height * i) / divisions;
+                spriteBatch.Draw(pixel, new Rectangle(gx, destRect.Y, 1, destRect.Height), MobileTheme.MapGridLine);
+                spriteBatch.Draw(pixel, new Rectangle(destRect.X, gy, destRect.Width, 1), MobileTheme.MapGridLine);
             }
         }
 
-        private void DrawMap(SpriteBatch spriteBatch)
+        private void DrawMap(SpriteBatch spriteBatch, Rectangle destRect)
         {
-            Rectangle destRect = GetMapScreenRect();
-
             // Safely get the Walker
             if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 || !(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
             {
@@ -1101,16 +1083,7 @@ namespace Client.Main.Controls.UI.Game
                 }
                 else
                 {
-                    using (new SpriteBatchScope(
-                        spriteBatch,
-                        SpriteSortMode.Deferred,
-                        BlendState.AlphaBlend,
-                        SamplerState.PointClamp,
-                        DepthStencilState.None,
-                        transform: UiScaler.SpriteTransform))
-                    {
-                        spriteBatch.Draw(GraphicsManager.Instance.Pixel, destRect, Color.DarkSlateGray);
-                    }
+                    spriteBatch.Draw(GraphicsManager.Instance.Pixel, destRect, Color.DarkSlateGray);
                 }
                 return;
             }
@@ -1163,21 +1136,11 @@ namespace Client.Main.Controls.UI.Game
             float rotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);
 
             // 6. Draw the map texture
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.Opaque,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                RasterizerState.CullNone,
-                transform: UiScaler.SpriteTransform))
-            {
-                spriteBatch.Draw(
-                    _texMap,
-                    destRect,
-                    sourceRect,
-                    Color.White);
-            }
+            spriteBatch.Draw(
+                _texMap,
+                destRect,
+                sourceRect,
+                Color.White);
 
             // 7. Draw Markers (NPCs, Portals)
             DrawMarkers(spriteBatch, playerWorldPos, sourceRect, destRect, rotationRadians);
@@ -1191,77 +1154,66 @@ namespace Client.Main.Controls.UI.Game
 
             _markerScreenPositions.Clear();
 
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                RasterizerState.CullNone,
-                transform: UiScaler.SpriteTransform))
+            float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
+            float scaleX = (float)screenDestRect.Width / mapSourceRect.Width;
+            float scaleY = (float)screenDestRect.Height / mapSourceRect.Height;
+            Vector2 sourceCenterTexPos = new Vector2(mapSourceRect.X + mapSourceRect.Width / 2f, mapSourceRect.Y + mapSourceRect.Height / 2f);
+            Matrix rotationMatrix = Matrix.CreateRotationZ(-mapRotationRadians);
+
+            foreach (var marker in _markers)
             {
-                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-                float scaleX = (float)screenDestRect.Width / mapSourceRect.Width;
-                float scaleY = (float)screenDestRect.Height / mapSourceRect.Height;
-                Vector2 sourceCenterTexPos = new Vector2(mapSourceRect.X + mapSourceRect.Width / 2f, mapSourceRect.Y + mapSourceRect.Height / 2f);
-                Matrix rotationMatrix = Matrix.CreateRotationZ(-mapRotationRadians);
+                Vector2 markerWorldPos = marker.Location * Constants.TERRAIN_SCALE;
 
-                foreach (var marker in _markers)
+                // World Y -> Texture U, World X -> Texture V
+                Vector2 markerTexPos = new Vector2(
+                    (markerWorldPos.Y / mapWorldSize) * _mapTextureSize.X,
+                    (markerWorldPos.X / mapWorldSize) * _mapTextureSize.Y);
+
+                Vector2 relativeTexPos = markerTexPos - sourceCenterTexPos;
+                Vector2 relativeScreenPos = new Vector2(relativeTexPos.X * scaleX, relativeTexPos.Y * scaleY);
+                Vector2 rotatedRelativeScreenPos = Vector2.Transform(relativeScreenPos, rotationMatrix);
+                Vector2 finalScreenPos = new Vector2(screenDestRect.Center.X, screenDestRect.Center.Y) + rotatedRelativeScreenPos;
+
+                if (!screenDestRect.Contains(finalScreenPos))
+                    continue;
+
+                Texture2D iconTexture = marker.Kind == MiniMapMarkerKind.NPC ? _texNpcIcon : _texPortalIcon;
+                if (iconTexture != null)
                 {
-                    Vector2 markerWorldPos = marker.Location * Constants.TERRAIN_SCALE;
+                    float markerRotation = MathHelper.ToRadians(marker.Rotation) - mapRotationRadians + MathHelper.PiOver2;
+                    Vector2 iconOrigin = new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f);
+                    float iconScale = _mobileDockedMode ? 0.5f : 0.6f;
 
-                    // World Y -> Texture U, World X -> Texture V
-                    Vector2 markerTexPos = new Vector2(
-                        (markerWorldPos.Y / mapWorldSize) * _mapTextureSize.X,
-                        (markerWorldPos.X / mapWorldSize) * _mapTextureSize.Y);
-
-                    Vector2 relativeTexPos = markerTexPos - sourceCenterTexPos;
-                    Vector2 relativeScreenPos = new Vector2(relativeTexPos.X * scaleX, relativeTexPos.Y * scaleY);
-                    Vector2 rotatedRelativeScreenPos = Vector2.Transform(relativeScreenPos, rotationMatrix);
-                    Vector2 finalScreenPos = new Vector2(screenDestRect.Center.X, screenDestRect.Center.Y) + rotatedRelativeScreenPos;
-
-                    if (!screenDestRect.Contains(finalScreenPos))
-                        continue;
-
-                    Texture2D iconTexture = marker.Kind == MiniMapMarkerKind.NPC ? _texNpcIcon : _texPortalIcon;
-                    if (iconTexture != null)
-                    {
-                        float markerRotation = MathHelper.ToRadians(marker.Rotation) - mapRotationRadians + MathHelper.PiOver2;
-                        Vector2 iconOrigin = new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f);
-                        float iconScale = _mobileDockedMode ? 0.5f : 0.6f;
-
-                        spriteBatch.Draw(
-                            iconTexture,
-                            finalScreenPos,
-                            null,
-                            Color.White,
-                            markerRotation,
-                            iconOrigin,
-                            iconScale,
-                            SpriteEffects.None,
-                            0f);
-                    }
-                    else if (pixel != null)
-                    {
-                        Color dotColor = marker.Kind == MiniMapMarkerKind.Portal ? MobileTheme.PortalDot : MobileTheme.NpcDot;
-                        int px = (int)MathF.Round(finalScreenPos.X);
-                        int py = (int)MathF.Round(finalScreenPos.Y);
-                        spriteBatch.Draw(pixel, new Rectangle(px - 2, py - 2, 5, 5), MobileTheme.PlayerDotRing);
-                        spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 3, 3), dotColor);
-                    }
-
-                    _markerScreenPositions[marker.ID] = finalScreenPos;
+                    spriteBatch.Draw(
+                        iconTexture,
+                        finalScreenPos,
+                        null,
+                        Color.White,
+                        markerRotation,
+                        iconOrigin,
+                        iconScale,
+                        SpriteEffects.None,
+                        0f);
                 }
+                else if (pixel != null)
+                {
+                    Color dotColor = marker.Kind == MiniMapMarkerKind.Portal ? MobileTheme.PortalDot : MobileTheme.NpcDot;
+                    int px = (int)MathF.Round(finalScreenPos.X);
+                    int py = (int)MathF.Round(finalScreenPos.Y);
+                    spriteBatch.Draw(pixel, new Rectangle(px - 2, py - 2, 5, 5), MobileTheme.PlayerDotRing);
+                    spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 3, 3), dotColor);
+                }
+
+                _markerScreenPositions[marker.ID] = finalScreenPos;
             }
         }
 
-        private void DrawPlayerMarker(SpriteBatch spriteBatch)
+        private void DrawPlayerMarker(SpriteBatch spriteBatch, Rectangle destRect)
         {
             if (!(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
                 return;
 
             var player = walkableWorld.Walker;
-            Rectangle destRect = GetMapScreenRect();
             Vector2 markerPos = new Vector2(destRect.Center.X, destRect.Center.Y);
 
             // Project exact player position inside the clamped source rectangle (accurate near edges & full-map zoom).
@@ -1283,58 +1235,44 @@ namespace Client.Main.Controls.UI.Game
 
             Texture2D pixel = GraphicsManager.Instance.Pixel;
 
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                RasterizerState.CullNone,
-                transform: UiScaler.SpriteTransform))
+            if (_mobileDockedMode || _playerMarker?.Texture == null)
             {
-                if (_mobileDockedMode || _playerMarker?.Texture == null)
+                if (_mobileDockedMode && _cachedPlayerDotTexture != null)
                 {
-                    if (_mobileDockedMode)
-                    {
-                        EnsureMobileUiTextures(GraphicsManager.Instance?.GraphicsDevice);
-                        if (_cachedPlayerDotTexture != null)
-                        {
-                            Vector2 radii = Mobile.MobileHudMetrics.RefCircleRadii(UiScaler.VirtualSize.ToVector2(), 14f);
-                            int dotW = Math.Max(6, (int)MathF.Round(radii.X * 2f));
-                            int dotH = Math.Max(6, (int)MathF.Round(radii.Y * 2f));
-                            var dotRect = new Rectangle(
-                                (int)MathF.Round(markerPos.X - dotW * 0.5f),
-                                (int)MathF.Round(markerPos.Y - dotH * 0.5f),
-                                dotW,
-                                dotH);
-                            spriteBatch.Draw(_cachedPlayerDotTexture, dotRect, Color.White);
-                            return;
-                        }
-                    }
-
-                    if (pixel != null)
-                    {
-                        int px = (int)MathF.Round(markerPos.X);
-                        int py = (int)MathF.Round(markerPos.Y);
-
-                        // High-contrast green position dot
-                        spriteBatch.Draw(pixel, new Rectangle(px - 4, py - 4, 8, 8), MobileTheme.PlayerDotRing);
-                        spriteBatch.Draw(pixel, new Rectangle(px - 3, py - 3, 6, 6), MobileTheme.PlayerDot);
-                    }
+                    Vector2 radii = Mobile.MobileHudMetrics.RefCircleRadii(UiScaler.VirtualSize.ToVector2(), 14f);
+                    int dotW = Math.Max(6, (int)MathF.Round(radii.X * 2f));
+                    int dotH = Math.Max(6, (int)MathF.Round(radii.Y * 2f));
+                    var dotRect = new Rectangle(
+                        (int)MathF.Round(markerPos.X - dotW * 0.5f),
+                        (int)MathF.Round(markerPos.Y - dotH * 0.5f),
+                        dotW,
+                        dotH);
+                    spriteBatch.Draw(_cachedPlayerDotTexture, dotRect, Color.White);
                     return;
                 }
 
-                spriteBatch.Draw(
-                    _playerMarker.Texture,
-                    markerPos,
-                    null,
-                    Color.White,
-                    finalPlayerRotationOnMap,
-                    new Vector2(_playerMarker.Texture.Width / 2f, _playerMarker.Texture.Height / 2f),
-                    1.0f,
-                    SpriteEffects.None,
-                    0f);
+                if (pixel != null)
+                {
+                    int px = (int)MathF.Round(markerPos.X);
+                    int py = (int)MathF.Round(markerPos.Y);
+
+                    // High-contrast green position dot
+                    spriteBatch.Draw(pixel, new Rectangle(px - 4, py - 4, 8, 8), MobileTheme.PlayerDotRing);
+                    spriteBatch.Draw(pixel, new Rectangle(px - 3, py - 3, 6, 6), MobileTheme.PlayerDot);
+                }
+                return;
             }
+
+            spriteBatch.Draw(
+                _playerMarker.Texture,
+                markerPos,
+                null,
+                Color.White,
+                finalPlayerRotationOnMap,
+                new Vector2(_playerMarker.Texture.Width / 2f, _playerMarker.Texture.Height / 2f),
+                1.0f,
+                SpriteEffects.None,
+                0f);
         }
 
         private void DrawFrame(SpriteBatch spriteBatch)
@@ -1353,38 +1291,28 @@ namespace Client.Main.Controls.UI.Game
             int width = outerRect.Width;
             int height = outerRect.Height;
 
-            using (new SpriteBatchScope(
-                spriteBatch,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                RasterizerState.CullNone,
-                transform: UiScaler.SpriteTransform))
-            {
-                // Corners (Assuming texture is 35x35)
-                spriteBatch.Draw(_texFrameCorner, new Rectangle(left, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White); // TL
-                spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally, 0f); // TR
-                spriteBatch.Draw(_texFrameCorner, new Rectangle(left, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f); // BL
-                spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically, 0f); // BR
+            // Corners (Assuming texture is 35x35)
+            spriteBatch.Draw(_texFrameCorner, new Rectangle(left, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White); // TL
+            spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally, 0f); // TR
+            spriteBatch.Draw(_texFrameCorner, new Rectangle(left, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f); // BL
+            spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically, 0f); // BR
 
-                // Lines (Assuming line texture is tileable horizontally)
-                // Top Line
-                spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, top, width - cornerSize * 2, lineThickness), Color.White);
-                // Bottom Line
-                spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, bottom - lineThickness, width - cornerSize * 2, lineThickness), null, Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
-                // Left Line (Requires rotation or a vertical texture) - Using horizontal texture rotated
-                spriteBatch.Draw(_texFrameLine, new Rectangle(left + lineThickness, top + cornerSize, height - cornerSize * 2, lineThickness), null, Color.White, MathHelper.PiOver2, new Vector2(0, 0), SpriteEffects.None, 0f);
-                // Right Line
-                spriteBatch.Draw(_texFrameLine,
-                    new Rectangle(right, top + cornerSize, height - cornerSize * 2, lineThickness), // Position and size on screen
-                    null, // Use the entire source texture
-                    Color.White,
-                    MathHelper.PiOver2, // Rotation angle
-                    new Vector2(0, _texFrameLine.Height), // Origin: Bottom-left corner of the source texture
-                    SpriteEffects.FlipVertically, // Flip vertically
-                    0f); // Layer depth
-            }
+            // Lines (Assuming line texture is tileable horizontally)
+            // Top Line
+            spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, top, width - cornerSize * 2, lineThickness), Color.White);
+            // Bottom Line
+            spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, bottom - lineThickness, width - cornerSize * 2, lineThickness), null, Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
+            // Left Line (Requires rotation or a vertical texture) - Using horizontal texture rotated
+            spriteBatch.Draw(_texFrameLine, new Rectangle(left + lineThickness, top + cornerSize, height - cornerSize * 2, lineThickness), null, Color.White, MathHelper.PiOver2, new Vector2(0, 0), SpriteEffects.None, 0f);
+            // Right Line
+            spriteBatch.Draw(_texFrameLine,
+                new Rectangle(right, top + cornerSize, height - cornerSize * 2, lineThickness), // Position and size on screen
+                null, // Use the entire source texture
+                Color.White,
+                MathHelper.PiOver2, // Rotation angle
+                new Vector2(0, _texFrameLine.Height), // Origin: Bottom-left corner of the source texture
+                SpriteEffects.FlipVertically, // Flip vertically
+                0f); // Layer depth
         }
 
 

@@ -1293,6 +1293,30 @@ using Client.Main.Helpers;
                 sb.Draw(ring, bounds, borderColor);
         }
 
+        private static SpriteFont _cachedMeasureFont;
+        private static readonly System.Collections.Generic.Dictionary<string, Vector2> _labelSizeCache = new(32, StringComparer.Ordinal);
+
+        private static Vector2 MeasureLabelCached(SpriteFont font, string label)
+        {
+            if (!ReferenceEquals(_cachedMeasureFont, font))
+            {
+                _cachedMeasureFont = font;
+                _labelSizeCache.Clear();
+            }
+            else if (_labelSizeCache.Count > 128)
+            {
+                _labelSizeCache.Clear();
+            }
+
+            if (!_labelSizeCache.TryGetValue(label, out Vector2 size))
+            {
+                size = font.MeasureString(label);
+                _labelSizeCache[label] = size;
+            }
+
+            return size;
+        }
+
         private static void DrawCenteredLabel(
             SpriteBatch sb,
             SpriteFont font,
@@ -1305,7 +1329,7 @@ using Client.Main.Helpers;
             if (font == null || string.IsNullOrEmpty(label))
                 return;
 
-            Vector2 rawSize = font.MeasureString(label);
+            Vector2 rawSize = MeasureLabelCached(font, label);
             float maxWidth = btn.RadiusX * 1.48f;
             float maxHeight = btn.RadiusY * 1.15f;
             float scale = MathF.Min(
@@ -1394,7 +1418,7 @@ using Client.Main.Helpers;
                         string countText = _quickSlotCountTexts[i];
                         float slotScale = rect.Height / 44f;
                         float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
-                        Vector2 countSize = font.MeasureString(countText) * countScale;
+                        Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
                         float padX = MathF.Max(6f, rect.Width * 0.09f);
                         float padY = MathF.Max(5f, rect.Height * 0.07f);
                         Vector2 countPos = new Vector2(
@@ -1413,7 +1437,7 @@ using Client.Main.Helpers;
                     {
                         const string plusLabel = "+";
                         float plusScale = 0.5f * slotScale;
-                        Vector2 textSize = font.MeasureString(plusLabel) * plusScale;
+                        Vector2 textSize = MeasureLabelCached(font, plusLabel) * plusScale;
                         Vector2 textPos = new Vector2(
                             rect.X + (rect.Width - textSize.X) * 0.5f,
                             rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f);
@@ -1421,7 +1445,7 @@ using Client.Main.Helpers;
                     }
                     else
                     {
-                        Vector2 rawSize = font.MeasureString(qLabel);
+                        Vector2 rawSize = MeasureLabelCached(font, qLabel);
                         float maxW = rect.Width - 6f;
                         float maxH = rect.Height - 6f;
                         float labelScale = MathF.Min(
@@ -1437,7 +1461,7 @@ using Client.Main.Helpers;
             }
 
             // Large ATK button (10% H, thin ~2px gray ring, black alpha 0.5 fill, ATK text height 36 on 2778x1284)
-            float atkRawHeight = font != null ? MathF.Max(font.MeasureString("ATK").Y, 1f) : 1f;
+            float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
             float atkLabelScale = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.AtkLabelRefHeight) / atkRawHeight;
             DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);

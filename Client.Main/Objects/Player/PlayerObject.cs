@@ -3590,25 +3590,16 @@ namespace Client.Main.Objects.Player
                 hp = partyManager.GetHealthPercentage(NetworkId);
             }
 
-            var sb = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(
-                       sb,
-                       SpriteSortMode.Deferred,
-                       BlendState.NonPremultiplied,
-                       SamplerState.LinearClamp,
-                       DepthStencilState.None))
-            {
-                OverheadNameplateRenderer.DrawNameplate(
-                    sb,
-                    font,
-                    screen,
-                    name,
-                    hp,
-                    Constants.RENDER_SCALE,
-                    OverheadNameplateRenderer.PlayerBackgroundColor,
-                    OverheadNameplateRenderer.PlayerBorderColor,
-                    OverheadNameplateRenderer.PlayerTextColor);
-            }
+            OverheadNameplateRenderer.EnqueueOrDrawNameplate(
+                GraphicsManager.Instance.Sprite,
+                font,
+                screen,
+                name,
+                hp,
+                Constants.RENDER_SCALE,
+                OverheadNameplateRenderer.PlayerBackgroundColor,
+                OverheadNameplateRenderer.PlayerBorderColor,
+                OverheadNameplateRenderer.PlayerTextColor);
         }
 
         protected override void OnLocationChanged(Vector2 oldLocation, Vector2 newLocation)

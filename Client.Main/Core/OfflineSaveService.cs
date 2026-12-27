@@ -24,7 +24,7 @@ namespace Client.Main.Core
         public ushort Level { get; set; } = OfflineSaveService.DefaultLevel;
         public int Resets { get; set; }
         public ulong Experience { get; set; }
-        public ulong ExperienceForNextLevel { get; set; } = 1;
+        public ulong ExperienceForNextLevel { get; set; } = 100;
         public ushort LevelUpPoints { get; set; } = OfflineSaveService.DefaultLevelUpPoints;
 
         public ushort MasterLevel { get; set; }
@@ -173,7 +173,7 @@ namespace Client.Main.Core
                     Level = DefaultLevel,
                     Resets = 0,
                     Experience = 0,
-                    ExperienceForNextLevel = 1,
+                    ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(DefaultLevel),
                     LevelUpPoints = DefaultLevelUpPoints,
                     MapId = DefaultMapId,
                     PositionX = DefaultPositionX,
@@ -296,7 +296,10 @@ namespace Client.Main.Core
                 mapId: c.MapId);
 
             state.UpdateDirection(c.Direction);
-            state.UpdateLevelAndExperience(c.Level, c.Experience, Math.Max(1UL, c.ExperienceForNextLevel), c.LevelUpPoints);
+            ulong nextExp = c.ExperienceForNextLevel > 1UL
+                ? c.ExperienceForNextLevel
+                : CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, c.Level));
+            state.UpdateLevelAndExperience(c.Level, c.Experience, nextExp, c.LevelUpPoints);
             state.UpdateMasterLevelAndExperience(c.MasterLevel, c.MasterExperience, Math.Max(1UL, c.MasterExperienceForNextLevel), c.MasterLevelUpPoints);
             state.UpdateStats(c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership);
 
@@ -359,7 +362,9 @@ namespace Client.Main.Core
             if (resets.HasValue) c.Resets = Math.Max(0, resets.Value);
 
             c.Experience = state.Experience;
-            c.ExperienceForNextLevel = Math.Max(1UL, state.ExperienceForNextLevel);
+            c.ExperienceForNextLevel = state.ExperienceForNextLevel > 1UL
+                ? state.ExperienceForNextLevel
+                : CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, state.Level));
             c.LevelUpPoints = state.LevelUpPoints;
 
             c.MasterLevel = state.MasterLevel;
@@ -468,7 +473,8 @@ namespace Client.Main.Core
             {
                 data.Character.Skills = CreateStarterSkills(ParseClass(data.Character.Class));
             }
-            if (data.Character.ExperienceForNextLevel == 0) data.Character.ExperienceForNextLevel = 1;
+            if (data.Character.ExperienceForNextLevel <= 1)
+                data.Character.ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, data.Character.Level));
             if (data.Character.MasterExperienceForNextLevel == 0) data.Character.MasterExperienceForNextLevel = 1;
             if (data.Character.MaximumHealth == 0) data.Character.MaximumHealth = 1;
             if (data.Character.MaximumMana == 0) data.Character.MaximumMana = 1;

@@ -101,6 +101,25 @@ namespace Client.Main.Controls.UI.Mobile
         private static Texture2D _cachedCalendarIcon;
         private static Texture2D _cachedWrenchIcon;
         private static GraphicsDevice _cachedGraphicsDevice;
+        private static SpriteFont _cachedMeasureFont;
+        private static readonly System.Collections.Generic.Dictionary<string, Vector2> _labelSizeCache = new(16, StringComparer.Ordinal);
+
+        private static Vector2 MeasureLabelCached(SpriteFont font, string label)
+        {
+            if (!ReferenceEquals(_cachedMeasureFont, font))
+            {
+                _cachedMeasureFont = font;
+                _labelSizeCache.Clear();
+            }
+
+            if (!_labelSizeCache.TryGetValue(label, out Vector2 size))
+            {
+                size = font.MeasureString(label);
+                _labelSizeCache[label] = size;
+            }
+
+            return size;
+        }
 
         private readonly bool[] _wasPressed = new bool[TotalHitCount];
         private bool _topToggleOn;
@@ -507,17 +526,18 @@ namespace Client.Main.Controls.UI.Mobile
                 const string label = "Helper";
                 float maxTextW = MathF.Max(12f, layout.HelperMain.Width - 10f);
                 float maxTextH = MathF.Max(8f, layout.HelperMain.Height - 8f);
+                Vector2 rawSize = MeasureLabelCached(font, label);
                 float textScale = 0.50f;
-                Vector2 textSize = font.MeasureString(label) * textScale;
+                Vector2 textSize = rawSize * textScale;
                 if (textSize.X > maxTextW && textSize.X > 0f)
                 {
                     textScale *= maxTextW / textSize.X;
-                    textSize = font.MeasureString(label) * textScale;
+                    textSize = rawSize * textScale;
                 }
                 if (textSize.Y > maxTextH && textSize.Y > 0f)
                 {
                     textScale *= maxTextH / textSize.Y;
-                    textSize = font.MeasureString(label) * textScale;
+                    textSize = rawSize * textScale;
                 }
 
                 Vector2 pos = new(
@@ -587,17 +607,18 @@ namespace Client.Main.Controls.UI.Mobile
                     string label = ButtonLabels[i];
                     float maxTextW = MathF.Max(8f, rect.Width - 4f);
                     float maxTextH = MathF.Max(8f, labelZoneH - 2f);
+                    Vector2 rawSize = MeasureLabelCached(font, label);
                     float textScale = 0.42f;
-                    Vector2 textSize = font.MeasureString(label) * textScale;
+                    Vector2 textSize = rawSize * textScale;
                     if (textSize.X > maxTextW && textSize.X > 0f)
                     {
                         textScale *= maxTextW / textSize.X;
-                        textSize = font.MeasureString(label) * textScale;
+                        textSize = rawSize * textScale;
                     }
                     if (textSize.Y > maxTextH && textSize.Y > 0f)
                     {
                         textScale *= maxTextH / textSize.Y;
-                        textSize = font.MeasureString(label) * textScale;
+                        textSize = rawSize * textScale;
                     }
 
                     Vector2 textPos = new(

@@ -92,18 +92,21 @@ namespace Client.Main.Controls.UI.Game.Hud
         private float _agTargetRatio;
         private bool _ratiosInitialized;
 
+        private SpriteFont? _cachedMeasureFont;
+        private Vector2 _hpTextSize;
+        private Vector2 _mpTextSize;
+        private Vector2 _agTextSize;
+        private Vector2 _levelTextSize;
+        private bool _textSizesDirty = true;
+
+        private const int PortraitCacheSize = 96;
+        private static GraphicsDevice? _portraitCacheDevice;
+        private static readonly System.Collections.Generic.Dictionary<int, Texture2D> _portraitCache = new();
+
         private Texture2D? _portraitTexture;
         private GraphicsDevice? _portraitDevice;
         private CharacterClassNumber _lastClass;
         private bool _hasPortraitClass;
-
-        private const int HeadPreviewSize = 128;
-        private const double HeadRenderIntervalSeconds = 0.1;
-        private RenderTarget2D? _headPreviewTarget;
-        private GraphicsDevice? _headPreviewDevice;
-        private bool _hasHeadPreview;
-        private double _nextHeadRenderTime;
-        private CharacterClassNumber _lastHeadPreviewClass;
 
         private int? _activeAvatarTouchId;
         private bool _avatarPressed;
@@ -346,6 +349,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _lastMaxHp = maxHp;
                 _hpText = $"{hp} / {maxHp}";
                 _hpTargetRatio = maxHp > 0 ? MathHelper.Clamp(hp / (float)maxHp, 0f, 1f) : 0f;
+                _textSizesDirty = true;
             }
 
             if (mp != _lastMp || maxMp != _lastMaxMp)
@@ -354,6 +358,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _lastMaxMp = maxMp;
                 _mpText = $"{mp} / {maxMp}";
                 _mpTargetRatio = maxMp > 0 ? MathHelper.Clamp(mp / (float)maxMp, 0f, 1f) : 0f;
+                _textSizesDirty = true;
             }
 
             if (ag != _lastAg || maxAg != _lastMaxAg)
@@ -362,12 +367,14 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _lastMaxAg = maxAg;
                 _agText = $"{ag} / {maxAg}";
                 _agTargetRatio = maxAg > 0 ? MathHelper.Clamp(ag / (float)maxAg, 0f, 1f) : 0f;
+                _textSizesDirty = true;
             }
 
             if (level != _lastLevel)
             {
                 _lastLevel = level;
                 _levelText = $"Lv.{level}";
+                _textSizesDirty = true;
             }
 
             if (snap)
@@ -397,9 +404,15 @@ namespace Client.Main.Controls.UI.Game.Hud
             _font ??= gm.Font;
             bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
             EnsurePortraitTexture(gd, _characterState.Class);
-            if (isMobile)
+
+            if (_font != null && (_textSizesDirty || !ReferenceEquals(_cachedMeasureFont, _font)))
             {
-                UpdateHeadPreview(gd, gameTime);
+                _cachedMeasureFont = _font;
+                _hpTextSize = _font.MeasureString(_hpText);
+                _mpTextSize = _font.MeasureString(_mpText);
+                _agTextSize = _font.MeasureString(_agText);
+                _levelTextSize = _font.MeasureString(_levelText);
+                _textSizesDirty = false;
             }
 
             SpriteBatchScope? scope = null;
@@ -451,19 +464,19 @@ namespace Client.Main.Controls.UI.Game.Hud
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY, barW, barH),
-                    _hpRatio, _hpText, scale,
+                    _hpRatio, _hpText, _hpTextSize, scale,
                     Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
 
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY + barH + barGap, barW, barH),
-                    _mpRatio, _mpText, scale,
+                    _mpRatio, _mpText, _mpTextSize, scale,
                     Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
 
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
-                    _agRatio, _agText, scale,
+                    _agRatio, _agText, _agTextSize, scale,
                     Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
             }
             finally
@@ -499,11 +512,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             sb.Draw(pixel, borderRect, Theme.SlotBg * Alpha);
 
             var imgRect = new Rectangle(avatarRect.X + 2, avatarRect.Y + 2, Math.Max(1, avatarRect.Width - 4), Math.Max(1, avatarRect.Height - 4));
-            if (isMobile && _hasHeadPreview && _headPreviewTarget != null && !_headPreviewTarget.IsDisposed)
-            {
-                sb.Draw(_headPreviewTarget, imgRect, Color.White * Alpha);
-            }
-            else if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+            if (_portraitTexture != null && !_portraitTexture.IsDisposed)
             {
                 sb.Draw(_portraitTexture, imgRect, Color.White * Alpha);
             }
@@ -518,15 +527,6 @@ namespace Client.Main.Controls.UI.Game.Hud
                 : Theme.AccentDim * (0.9f * Alpha);
             UiDrawHelper.DrawBorder(sb, borderRect, borderColor, 1);
 
-            if (isMobile && _characterState.LevelUpPoints > 0)
-            {
-                int dotH = Math.Max(6, (int)MathF.Round(8f * Math.Max(0.75f, uiScale)));
-                int dotW = Math.Max(6, (int)MathF.Round(dotH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor));
-                var dotRect = new Rectangle(avatarRect.Right - dotW - 2, avatarRect.Y + 2, dotW, dotH);
-                sb.Draw(pixel, new Rectangle(dotRect.X - 1, dotRect.Y - 1, dotRect.Width + 2, dotRect.Height + 2), Color.Black * (0.75f * Alpha));
-                sb.Draw(pixel, dotRect, new Color(255, 168, 42) * Alpha);
-            }
-
             // Level badge anchored along bottom inside edge of avatar box (desktop only).
             if (!isMobile && _font != null)
             {
@@ -535,12 +535,12 @@ namespace Client.Main.Controls.UI.Game.Hud
                 sb.Draw(pixel, pillRect, Theme.LevelPillBg * Alpha);
 
                 float scale = LEVEL_SCALE * uiScale;
-                Vector2 textSize = _font.MeasureString(_levelText) * scale;
+                Vector2 textSize = _levelTextSize * scale;
                 float maxTextW = MathF.Max(4f, pillRect.Width - 4f);
                 if (textSize.X > maxTextW && textSize.X > 0f)
                 {
                     scale *= maxTextW / textSize.X;
-                    textSize = _font.MeasureString(_levelText) * scale;
+                    textSize = _levelTextSize * scale;
                 }
 
                 Vector2 pos = new(
@@ -558,6 +558,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             Rectangle rect,
             float ratio,
             string valueText,
+            Vector2 rawValueSize,
             float uiScale,
             Color trackColor,
             Color fillTop,
@@ -592,17 +593,17 @@ namespace Client.Main.Controls.UI.Game.Hud
             float maxTextW = MathF.Max(14f, inner.Width - 6f);
             float maxTextH = MathF.Max(6f, inner.Height - 1f);
             float valueScale = VALUE_SCALE * Math.Max(0.82f, uiScale);
-            Vector2 valueSize = _font.MeasureString(valueText) * valueScale;
+            Vector2 valueSize = rawValueSize * valueScale;
 
             if (valueSize.X > maxTextW && valueSize.X > 0f)
             {
                 valueScale *= maxTextW / valueSize.X;
-                valueSize = _font.MeasureString(valueText) * valueScale;
+                valueSize = rawValueSize * valueScale;
             }
             if (valueSize.Y > maxTextH && valueSize.Y > 0f)
             {
                 valueScale *= maxTextH / valueSize.Y;
-                valueSize = _font.MeasureString(valueText) * valueScale;
+                valueSize = rawValueSize * valueScale;
             }
 
             Vector2 valuePos = new(
@@ -622,11 +623,36 @@ namespace Client.Main.Controls.UI.Game.Hud
             if (_portraitTexture != null && !_portraitTexture.IsDisposed && _portraitDevice == gd && _hasPortraitClass && _lastClass == charClass)
                 return;
 
-            _portraitTexture?.Dispose();
             _portraitDevice = gd;
             _lastClass = charClass;
             _hasPortraitClass = true;
-            _portraitTexture = CreatePortraitTexture(gd, charClass, AVATAR_INNER_SIZE);
+            _portraitTexture = GetOrCreatePortraitTexture(gd, charClass, PortraitCacheSize);
+        }
+
+        /// <summary>
+        /// Returns a cached static portrait texture for the given class archetype (created once per GraphicsDevice).
+        /// </summary>
+        internal static Texture2D GetOrCreatePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass, int size = PortraitCacheSize)
+        {
+            if (_portraitCacheDevice != gd)
+            {
+                foreach (var tex in _portraitCache.Values)
+                {
+                    if (!tex.IsDisposed)
+                        tex.Dispose();
+                }
+                _portraitCache.Clear();
+                _portraitCacheDevice = gd;
+            }
+
+            int archetype = GetClassArchetype(charClass);
+            int key = (archetype << 16) | Math.Clamp(size, 16, 512);
+            if (_portraitCache.TryGetValue(key, out var cached) && cached != null && !cached.IsDisposed)
+                return cached;
+
+            var created = CreatePortraitTexture(gd, charClass, size);
+            _portraitCache[key] = created;
+            return created;
         }
 
         internal static Texture2D CreatePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass, int size = AVATAR_INNER_SIZE)
@@ -875,160 +901,8 @@ namespace Client.Main.Controls.UI.Game.Hud
             }
         }
 
-        private void UpdateHeadPreview(GraphicsDevice gd, GameTime gameTime)
-        {
-            var gameScene = Scene as GameScene;
-            var hero = gameScene?.Hero;
-            var gm = GraphicsManager.Instance;
-            if (hero == null || gm == null || gd.IsDisposed)
-                return;
-
-            double now = gameTime.TotalGameTime.TotalSeconds;
-            CharacterClassNumber cls = _characterState.Class;
-            if (_hasHeadPreview &&
-                _headPreviewDevice == gd &&
-                _headPreviewTarget != null && !_headPreviewTarget.IsDisposed &&
-                _lastHeadPreviewClass == cls &&
-                now < _nextHeadRenderTime)
-            {
-                return;
-            }
-
-            if (_headPreviewTarget == null || _headPreviewTarget.IsDisposed || _headPreviewDevice != gd)
-            {
-                _headPreviewTarget?.Dispose();
-                _headPreviewTarget = new RenderTarget2D(gd, HeadPreviewSize, HeadPreviewSize, false, SurfaceFormat.Color, DepthFormat.Depth24);
-                _headPreviewDevice = gd;
-            }
-
-            var alphaEffect = gm.AlphaTestEffect3D;
-            var basicEffect = gm.BasicEffect3D;
-            if (alphaEffect == null && basicEffect == null)
-                return;
-
-            var sb = gm.Sprite;
-            var prevTargets = gd.GetRenderTargets();
-            var prevBlend = gd.BlendState;
-            var prevDepth = gd.DepthStencilState;
-            var prevRaster = gd.RasterizerState;
-            var prevSampler = gd.SamplerStates[0];
-            Matrix prevAlphaW = alphaEffect != null ? alphaEffect.World : Matrix.Identity;
-            Matrix prevAlphaV = alphaEffect != null ? alphaEffect.View : Matrix.Identity;
-            Matrix prevAlphaP = alphaEffect != null ? alphaEffect.Projection : Matrix.Identity;
-            Matrix prevBasicW = basicEffect != null ? basicEffect.World : Matrix.Identity;
-            Matrix prevBasicV = basicEffect != null ? basicEffect.View : Matrix.Identity;
-            Matrix prevBasicP = basicEffect != null ? basicEffect.Projection : Matrix.Identity;
-
-            bool wasInBatch = SpriteBatchScope.BatchIsBegun;
-            if (wasInBatch && sb != null)
-            {
-                sb.End();
-            }
-
-            bool drawnAny = false;
-            try
-            {
-                gd.SetRenderTarget(_headPreviewTarget);
-                gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
-                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
-
-                // Frame camera directly on the hero's head bone in unscaled local BMD space.
-                var bones = hero.GetBoneTransforms();
-                int headIdx = hero.HeadBoneIndex;
-                Vector3 headLocal = (bones != null && headIdx >= 0 && headIdx < bones.Length)
-                    ? bones[headIdx].Translation
-                    : new Vector3(0f, 0f, 130f);
-
-                Vector3 target = headLocal + new Vector3(0f, 0f, 10f);
-                const float dist = 120f;
-                Matrix view = Matrix.CreateLookAt(
-                    target + new Vector3(0f, -dist, 4f),
-                    target,
-                    Vector3.UnitZ);
-                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(26f), 1f, 10f, 600f);
-
-                if (alphaEffect != null)
-                {
-                    alphaEffect.View = view;
-                    alphaEffect.Projection = projection;
-                }
-                if (basicEffect != null)
-                {
-                    basicEffect.View = view;
-                    basicEffect.Projection = projection;
-                }
-
-                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
-                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero, invHeroWorld);
-                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Armor, invHeroWorld);
-                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Helm, invHeroWorld);
-                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.HelmMask, invHeroWorld);
-            }
-            catch
-            {
-                drawnAny = false;
-            }
-            finally
-            {
-                if (alphaEffect != null)
-                {
-                    alphaEffect.World = prevAlphaW;
-                    alphaEffect.View = prevAlphaV;
-                    alphaEffect.Projection = prevAlphaP;
-                }
-                if (basicEffect != null)
-                {
-                    basicEffect.World = prevBasicW;
-                    basicEffect.View = prevBasicV;
-                    basicEffect.Projection = prevBasicP;
-                }
-
-                gd.SetRenderTargets(prevTargets);
-                gd.BlendState = prevBlend;
-                gd.DepthStencilState = prevDepth;
-                gd.RasterizerState = prevRaster;
-                gd.SamplerStates[0] = prevSampler;
-
-                if (wasInBatch && sb != null)
-                {
-                    sb.Begin(
-                        SpriteSortMode.Deferred,
-                        BlendState.AlphaBlend,
-                        SamplerState.LinearClamp,
-                        DepthStencilState.None,
-                        RasterizerState.CullNone,
-                        null,
-                        UiScaler.SpriteTransform);
-                }
-            }
-
-            _hasHeadPreview = drawnAny;
-            _lastHeadPreviewClass = cls;
-            _nextHeadRenderTime = now + (drawnAny ? HeadRenderIntervalSeconds : 0.05);
-        }
-
-        private static bool DrawPreviewPart(
-            GraphicsDevice gd,
-            AlphaTestEffect? alphaEffect,
-            BasicEffect? basicEffect,
-            ModelObject? part,
-            in Matrix invHeroWorld)
-        {
-            if (part == null || part.Hidden || !part.Visible)
-                return false;
-
-            Matrix relWorld = part.WorldPosition * invHeroWorld;
-            return part.DrawForPreview(gd, alphaEffect, basicEffect, relWorld);
-        }
-
         public override void Dispose()
         {
-            _headPreviewTarget?.Dispose();
-            _headPreviewTarget = null;
-            _headPreviewDevice = null;
-            _hasHeadPreview = false;
-
-            _portraitTexture?.Dispose();
             _portraitTexture = null;
             _portraitDevice = null;
             base.Dispose();

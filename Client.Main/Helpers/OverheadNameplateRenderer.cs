@@ -160,6 +160,130 @@ namespace Client.Main.Helpers
             return screen.Z >= 0f && screen.Z <= 1f;
         }
 
+        private struct PendingNameplate
+        {
+            public SpriteFont Font;
+            public Vector3 Screen;
+            public string Name;
+            public float? HealthFraction;
+            public float RenderScale;
+            public Color? BackgroundColor;
+            public Color? BorderColor;
+            public Color? TextColor;
+        }
+
+        private static readonly System.Collections.Generic.List<PendingNameplate> _pendingNameplates = new(64);
+        private static readonly System.Collections.Generic.Dictionary<string, Vector2> _nameSizeCache = new(128, StringComparer.Ordinal);
+        private static SpriteFont _cachedMeasureFont;
+        private static bool _isBatching;
+
+        public static void BeginBatch()
+        {
+            _pendingNameplates.Clear();
+            _isBatching = true;
+        }
+
+        public static void EnqueueOrDrawNameplate(
+            SpriteBatch spriteBatch,
+            SpriteFont font,
+            Vector3 screen,
+            string name,
+            float? healthFraction,
+            float renderScale,
+            Color? backgroundColor = null,
+            Color? borderColor = null,
+            Color? textColor = null)
+        {
+            if (font == null || string.IsNullOrEmpty(name))
+                return;
+
+            if (_isBatching)
+            {
+                _pendingNameplates.Add(new PendingNameplate
+                {
+                    Font = font,
+                    Screen = screen,
+                    Name = name,
+                    HealthFraction = healthFraction,
+                    RenderScale = renderScale,
+                    BackgroundColor = backgroundColor,
+                    BorderColor = borderColor,
+                    TextColor = textColor
+                });
+                return;
+            }
+
+            if (spriteBatch == null)
+                return;
+
+            using (new SpriteBatchScope(
+                       spriteBatch,
+                       SpriteSortMode.Deferred,
+                       BlendState.NonPremultiplied,
+                       SamplerState.LinearClamp,
+                       DepthStencilState.None))
+            {
+                DrawNameplate(spriteBatch, font, screen, name, healthFraction, renderScale, backgroundColor, borderColor, textColor);
+            }
+        }
+
+        public static void FlushBatch(SpriteBatch spriteBatch)
+        {
+            _isBatching = false;
+            int count = _pendingNameplates.Count;
+            if (count == 0 || spriteBatch == null)
+            {
+                _pendingNameplates.Clear();
+                return;
+            }
+
+            using (new SpriteBatchScope(
+                       spriteBatch,
+                       SpriteSortMode.Deferred,
+                       BlendState.NonPremultiplied,
+                       SamplerState.LinearClamp,
+                       DepthStencilState.None))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var p = _pendingNameplates[i];
+                    DrawNameplate(
+                        spriteBatch,
+                        p.Font,
+                        p.Screen,
+                        p.Name,
+                        p.HealthFraction,
+                        p.RenderScale,
+                        p.BackgroundColor,
+                        p.BorderColor,
+                        p.TextColor);
+                }
+            }
+
+            _pendingNameplates.Clear();
+        }
+
+        private static Vector2 MeasureNameCached(SpriteFont font, string name)
+        {
+            if (!ReferenceEquals(_cachedMeasureFont, font))
+            {
+                _cachedMeasureFont = font;
+                _nameSizeCache.Clear();
+            }
+            else if (_nameSizeCache.Count > 512)
+            {
+                _nameSizeCache.Clear();
+            }
+
+            if (!_nameSizeCache.TryGetValue(name, out Vector2 size))
+            {
+                size = font.MeasureString(name);
+                _nameSizeCache[name] = size;
+            }
+
+            return size;
+        }
+
         public static void DrawNameplate(
             SpriteBatch spriteBatch,
             SpriteFont font,
@@ -180,7 +304,7 @@ namespace Client.Main.Helpers
 
             float scale = MathF.Max(renderScale, 0.1f);
             float nameScale = BaseNameScale * scale;
-            Vector2 nameSize = font.MeasureString(name) * nameScale;
+            Vector2 nameSize = MeasureNameCached(font, name) * nameScale;
 
             float padX = MathF.Max(1f, BaseNamePaddingX * scale);
             float padY = MathF.Max(1f, BaseNamePaddingY * scale);

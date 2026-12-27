@@ -233,25 +233,16 @@ namespace Client.Main.Objects
                     out var screen))
                 return;
 
-            var sb = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(
-                       sb,
-                       SpriteSortMode.Deferred,
-                       BlendState.NonPremultiplied,
-                       SamplerState.LinearClamp,
-                       DepthStencilState.None))
-            {
-                OverheadNameplateRenderer.DrawNameplate(
-                    sb,
-                    font,
-                    screen,
-                    name,
-                    null,
-                    Constants.RENDER_SCALE,
-                    OverheadNameplateRenderer.NpcBackgroundColor,
-                    OverheadNameplateRenderer.NpcBorderColor,
-                    OverheadNameplateRenderer.NpcTextColor);
-            }
+            OverheadNameplateRenderer.EnqueueOrDrawNameplate(
+                GraphicsManager.Instance.Sprite,
+                font,
+                screen,
+                name,
+                null,
+                Constants.RENDER_SCALE,
+                OverheadNameplateRenderer.NpcBackgroundColor,
+                OverheadNameplateRenderer.NpcBorderColor,
+                OverheadNameplateRenderer.NpcTextColor);
         }
     }
 }

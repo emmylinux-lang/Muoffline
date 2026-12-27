@@ -1689,27 +1689,8 @@ namespace Client.Main.Scenes
                 return;
             }
 
-            using (new SpriteBatchScope(
-                       GraphicsManager.Instance.Sprite,
-                       SpriteSortMode.Deferred,
-                       BlendState.AlphaBlend,
-                       SamplerState.PointClamp,
-                       DepthStencilState.None,
-                       transform: UiScaler.SpriteTransform))
-            {
-                for (int i = 0; i < Controls.Count; i++)
-                {
-                    var ctrl = Controls[i];
-                    if (ctrl == null || ctrl == World || !ctrl.Visible)
-                    {
-                        continue;
-                    }
-
-                    ctrl.Draw(gameTime);
-                }
-
-            }
-
+            // BaseScene.Draw renders the 3D world first and then draws all UI controls in Pass 3.
+            // Removing the duplicate pre-world UI loop cuts HUD draw calls and RT/batch flushes in half.
             base.Draw(gameTime);
 
             // Final top-most pass: draw dragged item previews above all UI windows

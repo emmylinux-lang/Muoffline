@@ -62,6 +62,17 @@ namespace Client.Main.Controls.UI.Game.Hud
         private int _lastPingKey = int.MinValue;
         private int? _pingMs;
 
+        private SpriteFont? _cachedMeasureFont;
+        private float _zeroTextHeight;
+        private Vector2 _expTextSize;
+        private Vector2 _fpsTextSize;
+        private Vector2 _pingTextSize;
+        private Vector2 _rightStatusTextSize;
+        private bool _expSizeDirty = true;
+        private bool _fpsSizeDirty = true;
+        private bool _pingSizeDirty = true;
+        private bool _rightStatusSizeDirty = true;
+
         private string _expText = "0 / 100";
         private string _fpsText = "FPS 0";
         private string _pingText = " | -- ms";
@@ -159,6 +170,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _lastLevel = level;
                 _lastTenths = tenths;
                 _rightStatusText = $"S | Lv.{level} | {tenths / 10}.{tenths % 10}%";
+                _rightStatusSizeDirty = true;
             }
 
             if (curExp != _lastCurExp || needExp != _lastNeedExp)
@@ -166,12 +178,14 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _lastCurExp = curExp;
                 _lastNeedExp = needExp;
                 _expText = $"{curExp} / {needExp}";
+                _expSizeDirty = true;
             }
 
             if (fps != _lastFps)
             {
                 _lastFps = fps;
                 _fpsText = $"FPS {fps}";
+                _fpsSizeDirty = true;
             }
 
             int pingKey = _pingMs ?? -1;
@@ -179,6 +193,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             {
                 _lastPingKey = pingKey;
                 _pingText = _pingMs.HasValue ? $" | {_pingMs.Value} ms" : " | -- ms";
+                _pingSizeDirty = true;
             }
         }
 
@@ -364,27 +379,57 @@ namespace Client.Main.Controls.UI.Game.Hud
                 // 2. Bottom info row right above the EXP bar (all clear of chat x=925..1869 on 2778x1284).
                 if (font != null)
                 {
+                    if (!ReferenceEquals(_cachedMeasureFont, font))
+                    {
+                        _cachedMeasureFont = font;
+                        _zeroTextHeight = font.MeasureString("0").Y;
+                        _expSizeDirty = true;
+                        _fpsSizeDirty = true;
+                        _pingSizeDirty = true;
+                        _rightStatusSizeDirty = true;
+                    }
+                    if (_expSizeDirty)
+                    {
+                        _expTextSize = font.MeasureString(_expText);
+                        _expSizeDirty = false;
+                    }
+                    if (_fpsSizeDirty)
+                    {
+                        _fpsTextSize = font.MeasureString(_fpsText);
+                        _fpsSizeDirty = false;
+                    }
+                    if (_pingSizeDirty)
+                    {
+                        _pingTextSize = font.MeasureString(_pingText);
+                        _pingSizeDirty = false;
+                    }
+                    if (_rightStatusSizeDirty)
+                    {
+                        _rightStatusTextSize = font.MeasureString(_rightStatusText);
+                        _rightStatusSizeDirty = false;
+                    }
+
                     bool isMobile = VirtualJoystickControl.IsSupportedPlatform;
                     float stripH = isMobile
                         ? MathF.Max(12f, MobileHudMetrics.RefY(viewSize, MobileHudMetrics.BottomInfoStripRefHeight))
                         : DESKTOP_STRIP_HEIGHT;
                     float stripTop = barRect.Y - stripH;
                     float scale = LABEL_SCALE;
-                    Vector2 sampleSize = font.MeasureString("0") * scale;
+                    float sampleH = _zeroTextHeight * scale;
                     float maxTextH = MathF.Max(8f, stripH - 2f);
-                    if (sampleSize.Y > maxTextH && sampleSize.Y > 0f)
-                        scale *= maxTextH / sampleSize.Y;
+                    if (sampleH > maxTextH && sampleH > 0f)
+                        scale *= maxTextH / sampleH;
 
                     float padX = isMobile ? MobileHudMetrics.RefX(viewSize, 18f) : EDGE_PAD_X;
 
-                    // Left: "0 / 100"
-                    Vector2 expSize = font.MeasureString(_expText) * scale;
+                    // Left: current / next level EXP
+                    Vector2 expSize = _expTextSize * scale;
                     Vector2 expPos = new(padX, stripTop + (stripH - expSize.Y) * 0.5f);
                     DrawShadowedText(sb, font, _expText, expPos, TextPrimary, scale, Alpha);
 
                     // Center-left: "FPS | ms" (anchored at 25% width, left of chat x=925)
-                    Vector2 fpsSize = font.MeasureString(_fpsText) * scale;
-                    Vector2 pingSize = font.MeasureString(_pingText) * scale;
+                    Vector2 fpsSize = _fpsTextSize * scale;
+                    Vector2 pingSize = _pingTextSize * scale;
                     float fpsTotalW = fpsSize.X + pingSize.X;
                     float fpsCenterX = viewSize.X * 0.25f;
                     float fpsX = MathF.Max(expPos.X + expSize.X + 10f, fpsCenterX - fpsTotalW * 0.5f);
@@ -394,7 +439,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
 
                     // Right: "S | Lv | %"
-                    Vector2 rightSize = font.MeasureString(_rightStatusText) * scale;
+                    Vector2 rightSize = _rightStatusTextSize * scale;
                     Vector2 rightPos = new(
                         MathF.Max(0f, viewSize.X - padX - rightSize.X),
                         stripTop + (stripH - rightSize.Y) * 0.5f);
@@ -433,16 +478,26 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         private float ComputeExpValues(out ulong currentInLevel, out ulong neededForLevel)
         {
-            ushort currentLevel = _characterState.Level;
-            ulong prevLevelExp = 0;
-            if (currentLevel > 1)
-            {
-                ulong prev = (ulong)(currentLevel - 1);
-                prevLevelExp = (prev + 9UL) * prev * prev * 10UL;
-            }
-
+            ushort currentLevel = Math.Max((ushort)1, _characterState.Level);
             ulong exp = _characterState.Experience;
             ulong nextExp = _characterState.ExperienceForNextLevel;
+
+            ulong prevLevelExp = CharacterState.CalculateCumulativeExpForLevel(currentLevel);
+            ulong expectedNextExp = CharacterState.CalculateExperienceForNextLevel(currentLevel);
+
+            // Guard against missing/default ExperienceForNextLevel (0 or 1) or stale level=1 with cumulative EXP.
+            if (nextExp <= 1UL || (currentLevel == 1 && nextExp == 100UL && exp >= nextExp))
+            {
+                int resolvedLevel = currentLevel;
+                if (exp >= expectedNextExp)
+                {
+                    while (resolvedLevel < 400 && exp >= CharacterState.CalculateCumulativeExpForLevel(resolvedLevel + 1))
+                        resolvedLevel++;
+                }
+
+                prevLevelExp = CharacterState.CalculateCumulativeExpForLevel(resolvedLevel);
+                nextExp = CharacterState.CalculateExperienceForNextLevel((ushort)resolvedLevel);
+            }
 
             // Online OpenMU uses cumulative EXP; offline mode stores per-level EXP relative to 0.
             double ratio;
@@ -450,7 +505,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             {
                 currentInLevel = exp - prevLevelExp;
                 neededForLevel = nextExp - prevLevelExp;
-                ratio = currentInLevel / (double)neededForLevel;
+                ratio = neededForLevel > 0 ? currentInLevel / (double)neededForLevel : 0.0;
             }
             else if (nextExp > 0)
             {
@@ -461,7 +516,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             else
             {
                 currentInLevel = 0;
-                neededForLevel = 100;
+                neededForLevel = Math.Max(100UL, expectedNextExp - prevLevelExp);
                 ratio = 0.0;
             }
 

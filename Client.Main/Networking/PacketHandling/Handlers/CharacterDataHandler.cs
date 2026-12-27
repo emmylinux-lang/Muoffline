@@ -126,8 +126,8 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             {
                 ushort mapId = 0;
                 byte x = 0, y = 0;
-                ulong currentExp = 0, nextExp = 1;
-                ushort level = 1, levelUpPoints = 0;
+                ulong currentExp = 0, nextExp = 0;
+                ushort level = Math.Max((ushort)1, _characterState.Level), levelUpPoints = 0;
                 uint initialHp = 0, maxHp = 1;
                 uint initialSd = 0, maxSd = 0;
                 uint initialMana = 0, maxMana = 1;
@@ -479,9 +479,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 }
 
                 // Apply updates
-                // Calculate new experience requirement for next level
-                // Formula: ExpForNextLevel = (newLevel + 9) * newLevel * newLevel * 10
-                ulong nextExp = (ulong)((newLevel + 9) * newLevel * newLevel * 10);
+                ulong nextExp = CharacterState.CalculateExperienceForNextLevel(newLevel);
                 _characterState.UpdateLevelAndExperience(newLevel, _characterState.Experience, nextExp, newPoints);
                 _characterState.UpdateMaximumHealthShield(maxHp, maxSd);
                 _characterState.UpdateMaximumManaAbility(maxMana, maxAbility);

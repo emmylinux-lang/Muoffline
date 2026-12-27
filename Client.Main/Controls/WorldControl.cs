@@ -1,4 +1,4 @@
-﻿using Client.Data.ATT;
+using Client.Data.ATT;
 using Client.Data.CAP;
 using Client.Data.OBJS;
 using Client.Main.Controllers;
@@ -596,10 +596,12 @@ namespace Client.Main.Controls
             DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
             DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
 
-            // Draw post-pass (DrawAfter)
+            // Draw post-pass (DrawAfter) with batched overhead nameplates (single SpriteBatch flush)
+            Helpers.OverheadNameplateRenderer.BeginBatch();
             DrawAfterPass(_solidBehind, DepthStateDefault, time);
             DrawAfterPass(_transparentObjects, DepthStateDepthRead, time);
             DrawAfterPass(_solidInFront, DepthStateDefault, time);
+            Helpers.OverheadNameplateRenderer.FlushBatch(GraphicsManager.Instance.Sprite);
         }
 
         private void DrawListWithSpriteBatchGrouping(List<WorldObject> list, DepthStencilState depthState, GameTime time)

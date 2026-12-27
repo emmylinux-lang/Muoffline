@@ -1212,7 +1212,9 @@ namespace Client.Main.Controls.UI.Mobile
             _levelSubtitleText = $"{_levelOnlyText} · {_classText}";
             _pointsText = $"Điểm: {s.LevelUpPoints}";
 
-            ulong nextExp = Math.Max(1UL, s.ExperienceForNextLevel);
+            ulong nextExp = s.ExperienceForNextLevel > 1UL
+                ? s.ExperienceForNextLevel
+                : CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, s.Level));
             _expText = $"{s.Experience:N0} / {nextExp:N0}";
             _zenText = $"{s.InventoryZen:N0}";
 
@@ -1261,8 +1263,7 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
-            _portraitTexture?.Dispose();
-            _portraitTexture = PlayerStatusHudControl.CreatePortraitTexture(gd, cls, 96);
+            _portraitTexture = PlayerStatusHudControl.GetOrCreatePortraitTexture(gd, cls, 96);
             _portraitDevice = gd;
             _lastPortraitClass = cls;
             _hasPortrait = true;
@@ -2162,7 +2163,6 @@ namespace Client.Main.Controls.UI.Mobile
             _charPreviewTarget = null;
             _staticSurface?.Dispose();
             _staticSurface = null;
-            _portraitTexture?.Dispose();
             _portraitTexture = null;
             _portraitDevice = null;
             base.Dispose();
