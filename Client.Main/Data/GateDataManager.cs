@@ -1,4 +1,5 @@
 using Client.Data.BMD;
+using Client.Main.Core.Utilities;
 using Client.Main.Models;
 using System.Collections.Generic;
 using System.IO;
@@ -26,34 +27,50 @@ namespace Client.Main.Data
         public async Task LoadData()
         {
             var reader = new BMDGateReader();
-            var gatesPath = Path.Combine(Constants.DataPath, "Gate.bmd");
-            _gates = await reader.Load(gatesPath);
+            var gatesPath = Utils.GetActualPath(Path.Combine(Constants.DataPath, "Gate.bmd"));
+            var gates = await reader.Load(gatesPath) ?? [];
 
             // Group gates by map for faster access
-            _gatesByMap = _gates
+            var gatesByMap = gates
                 .GroupBy(g => g.Map)
                 .ToDictionary(g => g.Key, g => g.ToArray());
+
+            _gates = gates;
+            _gatesByMap = gatesByMap;
         }
 
         public GateTeleport GetTeleport(byte mapId, byte x, byte y)
         {
-            var gatesInMap = _gatesByMap.GetValueOrDefault(mapId);
-
-            var sourceGate = gatesInMap.FirstOrDefault(g => g.Flag == 1 && x >= g.X1 && x <= g.X2 && y >= g.Y1 && y <= g.Y2);
-
-            if (sourceGate.Flag == 0)
+            var gates = _gates;
+            var gatesByMap = _gatesByMap;
+            if (gates == null || gates.Length == 0 || gatesByMap == null)
                 return null;
 
-            var targetGate = _gates[sourceGate.Target];
+            if (!gatesByMap.TryGetValue(mapId, out var gatesInMap) || gatesInMap == null || gatesInMap.Length == 0)
+                return null;
 
-            var index = _gates.IndexOf(sourceGate);
-
-            return new GateTeleport
+            for (int i = 0; i < gatesInMap.Length; i++)
             {
-                Index = (ushort)index,
-                Source = sourceGate,
-                Target = targetGate
-            };
+                var sourceGate = gatesInMap[i];
+                if (sourceGate.Flag != 1 || x < sourceGate.X1 || x > sourceGate.X2 || y < sourceGate.Y1 || y > sourceGate.Y2)
+                    continue;
+
+                if (sourceGate.Target >= gates.Length)
+                    return null;
+
+                var index = Array.IndexOf(gates, sourceGate);
+                if (index < 0)
+                    return null;
+
+                return new GateTeleport
+                {
+                    Index = (ushort)index,
+                    Source = sourceGate,
+                    Target = gates[sourceGate.Target]
+                };
+            }
+
+            return null;
         }
     }
 }
