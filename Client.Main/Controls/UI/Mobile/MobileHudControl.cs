@@ -1459,33 +1459,34 @@ using Client.Main.Helpers;
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
                 Texture2D itemIcon = GetQuickSlotIconTexture(iconType);
+                int count = _quickSlotCounts[i];
                 if (itemIcon != null)
                 {
-                    int count = _quickSlotCounts[i];
-                    int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
-                    int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
-                    var iconRect = new Rectangle(
-                        rect.X + (rect.Width - iconSizeW) / 2,
-                        rect.Y + (rect.Height - iconSizeH) / 2 - 1,
-                        iconSizeW,
-                        iconSizeH);
-                    Color iconTint = count > 0 ? Color.White : Color.White * 0.34f;
-                    sb.Draw(itemIcon, iconRect, iconTint);
-
-                    if (font != null)
+                    if (count > 0)
                     {
-                        string countText = _quickSlotCountTexts[i];
-                        float slotScale = rect.Height / 44f;
-                        float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
-                        Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
-                        float padX = MathF.Max(6f, rect.Width * 0.09f);
-                        float padY = MathF.Max(5f, rect.Height * 0.07f);
-                        Vector2 countPos = new Vector2(
-                            rect.Right - countSize.X - padX,
-                            rect.Bottom - countSize.Y - padY);
-                        Color countColor = count > 0 ? IconColorPressed : MobileHudTheme.ZeroCountGray;
-                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
-                        sb.DrawString(font, countText, countPos, countColor, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
+                        int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
+                        var iconRect = new Rectangle(
+                            rect.X + (rect.Width - iconSizeW) / 2,
+                            rect.Y + (rect.Height - iconSizeH) / 2 - 1,
+                            iconSizeW,
+                            iconSizeH);
+                        sb.Draw(itemIcon, iconRect, Color.White);
+
+                        if (font != null)
+                        {
+                            string countText = _quickSlotCountTexts[i];
+                            float slotScale = rect.Height / 44f;
+                            float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
+                            Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
+                            float padX = MathF.Max(6f, rect.Width * 0.09f);
+                            float padY = MathF.Max(5f, rect.Height * 0.07f);
+                            Vector2 countPos = new Vector2(
+                                rect.Right - countSize.X - padX,
+                                rect.Bottom - countSize.Y - padY);
+                            sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                            sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        }
                     }
                 }
                 else if (font != null)
