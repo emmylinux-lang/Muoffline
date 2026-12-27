@@ -137,6 +137,33 @@ namespace Client.Main.Controls.UI.Mobile
         public const float ExpBarRefHeight = 10f;
         public const float BottomInfoStripRefHeight = 28f;
 
+        // Character / Inventory modal window (x=326..2452, y=47..1234 on 2778x1284).
+        public const float CharWinRefX = 326f;
+        public const float CharWinRefY = 47f;
+        public const float CharWinRefRight = 2452f;
+        public const float CharWinRefBottom = 1234f;
+        public const float CharWinRefWidth = CharWinRefRight - CharWinRefX;   // 2126f
+        public const float CharWinRefHeight = CharWinRefBottom - CharWinRefY; // 1187f
+
+        public const float CharWinEquipLeftX = 380f;
+        public const float CharWinEquipRightX = 1197f;
+        public const float CharWinEquipStartY = 262f;
+        public const float CharWinEquipSlotSize = 127f;
+        public const float CharWinEquipStepY = 151f;
+        public const float CharWinWeaponTopY = 413f;
+        public const float CharWinWeaponHeight = 178f; // 413..591
+        public const float CharWinShieldTopY = 616f;
+        public const float CharWinShieldHeight = 178f; // 616..794
+        public const float CharWinAccessoryHeight = 95f;
+        public const float CharWinPendantY = 819f;
+        public const float CharWinRing1Y = 938f;
+        public const float CharWinRing2Y = 1057f;
+
+        public const float CharWinBagTabWidth = 180f;
+        public const float CharWinBagTabHeight = 37f;
+        public const float CharWinBagCellSize = 110f;
+        public const float CharWinBagCellStep = 116f;
+
         // Visual model scale multiplier for players, NPCs, and humanoid monsters on mobile.
         public const float WalkerVisualScale = 1.4f;
 

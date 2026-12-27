@@ -82,11 +82,32 @@ namespace Client.Main.Controls.UI.Mobile
         public static readonly Color TargetLockIcon = GoldText;
         public static readonly Color TargetLockIconActive = GoldTextActive;
 
+        // Shared modal window tokens (Character / Inventory window, sampled from 2778x1284 reference)
+        public static readonly Color WindowBgTop = Color.FromNonPremultiplied(26, 34, 46, 236);          // #1A222E
+        public static readonly Color WindowBgBottom = Color.FromNonPremultiplied(10, 14, 20, 240);       // #0A0E14
+        public static readonly Color WindowBackdropDim = Color.FromNonPremultiplied(0, 0, 0, 96);
+        public static readonly Color WindowPanelBg = Color.FromNonPremultiplied(10, 10, 10, 236);        // #0A0A0A
+        public static readonly Color WindowPanelBorder = Color.FromNonPremultiplied(46, 50, 54, 255);    // #2E3236
+        public static readonly Color WindowOuterBorder = Color.FromNonPremultiplied(52, 60, 72, 220);
+        public static readonly Color WindowNameText = Color.FromNonPremultiplied(202, 222, 254, 255);    // #CADEFE
+        public static readonly Color WindowTabActiveBg = Color.FromNonPremultiplied(142, 122, 82, 255);  // #8E7A52
+        public static readonly Color WindowTabActiveText = Color.FromNonPremultiplied(234, 206, 130, 255); // #EACE82
+        public static readonly Color WindowTabInactiveBg = Color.FromNonPremultiplied(26, 26, 30, 255);  // #1A1A1E
+        public static readonly Color WindowTabInactiveBorder = Color.FromNonPremultiplied(72, 76, 84, 220);
+        public static readonly Color WindowCloseBg = Color.FromNonPremultiplied(22, 24, 28, 255);
+        public static readonly Color WindowCloseBgPressed = Color.FromNonPremultiplied(44, 48, 56, 255);
+        public static readonly Color WindowCloseBorder = Color.FromNonPremultiplied(86, 92, 102, 235);
+        public static readonly Color WindowSlotEmptyBg = Color.FromNonPremultiplied(6, 6, 6, 255);       // #060606
+        public static readonly Color WindowSlotEmptyBorder = Color.FromNonPremultiplied(22, 22, 22, 255);// #161616
+        public static readonly Color WindowSlotFilledBg = Color.FromNonPremultiplied(30, 46, 46, 255);   // #1E2E2E
+
         // Shared geometry tokens (reference 2778x1284)
         public const float DefaultCornerRadius = 12f;
         public const float SmallCornerRadius = 8f;
         public const float PortraitCornerRadius = 10f;
         public const float BarCornerRadius = 3f;
+        public const float WindowCornerRadius = 16f;
+        public const float SlotCornerRadius = 5f;
         public const float ShadowOffsetY = 2f;
 
         /// <summary>
