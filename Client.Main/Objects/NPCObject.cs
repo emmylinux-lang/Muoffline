@@ -1,11 +1,16 @@
+using Client.Data.BMD;
+using Client.Main.Controllers;
 using Client.Main.Objects.Player;
 using Client.Main.Objects.Wings;
 using Client.Main.Controls;
+using Client.Main.Graphics;
+using Client.Main.Helpers;
 using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Client.Main.Content;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using Client.Main.Models;
 using System;
 using System.Reflection;
@@ -171,6 +176,11 @@ namespace Client.Main.Objects
             }
         }
 
+        private const float NameplateHeadClearanceZ = 44f;
+        private const float NameplateFallbackClearanceZ = 14f;
+        private BMD _headBoneSourceModel;
+        private int _headBoneIndex = -1;
+
         public override void Update(GameTime gameTime)
         {
             bool wasMoving = IsMoving;
@@ -182,6 +192,65 @@ namespace Client.Main.Objects
                 {
                     PlayAction((ushort)PlayerAction.PlayerStopMale);
                 }
+            }
+        }
+
+        public override void DrawAfter(GameTime gameTime)
+        {
+            base.DrawAfter(gameTime);
+            DrawNameplate();
+        }
+
+        public override void DrawHoverName()
+        {
+            // NPC nameplates are drawn persistently; skip hover-only name rendering.
+        }
+
+        private void DrawNameplate()
+        {
+            if (Hidden || !Visible)
+                return;
+
+            var font = GraphicsManager.Instance.Font;
+            if (font == null)
+                return;
+
+            string name = DisplayName;
+            if (string.IsNullOrWhiteSpace(name))
+                return;
+
+            if (!ReferenceEquals(_headBoneSourceModel, Model))
+            {
+                _headBoneSourceModel = Model;
+                _headBoneIndex = OverheadNameplateRenderer.ResolveHeadBoneIndex(this);
+            }
+
+            if (!OverheadNameplateRenderer.TryProjectHead(
+                    this,
+                    _headBoneIndex,
+                    NameplateHeadClearanceZ,
+                    NameplateFallbackClearanceZ,
+                    out var screen))
+                return;
+
+            var sb = GraphicsManager.Instance.Sprite;
+            using (new SpriteBatchScope(
+                       sb,
+                       SpriteSortMode.Deferred,
+                       BlendState.NonPremultiplied,
+                       SamplerState.LinearClamp,
+                       DepthStencilState.None))
+            {
+                OverheadNameplateRenderer.DrawNameplate(
+                    sb,
+                    font,
+                    screen,
+                    name,
+                    null,
+                    Constants.RENDER_SCALE,
+                    OverheadNameplateRenderer.NpcBackgroundColor,
+                    OverheadNameplateRenderer.NpcBorderColor,
+                    OverheadNameplateRenderer.NpcTextColor);
             }
         }
     }

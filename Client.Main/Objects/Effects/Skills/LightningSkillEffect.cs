@@ -30,7 +30,7 @@ namespace Client.Main.Objects.Effects.Skills
             }
             else
             {
-                lockedSource = caster.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                lockedSource = caster.WorldPosition.Translation + Vector3.UnitZ * (80f * caster.VisualScaleMultiplier);
             }
 
             // Source provider returns locked position
@@ -40,9 +40,9 @@ namespace Client.Main.Objects.Effects.Skills
             Vector3 TargetProvider()
             {
                 if (targetId != 0 && world.TryGetWalkerById(targetId, out var target))
-                    return target.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                    return target.WorldPosition.Translation + Vector3.UnitZ * (80f * target.VisualScaleMultiplier);
 
-                return caster.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                return caster.WorldPosition.Translation + Vector3.UnitZ * (80f * caster.VisualScaleMultiplier);
             }
 
             // Note: Don't call Load() here - caller adds to world first, then loads

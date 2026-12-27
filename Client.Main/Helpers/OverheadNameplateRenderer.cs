@@ -52,6 +52,43 @@ namespace Client.Main.Helpers
             public static readonly Color Success = new(80, 200, 120);
             public static readonly Color Warning = new(240, 180, 60);
             public static readonly Color Danger = new(220, 80, 80);
+
+            public static readonly Color PlayerBg = new(24, 128, 52, 165);
+            public static readonly Color PlayerBorder = new(16, 64, 30, 195);
+            public static readonly Color PlayerText = new(245, 252, 245, 255);
+
+            public static readonly Color NpcBg = new(8, 18, 22, 155);
+            public static readonly Color NpcBorder = new(20, 72, 76, 185);
+            public static readonly Color NpcText = new(64, 242, 228, 255);
+        }
+
+        public static Color PlayerBackgroundColor => Theme.PlayerBg;
+        public static Color PlayerBorderColor => Theme.PlayerBorder;
+        public static Color PlayerTextColor => Theme.PlayerText;
+
+        public static Color NpcBackgroundColor => Theme.NpcBg;
+        public static Color NpcBorderColor => Theme.NpcBorder;
+        public static Color NpcTextColor => Theme.NpcText;
+
+        public static int ResolveHeadBoneIndex(Objects.ModelObject model)
+        {
+            var bones = model?.Model?.Bones;
+            if (bones == null || bones.Length == 0)
+                return -1;
+
+            for (int i = 0; i < bones.Length; i++)
+            {
+                if (string.Equals(bones[i].Name, "Bip01 Head", StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+
+            for (int i = 0; i < bones.Length; i++)
+            {
+                if (bones[i].Name != null && bones[i].Name.IndexOf("Head", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return i;
+            }
+
+            return -1;
         }
 
         public static bool TryProject(BoundingBox bounds, float zOffset, out Vector3 screen)
@@ -61,16 +98,78 @@ namespace Client.Main.Helpers
                 (bounds.Min.Y + bounds.Max.Y) * 0.5f,
                 bounds.Max.Z + zOffset);
 
-            screen = MuGame.Instance.GraphicsDevice.Viewport.Project(
+            return TryProjectWorldPoint(anchor, out screen);
+        }
+
+        public static bool TryProjectHead(
+            Objects.ModelObject model,
+            int headBoneIndex,
+            float headLocalClearanceZ,
+            float fallbackClearanceZ,
+            out Vector3 screen)
+        {
+            if (model == null)
+            {
+                screen = Vector3.Zero;
+                return false;
+            }
+
+            Vector3 anchor;
+            var bones = model.GetBoneTransforms();
+            if (bones != null &&
+                headBoneIndex >= 0 &&
+                headBoneIndex < bones.Length &&
+                bones[headBoneIndex] != default)
+            {
+                Vector3 headWorld = Vector3.Transform(bones[headBoneIndex].Translation, model.WorldPosition);
+                anchor = new Vector3(
+                    headWorld.X,
+                    headWorld.Y,
+                    headWorld.Z + headLocalClearanceZ * model.EffectiveScale);
+            }
+            else
+            {
+                // Use live WorldPosition XY (updated every frame) rather than throttled bbox center
+                // so the nameplate stays locked to the entity while moving.
+                Vector3 worldPos = model.WorldPosition.Translation;
+                anchor = new Vector3(
+                    worldPos.X,
+                    worldPos.Y,
+                    model.BoundingBoxWorld.Max.Z + fallbackClearanceZ * model.VisualScaleMultiplier);
+            }
+
+            return TryProjectWorldPoint(anchor, out screen);
+        }
+
+        public static bool TryProjectWorldPoint(Vector3 anchor, out Vector3 screen)
+        {
+            var gd = MuGame.Instance?.GraphicsDevice;
+            var camera = Camera.Instance;
+            if (gd == null || camera == null)
+            {
+                screen = Vector3.Zero;
+                return false;
+            }
+
+            screen = gd.Viewport.Project(
                 anchor,
-                Camera.Instance.Projection,
-                Camera.Instance.View,
+                camera.Projection,
+                camera.View,
                 Matrix.Identity);
 
             return screen.Z >= 0f && screen.Z <= 1f;
         }
 
-        public static void DrawNameplate(SpriteBatch spriteBatch, SpriteFont font, Vector3 screen, string name, float? healthFraction, float renderScale)
+        public static void DrawNameplate(
+            SpriteBatch spriteBatch,
+            SpriteFont font,
+            Vector3 screen,
+            string name,
+            float? healthFraction,
+            float renderScale,
+            Color? backgroundColor = null,
+            Color? borderColor = null,
+            Color? textColor = null)
         {
             if (spriteBatch == null || font == null || string.IsNullOrEmpty(name))
                 return;
@@ -135,11 +234,15 @@ namespace Client.Main.Helpers
             float depth = MathHelper.Clamp(screen.Z, 0f, 1f);
             Vector2 textPos = new(nameRect.X + padX, nameRect.Y + padY);
 
-            spriteBatch.Draw(pixel, nameRect, null, Theme.BgDarkest * 0.85f, 0f, Vector2.Zero, SpriteEffects.None, depth);
-            DrawBorder(spriteBatch, pixel, nameRect, Theme.BorderOuter * 0.9f, depth);
+            Color bg = backgroundColor ?? (Theme.BgDarkest * 0.85f);
+            Color border = borderColor ?? (Theme.BorderOuter * 0.9f);
+            Color fg = textColor ?? Theme.TextWhite;
+
+            spriteBatch.Draw(pixel, nameRect, null, bg, 0f, Vector2.Zero, SpriteEffects.None, depth);
+            DrawBorder(spriteBatch, pixel, nameRect, border, depth);
 
             spriteBatch.DrawString(font, name, textPos + new Vector2(1f, 1f), Color.Black * 0.7f, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
-            spriteBatch.DrawString(font, name, textPos, Theme.TextWhite, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
+            spriteBatch.DrawString(font, name, textPos, fg, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
 
             if (hasBar)
             {

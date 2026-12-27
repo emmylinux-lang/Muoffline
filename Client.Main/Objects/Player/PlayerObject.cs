@@ -3544,95 +3544,70 @@ namespace Client.Main.Objects.Player
         public void OnPlayerMoved() => PlayerMoved?.Invoke(this, EventArgs.Empty);
         public void OnPlayerTookDamage() => PlayerTookDamage?.Invoke(this, EventArgs.Empty);
 
+        private const float NameplateHeadClearanceZ = 48f;
+        private const float NameplateFallbackClearanceZ = 14f;
+
         public override void DrawAfter(GameTime gameTime)
         {
             base.DrawAfter(gameTime);
-            DrawPartyHealthBar();
+            DrawNameplate();
         }
 
-        private void DrawPartyHealthBar()
+        public override void DrawHoverName()
         {
+            // Player nameplates are drawn persistently in GameScene; skip duplicate hover rendering there.
+            if (MuGame.Instance?.ActiveScene is GameScene)
+                return;
+
+            base.DrawHoverName();
+        }
+
+        private void DrawNameplate()
+        {
+            if (Hidden || !Visible || IsDead || MuGame.Instance?.ActiveScene is not GameScene)
+                return;
+
+            var font = GraphicsManager.Instance.Font;
+            if (font == null)
+                return;
+
+            string name = DisplayName;
+            if (string.IsNullOrWhiteSpace(name))
+                return;
+
+            if (!OverheadNameplateRenderer.TryProjectHead(
+                    this,
+                    _headBoneIndex,
+                    NameplateHeadClearanceZ,
+                    NameplateFallbackClearanceZ,
+                    out var screen))
+                return;
+
+            float? hp = null;
             var partyManager = MuGame.Network?.GetPartyManager();
-            if (partyManager == null || !partyManager.IsPartyActive())
-                return;
-
-            if (!partyManager.IsMember(NetworkId))
-                return;
-
-            float hpPercent = partyManager.GetHealthPercentage(NetworkId);
-
-            Vector3 anchor = new(
-                (BoundingBoxWorld.Min.X + BoundingBoxWorld.Max.X) * 0.5f,
-                (BoundingBoxWorld.Min.Y + BoundingBoxWorld.Max.Y) * 0.5f,
-                BoundingBoxWorld.Max.Z + 20f);
-
-            Vector3 screen = GraphicsDevice.Viewport.Project(
-                anchor,
-                Camera.Instance.Projection,
-                Camera.Instance.View,
-                Matrix.Identity);
-
-            // Projected coordinates are already in the correct space
-
-            if (screen.Z < 0f || screen.Z > 1f)
-                return;
-
-            const float baseWidth = 50f;
-            const float baseHeight = 5f;
-            const float baseOffsetY = 2f;
-            const float basePadding = 1f;
-
-            // Keep the on-screen size stable when render scale changes (supersampling/undersampling)
-            float pixelScale = MathF.Max(Constants.RENDER_SCALE, 0.1f);
-            int width = Math.Max(1, (int)MathF.Round(baseWidth * pixelScale));
-            int height = Math.Max(1, (int)MathF.Round(baseHeight * pixelScale));
-            int verticalOffset = Math.Max(1, (int)MathF.Round(baseOffsetY * pixelScale));
-            int padding = Math.Max(1, (int)MathF.Round(basePadding * pixelScale));
-            int outline = padding;
-
-            Rectangle bgRect = new(
-                (int)MathF.Round(screen.X) - width / 2,
-                (int)MathF.Round(screen.Y) - height - verticalOffset,
-                width,
-                height);
-
-            int innerWidth = Math.Max(0, width - padding * 2);
-            int innerHeight = Math.Max(1, height - padding * 2);
-            float hpFill = Math.Clamp(hpPercent, 0f, 1f);
-
-            Rectangle fillRect = new(
-                bgRect.X + padding,
-                bgRect.Y + padding,
-                Math.Max(0, (int)MathF.Round(innerWidth * hpFill)),
-                innerHeight);
-
-            float segmentWidth = innerWidth / 8f;
+            if (partyManager != null && partyManager.IsPartyActive() && partyManager.IsMember(NetworkId))
+            {
+                hp = partyManager.GetHealthPercentage(NetworkId);
+            }
 
             var sb = GraphicsManager.Instance.Sprite;
-            var pixel = GraphicsManager.Instance.Pixel;
             using (new SpriteBatchScope(
                        sb,
                        SpriteSortMode.Deferred,
                        BlendState.NonPremultiplied,
-                       SamplerState.PointClamp,
+                       SamplerState.LinearClamp,
                        DepthStencilState.None))
             {
-                sb.Draw(pixel, bgRect, Color.Black * 0.6f);
-                sb.Draw(pixel, fillRect, Color.Red);
-                for (int i = 1; i < 8; i++)
-                {
-                    int x = bgRect.X + padding + (int)MathF.Round(segmentWidth * i);
-                    sb.Draw(pixel,
-                            new Rectangle(x, bgRect.Y + padding, outline, innerHeight),
-                            Color.Black * 0.4f);
-                }
-                sb.Draw(pixel,
-                        new Rectangle(
-                            bgRect.X - outline,
-                            bgRect.Y - outline,
-                            bgRect.Width + outline * 2,
-                            bgRect.Height + outline * 2),
-                        Color.White * 0.3f);
+                OverheadNameplateRenderer.DrawNameplate(
+                    sb,
+                    font,
+                    screen,
+                    name,
+                    hp,
+                    Constants.RENDER_SCALE,
+                    OverheadNameplateRenderer.PlayerBackgroundColor,
+                    OverheadNameplateRenderer.PlayerBorderColor,
+                    OverheadNameplateRenderer.PlayerTextColor);
             }
         }
 

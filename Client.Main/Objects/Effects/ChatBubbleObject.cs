@@ -137,10 +137,11 @@ namespace Client.Main.Objects.Effects
 
         private void UpdateLabelPosition(WalkerObject target)
         {
+            Vector3 worldPos = target.WorldPosition.Translation;
             Vector3 anchor = new(
-                (target.BoundingBoxWorld.Min.X + target.BoundingBoxWorld.Max.X) * 0.5f,
-                (target.BoundingBoxWorld.Min.Y + target.BoundingBoxWorld.Max.Y) * 0.5f,
-                target.BoundingBoxWorld.Max.Z + OffsetZ);
+                worldPos.X,
+                worldPos.Y,
+                target.BoundingBoxWorld.Max.Z + OffsetZ * target.VisualScaleMultiplier);
 
             Vector3 screen = GraphicsDevice.Viewport.Project(
                 anchor,

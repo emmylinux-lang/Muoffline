@@ -97,7 +97,7 @@ namespace Client.Main.Objects.Effects
 
             if (_owner.TryGetBoneWorldMatrix(_boneIndex, out var worldMatrix))
             {
-                Position = worldMatrix.Translation + _offset;
+                Position = worldMatrix.Translation + _offset * _owner.VisualScaleMultiplier;
             }
 
             return true;

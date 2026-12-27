@@ -23,21 +23,21 @@ namespace Client.Main.Objects.Effects.Skills
             Vector3 startPosition;
             if (caster is PlayerObject player && player.TryGetHandWorldMatrix(isLeftHand: false, out var handMatrix))
             {
-                startPosition = handMatrix.Translation + new Vector3(0f, 0f, 20f);
+                startPosition = handMatrix.Translation + new Vector3(0f, 0f, 20f * caster.VisualScaleMultiplier);
             }
             else
             {
-                startPosition = caster.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                startPosition = caster.WorldPosition.Translation + Vector3.UnitZ * (80f * caster.VisualScaleMultiplier);
             }
 
             Vector3 targetPosition;
             if (targetId != 0 && world.TryGetWalkerById(targetId, out var target))
             {
-                targetPosition = target.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                targetPosition = target.WorldPosition.Translation + Vector3.UnitZ * (80f * target.VisualScaleMultiplier);
             }
             else
             {
-                targetPosition = caster.WorldPosition.Translation + Vector3.UnitZ * 80f;
+                targetPosition = caster.WorldPosition.Translation + Vector3.UnitZ * (80f * caster.VisualScaleMultiplier);
             }
 
             return new ScrollOfFireBallEffect(startPosition, targetPosition);

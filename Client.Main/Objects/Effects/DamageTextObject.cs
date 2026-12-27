@@ -390,10 +390,10 @@ namespace Client.Main.Objects.Effects
                 {
                     Vector3 local = bones[PlayerHeadBoneIndex].Translation;
                     Vector3 world = Vector3.Transform(local, player.WorldPosition);
-                    return world + Vector3.UnitZ * PlayerHeadBoneTextOffsetZ;
+                    return world + Vector3.UnitZ * (PlayerHeadBoneTextOffsetZ * player.VisualScaleMultiplier);
                 }
                 return player.Position + Vector3.UnitZ *
-                       (ApproxHeadHeight + PlayerModelTopTextOffsetZ);
+                       ((ApproxHeadHeight + PlayerModelTopTextOffsetZ) * player.VisualScaleMultiplier);
             }
 
             // Prefer bone-based top for smoothness (avoids bbox throttling)
@@ -414,16 +414,17 @@ namespace Client.Main.Objects.Effects
                     if (maxZ > float.MinValue)
                     {
                         var wp = model.WorldPosition.Translation;
-                        return new Vector3(wp.X, wp.Y, maxZ + MonsterBBoxTopTextOffsetZ);
+                        return new Vector3(wp.X, wp.Y, maxZ + MonsterBBoxTopTextOffsetZ * target.VisualScaleMultiplier);
                     }
                 }
             }
 
-            // Fallback to bbox if bones unavailable
+            // Fallback to bbox height with live WorldPosition XY if bones unavailable
+            Vector3 worldTranslation = target.WorldPosition.Translation;
             return new Vector3(
-                (target.BoundingBoxWorld.Min.X + target.BoundingBoxWorld.Max.X) * 0.5f,
-                (target.BoundingBoxWorld.Min.Y + target.BoundingBoxWorld.Max.Y) * 0.5f,
-                target.BoundingBoxWorld.Max.Z + MonsterBBoxTopTextOffsetZ);
+                worldTranslation.X,
+                worldTranslation.Y,
+                target.BoundingBoxWorld.Max.Z + MonsterBBoxTopTextOffsetZ * target.VisualScaleMultiplier);
         }
     }
 }

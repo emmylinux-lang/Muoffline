@@ -1,4 +1,4 @@
-﻿using Client.Data.BMD;
+using Client.Data.BMD;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
 using Client.Main.Models;
@@ -25,6 +25,10 @@ namespace Client.Main.Objects
         private float _healthFraction = 1f;
         private bool _hasHealthFraction;
         private string _cachedDisplayName;
+        private readonly bool _isExcludedFromVisualScale;
+
+        public override float VisualScaleMultiplier =>
+            _isExcludedFromVisualScale ? 1f : base.VisualScaleMultiplier;
 
         /// <summary>
         /// Determines whether a blood stain should be spawned when the monster dies.
@@ -62,8 +66,34 @@ namespace Client.Main.Objects
         // --- Constructors ---
         public MonsterObject() : base()
         {
+            _isExcludedFromVisualScale = IsNonHumanoidScaleExcluded(GetType().Name);
             Interactive = true;
             AnimationSpeed = 6f;
+        }
+
+        private static bool IsNonHumanoidScaleExcluded(string typeName)
+        {
+            if (string.IsNullOrEmpty(typeName))
+                return false;
+
+            return typeName.Contains("Gate", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Statue", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Trap", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Tower", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Eggs", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Spider", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Dragon", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Larva", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Worm", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Scorpion", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("Hydra", System.StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("MayaHand", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "Chicken", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "LifeStone", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "PouchOfBlessing", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "GatewayMachine", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "PollutedButterfly", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "Dinorant", System.StringComparison.OrdinalIgnoreCase);
         }
 
         public void StartDeathFade(float duration = 3.5f)
@@ -279,7 +309,12 @@ namespace Client.Main.Objects
             if (string.IsNullOrWhiteSpace(name))
                 return;
 
-            if (!OverheadNameplateRenderer.TryProject(BoundingBoxWorld, NameplateHeightOffset, out var screen))
+            if (!OverheadNameplateRenderer.TryProjectHead(
+                    this,
+                    headBoneIndex: -1,
+                    headLocalClearanceZ: 0f,
+                    fallbackClearanceZ: NameplateHeightOffset,
+                    out var screen))
                 return;
 
             float? hp = _hasHealthFraction ? _healthFraction : null;

@@ -116,8 +116,8 @@ namespace Client.Main.Controls.UI.Mobile
         public const float ExpBarRefHeight = 10f;
         public const float BottomInfoStripRefHeight = 28f;
 
-        // Visual model scale multiplier for players, monsters, and humanoid NPCs on mobile.
-        public const float WalkerVisualScale = 1.25f;
+        // Visual model scale multiplier for players, NPCs, and humanoid monsters on mobile.
+        public const float WalkerVisualScale = 1.4f;
 
         // Minimum landscape safe-area margins as fractions of screen size (used when TitleSafeArea is full-screen).
         private const float MinSafeLeftWidthRatio = 0.04f;
