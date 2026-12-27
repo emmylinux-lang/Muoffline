@@ -14,7 +14,8 @@ namespace Client.Main.Controls.UI.Mobile
         // Proportional sizing ratios requested for landscape mobile HUD.
         public const float JoystickDiameterHeightRatio = 0.26f;
         public const float AtkDiameterHeightRatio = 0.10f;
-        public const float SkillDiameterHeightRatio = 0.09f;
+        public const float SkillDiameterHeightRatio = 0.10f;
+        public const float UtilityButtonDiameterHeightRatio = 0.07f;
         public const float QuickSlotSizeHeightRatio = 0.07f;
         public const float StatusHudWidthRatio = 0.15f;
         public const float MiniMapWidthRatio = 0.08f;

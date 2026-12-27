@@ -23,15 +23,17 @@ using Client.Main.Helpers;
         private const float ChatBottomMarginAboveExp = 8f;
         private const float ChatMinWidth = 120f;
 
-        // Bottom-right cluster geometry in screen-height-normalized units relative to ATK center (0, 0).
-        // ATK diameter = 10% H (r=5% H), surrounding buttons = 9% H (r=4.5% H).
-        // Ring radius = 12.2% H with >= 50° angular step guarantees >= 1.3% H (~9.5px @ 720p) edge gap between all pairs.
-        private const float SkillRingRadiusHeightRatio = 0.122f;
-        private const float SkillArcStartDeg = -195f;
-        private const float SkillArcStepDeg = 50f;
-        private const float SwordAngleDeg = 5f;
-        private const float LockAngleDeg = 55f;
-        private const float PageAngleDeg = 105f;
+        // Bottom-right cluster button centers expressed as (fromRight, fromBottom) fractions of screen height H.
+        // ATK and Skill 1-4 have diameter 10% H; Sword, PageToggle (1/2), and TargetLock have diameter 7% H.
+        private static readonly Vector2 AtkFromBottomRight = new(0.23f, 0.25f);
+        private static readonly Vector2 Skill0FromBottomRight = new(0.39f, 0.16f);
+        private static readonly Vector2 Skill1FromBottomRight = new(0.38f, 0.31f);
+        private static readonly Vector2 Skill2FromBottomRight = new(0.29f, 0.41f);
+        private static readonly Vector2 Skill3FromBottomRight = new(0.14f, 0.395f);
+        private static readonly Vector2 SwordFromBottomRight = new(0.06f, 0.27f);
+        private static readonly Vector2 PageToggleFromBottomRight = new(0.25f, 0.08f);
+        private static readonly Vector2 TargetLockFromBottomRight = new(0.11f, 0.13f);
+        private const float ChatButtonDiameterHeightRatio = 0.09f;
 
         // Quick-slot bar (4 square potion slots of 7% H) anchored right above the joystick.
         private const float QuickSlotGapYHeightRatio = 0.014f;
@@ -243,81 +245,87 @@ using Client.Main.Helpers;
             Visible = VirtualJoystickControl.IsSupportedPlatform;
         }
 
-        private static Vector2 PolarOffset(float distance, float angleDeg)
+        private static void ExtendClusterBounds(
+            Vector2 fromBottomRightH,
+            float radiusH,
+            ref float minFromRightH,
+            ref float maxFromRightH,
+            ref float minFromBottomH,
+            ref float maxFromBottomH)
         {
-            float rad = MathHelper.ToRadians(angleDeg);
-            return new Vector2(MathF.Cos(rad) * distance, MathF.Sin(rad) * distance);
+            minFromRightH = MathF.Min(minFromRightH, fromBottomRightH.X - radiusH);
+            maxFromRightH = MathF.Max(maxFromRightH, fromBottomRightH.X + radiusH);
+            minFromBottomH = MathF.Min(minFromBottomH, fromBottomRightH.Y - radiusH);
+            maxFromBottomH = MathF.Max(maxFromBottomH, fromBottomRightH.Y + radiusH);
         }
 
         /// <summary>
         /// Single source of truth for both rendering (Draw) and hit-testing (Update).
-        /// Computes proportional mobile sizes (ATK 10% H, skill/round buttons 9% H, quick slots 7% H,
-        /// chat 21% W x 17% H) strictly inside safe-area insets with zero overlap.
+        /// Computes proportional mobile sizes (ATK and Skill 1-4 10% H, Sword/1-2/TargetLock 7% H,
+        /// quick slots 7% H, chat 21% W x 17% H) anchored from the bottom-right corner in % H,
+        /// shifted minimally inward to respect safe-area insets with zero chat overlap.
         /// </summary>
         private static HudLayout ComputeLayout(Vector2 viewSize)
         {
             MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
             float y2x = MobileHudMetrics.HeightToWidthAspectFactor;
+            float h = viewSize.Y;
 
-            float atkR = viewSize.Y * MobileHudMetrics.AtkDiameterHeightRatio * 0.5f;
-            float skillR = viewSize.Y * MobileHudMetrics.SkillDiameterHeightRatio * 0.5f;
-            float ringR = viewSize.Y * SkillRingRadiusHeightRatio;
+            float atkRadiusH = MobileHudMetrics.AtkDiameterHeightRatio * 0.5f;
+            float skillRadiusH = MobileHudMetrics.SkillDiameterHeightRatio * 0.5f;
+            float utilityRadiusH = MobileHudMetrics.UtilityButtonDiameterHeightRatio * 0.5f;
 
-            // Compute offsets in isotropic height-scaled units, then apply y2x to X so circles stay round under Stretch.
-            Vector2 s0Rel = PolarOffset(ringR, SkillArcStartDeg);
-            Vector2 s1Rel = PolarOffset(ringR, SkillArcStartDeg + SkillArcStepDeg);
-            Vector2 s2Rel = PolarOffset(ringR, SkillArcStartDeg + SkillArcStepDeg * 2f);
-            Vector2 s3Rel = PolarOffset(ringR, SkillArcStartDeg + SkillArcStepDeg * 3f);
-            Vector2 swordRel = PolarOffset(ringR, SwordAngleDeg);
-            Vector2 lockRel = PolarOffset(ringR, LockAngleDeg);
-            Vector2 pageRel = PolarOffset(ringR, PageAngleDeg);
+            float minFromRightH = float.MaxValue;
+            float maxFromRightH = float.MinValue;
+            float minFromBottomH = float.MaxValue;
+            float maxFromBottomH = float.MinValue;
 
-            float minX = MathF.Min(-atkR,
-                MathF.Min(MathF.Min(s0Rel.X - skillR, s1Rel.X - skillR),
-                MathF.Min(MathF.Min(s2Rel.X - skillR, s3Rel.X - skillR),
-                MathF.Min(swordRel.X - skillR,
-                MathF.Min(pageRel.X - skillR, lockRel.X - skillR)))));
-            float maxX = MathF.Max(atkR,
-                MathF.Max(MathF.Max(s0Rel.X + skillR, s1Rel.X + skillR),
-                MathF.Max(MathF.Max(s2Rel.X + skillR, s3Rel.X + skillR),
-                MathF.Max(swordRel.X + skillR,
-                MathF.Max(pageRel.X + skillR, lockRel.X + skillR)))));
-            float minY = MathF.Min(-atkR,
-                MathF.Min(MathF.Min(s0Rel.Y - skillR, s1Rel.Y - skillR),
-                MathF.Min(MathF.Min(s2Rel.Y - skillR, s3Rel.Y - skillR),
-                MathF.Min(swordRel.Y - skillR,
-                MathF.Min(pageRel.Y - skillR, lockRel.Y - skillR)))));
-            float maxY = MathF.Max(atkR,
-                MathF.Max(MathF.Max(s0Rel.Y + skillR, s1Rel.Y + skillR),
-                MathF.Max(MathF.Max(s2Rel.Y + skillR, s3Rel.Y + skillR),
-                MathF.Max(swordRel.Y + skillR,
-                MathF.Max(pageRel.Y + skillR, lockRel.Y + skillR)))));
+            ExtendClusterBounds(AtkFromBottomRight, atkRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(Skill0FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(Skill1FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(Skill2FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(Skill3FromBottomRight, skillRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(SwordFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(PageToggleFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
+            ExtendClusterBounds(TargetLockFromBottomRight, utilityRadiusH, ref minFromRightH, ref maxFromRightH, ref minFromBottomH, ref maxFromBottomH);
 
-            float clusterW = (maxX - minX) * y2x;
-            float clusterH = maxY - minY;
+            float clusterW = (maxFromRightH - minFromRightH) * h * y2x;
+            float clusterH = (maxFromBottomH - minFromBottomH) * h;
             float availW = MathF.Max(viewSize.X - safe.Left - safe.Right, 1f);
             float availH = MathF.Max(viewSize.Y - safe.Top - safe.Bottom, 1f);
             float scale = MathF.Min(1f, MathF.Min(availW / MathF.Max(clusterW, 1f), availH / MathF.Max(clusterH, 1f)));
 
-            Vector2 atkCenter = new Vector2(
-                viewSize.X - safe.Right - maxX * y2x * scale,
-                viewSize.Y - safe.Bottom - maxY * scale);
+            // Shift the cluster minimally inward only if any button edge enters the safe-area margin.
+            float shiftX = MathF.Max(0f, safe.Right - minFromRightH * h * y2x * scale);
+            float shiftY = MathF.Max(0f, safe.Bottom - minFromBottomH * h * scale);
+            float originX = MathF.Max(viewSize.X - shiftX, safe.Left + maxFromRightH * h * y2x * scale);
+            float originY = MathF.Max(viewSize.Y - shiftY, safe.Top + maxFromBottomH * h * scale);
 
-            static Vector2 ScaleOffset(Vector2 rel, float aspectX, float s) => new Vector2(rel.X * aspectX * s, rel.Y * s);
+            static CircleButton MakeButton(
+                float ox,
+                float oy,
+                Vector2 fromBottomRightH,
+                float radiusH,
+                float screenH,
+                float aspectX,
+                float s)
+            {
+                float rY = radiusH * screenH * s;
+                float rX = rY * aspectX;
+                Vector2 center = new Vector2(
+                    ox - fromBottomRightH.X * screenH * aspectX * s,
+                    oy - fromBottomRightH.Y * screenH * s);
+                return new CircleButton(center, rX, rY);
+            }
 
-            float atkRx = atkR * y2x * scale;
-            float atkRy = atkR * scale;
-            float skillRx = skillR * y2x * scale;
-            float skillRy = skillR * scale;
-
-            var atk = new CircleButton(atkCenter, atkRx, atkRy);
-            var skill0 = new CircleButton(atkCenter + ScaleOffset(s0Rel, y2x, scale), skillRx, skillRy);
-            var skill1 = new CircleButton(atkCenter + ScaleOffset(s1Rel, y2x, scale), skillRx, skillRy);
-            var skill2 = new CircleButton(atkCenter + ScaleOffset(s2Rel, y2x, scale), skillRx, skillRy);
-            var skill3 = new CircleButton(atkCenter + ScaleOffset(s3Rel, y2x, scale), skillRx, skillRy);
-            var sword = new CircleButton(atkCenter + ScaleOffset(swordRel, y2x, scale), skillRx, skillRy);
-            var pageToggle = new CircleButton(atkCenter + ScaleOffset(pageRel, y2x, scale), skillRx, skillRy);
-            var targetLock = new CircleButton(atkCenter + ScaleOffset(lockRel, y2x, scale), skillRx, skillRy);
+            var atk = MakeButton(originX, originY, AtkFromBottomRight, atkRadiusH, h, y2x, scale);
+            var skill0 = MakeButton(originX, originY, Skill0FromBottomRight, skillRadiusH, h, y2x, scale);
+            var skill1 = MakeButton(originX, originY, Skill1FromBottomRight, skillRadiusH, h, y2x, scale);
+            var skill2 = MakeButton(originX, originY, Skill2FromBottomRight, skillRadiusH, h, y2x, scale);
+            var skill3 = MakeButton(originX, originY, Skill3FromBottomRight, skillRadiusH, h, y2x, scale);
+            var sword = MakeButton(originX, originY, SwordFromBottomRight, utilityRadiusH, h, y2x, scale);
+            var pageToggle = MakeButton(originX, originY, PageToggleFromBottomRight, utilityRadiusH, h, y2x, scale);
+            var targetLock = MakeButton(originX, originY, TargetLockFromBottomRight, utilityRadiusH, h, y2x, scale);
 
             // Left quick-slot bar (4 square potion slots of 7% H) anchored right above the virtual joystick.
             VirtualJoystickControl.JoystickLayout joystick = VirtualJoystickControl.ComputeLayout(viewSize);
@@ -338,16 +346,18 @@ using Client.Main.Helpers;
 
             // Bottom-center chat log (21% W x 17% H) + circular chat button (9% H) on its right,
             // strictly clear of joystick/quick-slots on the left, action cluster on the right, and EXP bar below.
+            float chatBtnRy = h * ChatButtonDiameterHeightRatio * 0.5f * scale;
+            float chatBtnRx = chatBtnRy * y2x;
             float chatGapToCluster = viewSize.X * ChatGapToClusterRatio;
             float chatGapToLog = MathF.Max(6f, viewSize.Y * ChatGapToLogRatio * y2x);
             float leftSafe = MathF.Max(joystick.Right, quickBarLeft + quickBarW) + chatGapToCluster;
-            float rightClusterLeft = atkCenter.X + minX * y2x * scale;
+            float rightClusterLeft = originX - maxFromRightH * h * y2x * scale;
             float rightSafe = rightClusterLeft - chatGapToCluster;
             float bottomY = MathF.Min(
                 viewSize.Y - safe.Bottom,
                 viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp);
 
-            float chatDiameterX = skillRx * 2f;
+            float chatDiameterX = chatBtnRx * 2f;
             float maxChatW = MathF.Max(ChatMinWidth, rightSafe - leftSafe - chatGapToLog - chatDiameterX);
             float desiredChatW = viewSize.X * MobileHudMetrics.ChatWidthRatio;
             float chatW = Math.Clamp(MathF.Round(desiredChatW), MathF.Min(ChatMinWidth, maxChatW), maxChatW);
@@ -362,9 +372,9 @@ using Client.Main.Helpers;
                 (int)MathF.Round(chatH),
                 (int)MathF.Round(bottomY));
             var chatBtn = new CircleButton(
-                new Vector2(chatArea.X + chatArea.Width + chatGapToLog + skillRx, bottomY - skillRy),
-                skillRx,
-                skillRy);
+                new Vector2(chatArea.X + chatArea.Width + chatGapToLog + chatBtnRx, bottomY - chatBtnRy),
+                chatBtnRx,
+                chatBtnRy);
 
             return new HudLayout(
                 atk, skill0, skill1, skill2, skill3, sword, pageToggle, targetLock, chatBtn, chatArea,
@@ -1126,7 +1136,7 @@ using Client.Main.Helpers;
             DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, BtnBorderGold, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
 
-            // 4 Skill buttons (9% H) arranged in an arc left and above ATK
+            // 4 Skill buttons (10% H) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
                 CircleButton skBtn = layout.GetSkill(i);
@@ -1140,18 +1150,18 @@ using Client.Main.Helpers;
                     DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f * skScale);
             }
 
-            // Sword button to the right of ATK
+            // Sword button (7% H) to the right of ATK
             bool swordActive = _activeSwordTouchId != null;
             DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
             DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.64f, swordActive ? IconColorPressed : IconColorNormal);
 
-            // Page toggle button ("1/2" / "2/2") below ATK
+            // Page toggle button (7% H, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
             float pageScale = layout.PageToggle.RadiusY / 22f;
             DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
             DrawCenteredLabel(sb, font, in layout.PageToggle, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, 0.34f * pageScale);
 
-            // Target lock button (crosshair icon) in bottom-right corner
+            // Target lock button (7% H, crosshair icon) in bottom-right corner
             Color lockFill = _targetLockActive ? BtnFillLockActive : BtnFillNormal;
             Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGold;
             DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
