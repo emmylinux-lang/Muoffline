@@ -109,14 +109,20 @@ namespace Client.Main.Controls.UI.Mobile
             public static readonly Color PlusFillPressed = new(48, 134, 74, 255);
             public static readonly Color PlusBorder = new(96, 198, 118, 220);
 
+            public static readonly Color MinusFill = new(96, 46, 38, 245);
+            public static readonly Color MinusFillPressed = new(142, 68, 56, 255);
+            public static readonly Color MinusBorder = new(210, 120, 104, 220);
+
+            public static readonly Color BtnDisabledFill = new(28, 30, 34, 200);
+            public static readonly Color BtnDisabledBorder = new(62, 66, 72, 180);
+            public static readonly Color BtnDisabledText = new(102, 108, 116, 190);
+
             public static Color CloseFill => MobileHudTheme.WindowCloseBg;
             public static Color CloseFillPressed => MobileHudTheme.WindowCloseBgPressed;
             public static Color CloseBorder => MobileHudTheme.WindowCloseBorder;
         }
 
         private const int StatCount = 5;
-        private const float RepeatInitialDelay = 0.40f;
-        private const float RepeatInterval = 0.08f;
 
         private static readonly string[] StatNames =
         {
@@ -170,7 +176,12 @@ namespace Client.Main.Controls.UI.Mobile
             StatPlus1 = 11,
             StatPlus2 = 12,
             StatPlus3 = 13,
-            StatPlus4 = 14
+            StatPlus4 = 14,
+            StatMinus0 = 20,
+            StatMinus1 = 21,
+            StatMinus2 = 22,
+            StatMinus3 = 23,
+            StatMinus4 = 24
         }
 
         private struct WindowLayout
@@ -182,7 +193,6 @@ namespace Client.Main.Controls.UI.Mobile
 
             public Rectangle TabCharacterRect;
             public Rectangle TabStatsRect;
-            public Rectangle PointsBadgeRect;
             public Rectangle CloseRect;
 
             // Tab CHỈ SỐ (3 columns)
@@ -196,6 +206,11 @@ namespace Client.Main.Controls.UI.Mobile
             public Rectangle PlusBtn2;
             public Rectangle PlusBtn3;
             public Rectangle PlusBtn4;
+            public Rectangle MinusBtn0;
+            public Rectangle MinusBtn1;
+            public Rectangle MinusBtn2;
+            public Rectangle MinusBtn3;
+            public Rectangle MinusBtn4;
 
             // Tab NHÂN VẬT (left: 6 equip | 3D model | 6 equip, right: CHÍNH/MỞ RỘNG + 8x8 stepped bag)
             public Rectangle OverviewLeft;
@@ -225,6 +240,15 @@ namespace Client.Main.Controls.UI.Mobile
                 2 => PlusBtn2,
                 3 => PlusBtn3,
                 _ => PlusBtn4
+            };
+
+            public Rectangle GetMinusRect(int index) => index switch
+            {
+                0 => MinusBtn0,
+                1 => MinusBtn1,
+                2 => MinusBtn2,
+                3 => MinusBtn3,
+                _ => MinusBtn4
             };
 
             public Rectangle GetEquipSlotRect(bool isRightCol, int rowIndex)
@@ -308,12 +332,11 @@ namespace Client.Main.Controls.UI.Mobile
         private string _statusMessage = string.Empty;
         private bool _statusIsError;
         private double _statusTimer;
+        private readonly MobileStatKeypadModal _statKeypad = new();
 
         private int? _activeTouchId;
         private HitTarget _pressedTarget = HitTarget.None;
         private bool _prevMouseLeftDown;
-        private double _holdTimer;
-        private double _repeatAccum;
         private GameTime? _lastGameTime;
 
         // Cached display snapshot to avoid per-frame string allocations.
@@ -342,13 +365,15 @@ namespace Client.Main.Controls.UI.Mobile
         private ushort _lastCmd, _lastAddCmd;
         private ushort _lastAtkSpeed;
         private ushort _lastMagicSpeed;
+        private int _lastPhysMin, _lastPhysMax;
+        private int _lastMagicMin, _lastMagicMax;
+        private int _lastDefense;
         private bool _isDarkLordFamily;
 
         private string _nameText = string.Empty;
         private string _levelSubtitleText = string.Empty;
         private string _classText = string.Empty;
         private string _levelOnlyText = string.Empty;
-        private string _pointsText = "Điểm: 0";
         private string _expText = "0 / 1";
         private string _zenText = "0";
         private string _hpText = "0 / 0";
@@ -366,6 +391,7 @@ namespace Client.Main.Controls.UI.Mobile
         private string _pvmDefText = "0";
         private string _pvpAtkText = "0";
         private string _pvpDefText = "0";
+        private string[] _hintLines = Array.Empty<string>();
 
         public event Action? SkillPanelRequested;
         public event Action? Closed;
@@ -434,8 +460,6 @@ namespace Client.Main.Controls.UI.Mobile
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
             _prevMouseLeftDown = Mouse.GetState().LeftButton == ButtonState.Pressed;
-            _holdTimer = 0;
-            _repeatAccum = 0;
             _statusMessage = string.Empty;
             _statusTimer = 0;
             SyncFromState();
@@ -483,12 +507,11 @@ namespace Client.Main.Controls.UI.Mobile
             if (!Visible)
                 return;
 
+            _statKeypad.Close();
             Visible = false;
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
-            _holdTimer = 0;
-            _repeatAccum = 0;
             if (Scene != null && Scene.FocusControl == this)
             {
                 Scene.FocusControl = null;
@@ -512,18 +535,31 @@ namespace Client.Main.Controls.UI.Mobile
             if (_subscribedState != null)
             {
                 _subscribedState.InventoryChanged -= OnInventoryChangedFromState;
+                _subscribedState.EquipmentChanged -= OnStatsSourceChangedFromState;
+                _subscribedState.AttackSpeedsChanged -= OnStatsSourceChangedFromState;
             }
 
             _subscribedState = _characterState;
             if (_subscribedState != null)
             {
                 _subscribedState.InventoryChanged += OnInventoryChangedFromState;
+                _subscribedState.EquipmentChanged += OnStatsSourceChangedFromState;
+                _subscribedState.AttackSpeedsChanged += OnStatsSourceChangedFromState;
             }
         }
 
         private void OnInventoryChangedFromState()
         {
-            MuGame.ScheduleOnMainThread(() => _inventoryDirty = true);
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                _inventoryDirty = true;
+                _hasSnapshot = false;
+            });
+        }
+
+        private void OnStatsSourceChangedFromState()
+        {
+            MuGame.ScheduleOnMainThread(() => _hasSnapshot = false);
         }
 
         private void SyncBounds()
@@ -568,7 +604,7 @@ namespace Client.Main.Controls.UI.Mobile
             int bodyBottom = win.Bottom - padY;
             layout.Body = new Rectangle(win.X + padX, bodyTop, Math.Max(40, win.Width - padX * 2), Math.Max(40, bodyBottom - bodyTop));
 
-            // Header controls: close button (rounded square), unboxed points number, centered rounded tabs
+            // Header controls: close button (rounded square) and centered rounded tabs (points badge moved solely to THUỘC TÍNH header)
             int closeH = Math.Clamp(RefH(78f), 28, 46);
             int closeW = Math.Clamp((int)MathF.Round(closeH * y2x), 28, 52);
             layout.CloseRect = new Rectangle(
@@ -578,21 +614,13 @@ namespace Client.Main.Controls.UI.Mobile
                 closeH);
 
             int badgeGap = Math.Max(6, RefW(20f));
-            int badgeH = closeH;
-            int badgeW = Math.Clamp(RefW(180f), 58, 128);
-            layout.PointsBadgeRect = new Rectangle(
-                layout.CloseRect.X - badgeGap - badgeW,
-                layout.Header.Y + (headerH - badgeH) / 2,
-                badgeW,
-                badgeH);
-
             int tabH = Math.Clamp(RefH(78f), 28, 46);
             int tabGap = Math.Max(6, RefW(34f));
             int tabW = Math.Clamp(RefW(272f), 86, 178);
             int totalTabsW = tabW * 2 + tabGap;
             int tabsStartX = win.X + (win.Width - totalTabsW) / 2;
             int minTabsLeft = win.X + padX + Math.Clamp(RefW(460f), 115, 290);
-            int maxTabsRight = layout.PointsBadgeRect.X - badgeGap;
+            int maxTabsRight = layout.CloseRect.X - badgeGap;
             if (tabsStartX < minTabsLeft)
                 tabsStartX = minTabsLeft;
             if (tabsStartX + totalTabsW > maxTabsRight)
@@ -649,21 +677,25 @@ namespace Client.Main.Controls.UI.Mobile
             int rowsH = Math.Max(40, layout.Col1Attributes.Bottom - rowsTop - 6);
             int rowGap = 4;
             int rowH = Math.Max(18, (rowsH - rowGap * (visibleStatCount - 1)) / visibleStatCount);
+            int btnGap = 5;
             int plusH = Math.Clamp(rowH - 6, 20, 36);
-            int plusW = Math.Clamp((int)MathF.Round(plusH * y2x), 20, 44);
+            int plusW = Math.Clamp((int)MathF.Round(plusH * y2x), 20, 40);
             int plusX = layout.Col1Attributes.Right - cardPadX - plusW;
+            int minusX = plusX - btnGap - plusW;
 
             for (int i = 0; i < StatCount; i++)
             {
                 int rowY = rowsTop + i * (rowH + rowGap);
-                var rect = new Rectangle(plusX, rowY + (rowH - plusH) / 2, plusW, plusH);
+                int by = rowY + (rowH - plusH) / 2;
+                var plusRect = new Rectangle(plusX, by, plusW, plusH);
+                var minusRect = new Rectangle(minusX, by, plusW, plusH);
                 switch (i)
                 {
-                    case 0: layout.PlusBtn0 = rect; break;
-                    case 1: layout.PlusBtn1 = rect; break;
-                    case 2: layout.PlusBtn2 = rect; break;
-                    case 3: layout.PlusBtn3 = rect; break;
-                    case 4: layout.PlusBtn4 = rect; break;
+                    case 0: layout.PlusBtn0 = plusRect; layout.MinusBtn0 = minusRect; break;
+                    case 1: layout.PlusBtn1 = plusRect; layout.MinusBtn1 = minusRect; break;
+                    case 2: layout.PlusBtn2 = plusRect; layout.MinusBtn2 = minusRect; break;
+                    case 3: layout.PlusBtn3 = plusRect; layout.MinusBtn3 = minusRect; break;
+                    case 4: layout.PlusBtn4 = plusRect; layout.MinusBtn4 = minusRect; break;
                 }
             }
 
@@ -901,14 +933,22 @@ namespace Client.Main.Controls.UI.Mobile
 
         private void HandlePointerInput(GameTime gameTime)
         {
+            if (_statKeypad.Visible)
+            {
+                _activeTouchId = null;
+                _pressedTarget = HitTarget.None;
+                _draggingModel = false;
+                _prevMouseLeftDown = Mouse.GetState().LeftButton == ButtonState.Pressed;
+                _statKeypad.HandleInput();
+                return;
+            }
+
             if (TextFieldControl.ShouldBlockGameTouch)
             {
                 _activeTouchId = null;
                 _pressedTarget = HitTarget.None;
                 _draggingModel = false;
                 _prevMouseLeftDown = false;
-                _holdTimer = 0;
-                _repeatAccum = 0;
                 return;
             }
 
@@ -918,10 +958,8 @@ namespace Client.Main.Controls.UI.Mobile
             MouseState mouse = Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
 
-            double dt = gameTime.ElapsedGameTime.TotalSeconds;
             bool held = false;
             HitTarget firedTarget = HitTarget.None;
-            Vector2 firedPos = Vector2.Zero;
 
             if (touches.Count > 0)
             {
@@ -956,9 +994,6 @@ namespace Client.Main.Controls.UI.Mobile
                         _pressedTarget = target;
                         held = target != HitTarget.None;
                         firedTarget = target;
-                        firedPos = vPos;
-                        _holdTimer = 0;
-                        _repeatAccum = 0;
                         if (target == HitTarget.ModelPreview)
                         {
                             _draggingModel = true;
@@ -977,8 +1012,6 @@ namespace Client.Main.Controls.UI.Mobile
                     _activeTouchId = null;
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
-                    _holdTimer = 0;
-                    _repeatAccum = 0;
                 }
 
                 _prevMouseLeftDown = false;
@@ -998,9 +1031,6 @@ namespace Client.Main.Controls.UI.Mobile
                         _pressedTarget = target;
                         held = target != HitTarget.None;
                         firedTarget = target;
-                        firedPos = vPos;
-                        _holdTimer = 0;
-                        _repeatAccum = 0;
                         if (target == HitTarget.ModelPreview)
                         {
                             _draggingModel = true;
@@ -1027,8 +1057,6 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
-                    _holdTimer = 0;
-                    _repeatAccum = 0;
                 }
 
                 _prevMouseLeftDown = mouseLeft;
@@ -1037,20 +1065,6 @@ namespace Client.Main.Controls.UI.Mobile
             if (firedTarget != HitTarget.None && firedTarget != HitTarget.ModelPreview)
             {
                 ExecuteTarget(firedTarget);
-            }
-            else if (held && IsStatPlusTarget(_pressedTarget) && hasPoints)
-            {
-                _holdTimer += dt;
-                if (_holdTimer >= RepeatInitialDelay)
-                {
-                    _repeatAccum += dt;
-                    while (_repeatAccum >= RepeatInterval && _lastPoints > 0)
-                    {
-                        _repeatAccum -= RepeatInterval;
-                        ExecuteTarget(_pressedTarget);
-                        SyncFromState();
-                    }
-                }
             }
         }
 
@@ -1129,9 +1143,6 @@ namespace Client.Main.Controls.UI.Mobile
             _statusTimer = 2.6;
         }
 
-        private static bool IsStatPlusTarget(HitTarget target)
-            => target >= HitTarget.StatPlus0 && target <= HitTarget.StatPlus4;
-
         private HitTarget HitTest(Vector2 vPos, in WindowLayout layout, bool hasPoints)
         {
             int px = (int)MathF.Round(vPos.X);
@@ -1146,16 +1157,30 @@ namespace Client.Main.Controls.UI.Mobile
             if (layout.TabStatsRect.Contains(px, py))
                 return HitTarget.TabStats;
 
-            if (_activeTab == CharacterTab.Stats && hasPoints)
+            if (_activeTab == CharacterTab.Stats)
             {
                 int visibleStatCount = _isDarkLordFamily ? StatCount : StatCount - 1;
+                var state = _characterState;
                 for (int i = 0; i < visibleStatCount; i++)
                 {
-                    Rectangle r = layout.GetPlusRect(i);
-                    // Slightly expand touch hit area for comfortable mobile tapping
-                    var hitRect = new Rectangle(r.X - 4, r.Y - 4, r.Width + 8, r.Height + 8);
-                    if (hitRect.Contains(px, py))
-                        return (HitTarget)((int)HitTarget.StatPlus0 + i);
+                    var attr = IndexToAttribute(i);
+                    bool canAdd = hasPoints && state != null && CharacterStatCalculator.GetMaxAddablePoints(state, attr) > 0;
+                    if (canAdd)
+                    {
+                        Rectangle r = layout.GetPlusRect(i);
+                        var hitRect = new Rectangle(r.X - 3, r.Y - 4, r.Width + 6, r.Height + 8);
+                        if (hitRect.Contains(px, py))
+                            return (HitTarget)((int)HitTarget.StatPlus0 + i);
+                    }
+
+                    bool canSub = state != null && CharacterStatCalculator.GetMaxSubtractablePoints(state, attr) > 0;
+                    if (canSub)
+                    {
+                        Rectangle m = layout.GetMinusRect(i);
+                        var hitRect = new Rectangle(m.X - 3, m.Y - 4, m.Width + 6, m.Height + 8);
+                        if (hitRect.Contains(px, py))
+                            return (HitTarget)((int)HitTarget.StatMinus0 + i);
+                    }
                 }
             }
             else if (_activeTab == CharacterTab.Character)
@@ -1232,77 +1257,142 @@ namespace Client.Main.Controls.UI.Mobile
                 case HitTarget.StatPlus2:
                 case HitTarget.StatPlus3:
                 case HitTarget.StatPlus4:
-                    OnStatPlusPressed((int)target - (int)HitTarget.StatPlus0);
+                    OpenStatKeypad((int)target - (int)HitTarget.StatPlus0, isAdd: true);
+                    break;
+
+                case HitTarget.StatMinus0:
+                case HitTarget.StatMinus1:
+                case HitTarget.StatMinus2:
+                case HitTarget.StatMinus3:
+                case HitTarget.StatMinus4:
+                    OpenStatKeypad((int)target - (int)HitTarget.StatMinus0, isAdd: false);
                     break;
             }
         }
 
-        private void OnStatPlusPressed(int statIndex)
+        private static CharacterStatAttribute IndexToAttribute(int statIndex) => statIndex switch
         {
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            0 => CharacterStatAttribute.Strength,
+            1 => CharacterStatAttribute.Agility,
+            2 => CharacterStatAttribute.Vitality,
+            3 => CharacterStatAttribute.Energy,
+            4 => CharacterStatAttribute.Leadership,
+            _ => CharacterStatAttribute.Strength
+        };
 
+        private void OpenStatKeypad(int statIndex, bool isAdd)
+        {
             _networkManager ??= MuGame.Network;
             _characterState ??= _networkManager?.GetCharacterState();
-            if (_characterState == null || _characterState.LevelUpPoints == 0)
+            if (_characterState == null)
                 return;
 
             bool isOffline = MuGame.AppSettings?.OfflineMode == true;
-            if (!isOffline && (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame))
+            if (!isOffline)
             {
-                MessageWindow.Show("Không thể cộng điểm: chưa kết nối máy chủ.");
-                return;
+                if (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame)
+                {
+                    MessageWindow.Show("Không thể thay đổi điểm: chưa kết nối máy chủ.");
+                    return;
+                }
+
+                if (!isAdd)
+                {
+                    // Season 6 OpenMU protocol has no client-to-server stat subtraction packet.
+                    // Never fake subtraction only on client when online.
+                    MessageWindow.Show("Máy chủ chưa hỗ trợ trừ điểm chỉ số (thiếu API server).");
+                    return;
+                }
             }
 
-            CharacterStatAttribute attribute = statIndex switch
-            {
-                0 => CharacterStatAttribute.Strength,
-                1 => CharacterStatAttribute.Agility,
-                2 => CharacterStatAttribute.Vitality,
-                3 => CharacterStatAttribute.Energy,
-                4 => CharacterStatAttribute.Leadership,
-                _ => CharacterStatAttribute.Strength
-            };
+            CharacterStatAttribute attr = IndexToAttribute(statIndex);
+            if (attr == CharacterStatAttribute.Leadership && !_isDarkLordFamily)
+                return;
 
+            int currentVal = CharacterStatCalculator.GetStatValue(_characterState, attr);
+            int maxAmount = isAdd
+                ? CharacterStatCalculator.GetMaxAddablePoints(_characterState, attr)
+                : CharacterStatCalculator.GetMaxSubtractablePoints(_characterState, attr);
+
+            if (maxAmount <= 0)
+                return;
+
+            _statKeypad.Open(statIndex, StatNames[statIndex], isAdd, currentVal, maxAmount, OnStatKeypadConfirmed);
+        }
+
+        private void OnStatKeypadConfirmed(int statIndex, bool isAdd, int amount)
+        {
+            if (amount <= 0)
+                return;
+
+            _networkManager ??= MuGame.Network;
+            _characterState ??= _networkManager?.GetCharacterState();
+            if (_characterState == null)
+                return;
+
+            CharacterStatAttribute attribute = IndexToAttribute(statIndex);
             if (attribute == CharacterStatAttribute.Leadership && !_isDarkLordFamily)
                 return;
 
-            var service = _networkManager?.GetCharacterService();
-            if (service != null)
+            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
+            if (isOffline)
             {
-                _ = service.SendIncreaseCharacterStatPointRequestAsync(attribute);
-                if (isOffline)
+                int delta = isAdd ? amount : -amount;
+                if (CharacterStatCalculator.TryApplyStatDelta(_characterState, attribute, delta, out string err))
                 {
+                    MuGame.OfflineSaveService?.RequestAutoSave(_characterState);
                     _hasSnapshot = false;
                     SyncFromState();
+                    SetStatusFeedback(isAdd ? $"Đã cộng {amount} {StatNames[statIndex]}." : $"Đã trừ {amount} {StatNames[statIndex]}.", isError: false);
                 }
-            }
-            else if (isOffline)
-            {
-                // Direct offline fallback if service is unavailable
-                _characterState.LevelUpPoints--;
-                switch (attribute)
+                else
                 {
-                    case CharacterStatAttribute.Strength:
-                        _characterState.Strength++;
-                        break;
-                    case CharacterStatAttribute.Agility:
-                        _characterState.Agility++;
-                        break;
-                    case CharacterStatAttribute.Vitality:
-                        _characterState.Vitality++;
-                        _characterState.UpdateMaximumHealthShield(_characterState.MaximumHealth + 3, _characterState.MaximumShield);
-                        break;
-                    case CharacterStatAttribute.Energy:
-                        _characterState.Energy++;
-                        _characterState.UpdateMaximumManaAbility(_characterState.MaximumMana + 2, _characterState.MaximumAbility + 1);
-                        break;
-                    case CharacterStatAttribute.Leadership:
-                        _characterState.Leadership++;
-                        break;
+                    SetStatusFeedback(err, isError: true);
                 }
-                MuGame.OfflineSaveService?.RequestAutoSave(_characterState);
-                _hasSnapshot = false;
-                SyncFromState();
+                return;
+            }
+
+            if (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame)
+            {
+                MessageWindow.Show("Mất kết nối máy chủ.");
+                return;
+            }
+
+            if (!isAdd)
+            {
+                MessageWindow.Show("Máy chủ chưa hỗ trợ trừ điểm chỉ số (thiếu API server).");
+                return;
+            }
+
+            var service = _networkManager.GetCharacterService();
+            if (service == null)
+            {
+                MessageWindow.Show("Không tìm thấy dịch vụ gửi yêu cầu cộng điểm.");
+                return;
+            }
+
+            // Standard MU S6 protocol only supports +1 per packet (0xF3 0x06).
+            // Cap batch sends to prevent flooding the server; note missing bulk-add API in report.
+            if (amount > 100)
+            {
+                MessageWindow.Show("Online giao thức gốc S6 chỉ gửi +1/gói tin. Vui lòng cộng tối đa 100 điểm/lần (hoặc thêm API cộng nhanh ở server).");
+                return;
+            }
+
+            _ = SendOnlineStatIncreasesAsync(service, attribute, amount);
+        }
+
+        private async System.Threading.Tasks.Task SendOnlineStatIncreasesAsync(
+            Networking.Services.CharacterService service,
+            CharacterStatAttribute attribute,
+            int amount)
+        {
+            for (int i = 0; i < amount; i++)
+            {
+                if (_networkManager == null || !_networkManager.IsConnected)
+                    break;
+
+                await service.SendIncreaseCharacterStatPointRequestAsync(attribute).ConfigureAwait(false);
             }
         }
 
@@ -1312,8 +1402,12 @@ namespace Client.Main.Controls.UI.Mobile
             if (s == null)
                 return;
 
-            bool isDarkLord = s.Class == CharacterClassNumber.DarkLord || s.Class == CharacterClassNumber.LordEmperor;
+            bool isDarkLord = CharacterStatCalculator.IsDarkLordFamily(s.Class);
             string name = s.Name ?? string.Empty;
+
+            var phys = CharacterStatCalculator.GetPhysicalDamage(s);
+            var magic = CharacterStatCalculator.GetMagicalDamage(s);
+            int defense = CharacterStatCalculator.GetDefense(s);
 
             if (_hasSnapshot &&
                 string.Equals(_lastName, name, StringComparison.Ordinal) &&
@@ -1340,6 +1434,9 @@ namespace Client.Main.Controls.UI.Mobile
                 _lastCmd == s.Leadership && _lastAddCmd == s.AddedLeadership &&
                 _lastAtkSpeed == s.AttackSpeed &&
                 _lastMagicSpeed == s.MagicSpeed &&
+                _lastPhysMin == phys.min && _lastPhysMax == phys.max &&
+                _lastMagicMin == magic.min && _lastMagicMax == magic.max &&
+                _lastDefense == defense &&
                 _isDarkLordFamily == isDarkLord)
             {
                 return;
@@ -1349,6 +1446,8 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 _staticSurfaceDirty = true;
             }
+
+            bool classChanged = !_hasSnapshot || _lastClass != s.Class;
 
             _hasSnapshot = true;
             _lastName = name;
@@ -1375,13 +1474,20 @@ namespace Client.Main.Controls.UI.Mobile
             _lastCmd = s.Leadership; _lastAddCmd = s.AddedLeadership;
             _lastAtkSpeed = s.AttackSpeed;
             _lastMagicSpeed = s.MagicSpeed;
+            _lastPhysMin = phys.min; _lastPhysMax = phys.max;
+            _lastMagicMin = magic.min; _lastMagicMax = magic.max;
+            _lastDefense = defense;
             _isDarkLordFamily = isDarkLord;
+
+            if (classChanged)
+            {
+                _hintLines = CharacterStatCalculator.GetStatHintLines(s.Class);
+            }
 
             _nameText = string.IsNullOrWhiteSpace(name) ? "Nhân vật" : name;
             _classText = CharacterClassDatabase.GetClassName(s.Class);
             _levelOnlyText = s.MasterLevel > 0 ? $"MLv.{s.MasterLevel}" : $"Lv.{s.Level}";
             _levelSubtitleText = $"{_levelOnlyText} - {_classText}";
-            _pointsText = $"{s.LevelUpPoints}";
 
             ulong nextExp = s.ExperienceForNextLevel > 1UL
                 ? s.ExperienceForNextLevel
@@ -1400,13 +1506,10 @@ namespace Client.Main.Controls.UI.Mobile
             UpdateStatEntry(3, s.Energy, s.AddedEnergy);
             UpdateStatEntry(4, s.Leadership, s.AddedLeadership);
 
-            var phys = CharacterInfoWindowControl.GetPhysicalDamage(s);
-            var magic = CharacterInfoWindowControl.GetMagicalDamage(s);
-            int pvmAtk = CharacterInfoWindowControl.GetPvMAttackRate(s);
-            int defense = CharacterInfoWindowControl.GetDefense(s);
-            int pvmDef = CharacterInfoWindowControl.GetPvMDefenseRate(s);
-            int pvpAtk = CharacterInfoWindowControl.GetPvPAttackRate(s);
-            int pvpDef = CharacterInfoWindowControl.GetPvPDefenseRate(s);
+            int pvmAtk = CharacterStatCalculator.GetPvMAttackRate(s);
+            int pvmDef = CharacterStatCalculator.GetPvMDefenseRate(s);
+            int pvpAtk = CharacterStatCalculator.GetPvPAttackRate(s);
+            int pvpDef = CharacterStatCalculator.GetPvPDefenseRate(s);
 
             _physDmgText = $"{phys.min} ~ {phys.max}";
             _magicDmgText = $"{magic.min} ~ {magic.max}";
@@ -1757,6 +1860,11 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     DrawCharacterTab(sb, pixel, font, in layout, has3DPreview);
                 }
+
+                if (_statKeypad.Visible)
+                {
+                    _statKeypad.Draw(gd, sb, pixel, font, Alpha);
+                }
             }
             finally
             {
@@ -1793,9 +1901,6 @@ namespace Client.Main.Controls.UI.Mobile
             // Rounded tabs (active: #8E7A52 fill, #EACE82 text, no underline; inactive: #1A1A1E fill, thin gray border, white text)
             DrawTabButton(sb, pixel, font, layout.TabCharacterRect, "NHÂN VẬT", _activeTab == CharacterTab.Character, _pressedTarget == HitTarget.TabCharacter, 0.54f);
             DrawTabButton(sb, pixel, font, layout.TabStatsRect, "CHỈ SỐ", _activeTab == CharacterTab.Stats, _pressedTarget == HitTarget.TabStats, 0.54f);
-
-            // Stat points: plain gold number without box or border
-            DrawTextFitRight(sb, font, _pointsText, layout.PointsBadgeRect, 0.56f, Theme.TextPoints * Alpha, shadow: true);
 
             // Close button X: dark rounded square with thin gray border (no red background)
             bool closePressed = _pressedTarget == HitTarget.Close;
@@ -1856,7 +1961,7 @@ namespace Client.Main.Controls.UI.Mobile
                     "AG", _agText, _lastMaxAg > 0 ? _lastAg / (float)maxAg : 0f, Theme.AgTrack, Theme.AgFillTop, Theme.AgFillBottom);
             }
 
-            // Column 1 Bottom: THUỘC TÍNH (with + buttons when points remain)
+            // Column 1 Bottom: THUỘC TÍNH (shows [value] [−] [+] and keeps +points badge in header)
             bool hasPoints = _lastPoints > 0;
             DrawCardTitle(sb, font, layout.Col1Attributes, "THUỘC TÍNH", hasPoints ? $"+{_lastPoints}" : null);
             {
@@ -1864,6 +1969,7 @@ namespace Client.Main.Controls.UI.Mobile
                 int visibleCount = _isDarkLordFamily ? StatCount : StatCount - 1;
                 int rowGap = 4;
                 int rowH = Math.Max(18, (content.Height - rowGap * (visibleCount - 1)) / visibleCount);
+                var state = _characterState;
 
                 for (int i = 0; i < visibleCount; i++)
                 {
@@ -1871,29 +1977,42 @@ namespace Client.Main.Controls.UI.Mobile
                     sb.Draw(pixel, rowRect, Theme.BgDarkest * (0.65f * Alpha));
                     UiDrawHelper.DrawBorder(sb, rowRect, Theme.Divider * 0.6f, 1);
 
+                    Rectangle minusRect = layout.GetMinusRect(i);
                     Rectangle plusRect = layout.GetPlusRect(i);
-                    int valueRight = hasPoints ? plusRect.X - 6 : rowRect.Right - 8;
-                    int labelW = Math.Clamp((int)MathF.Round(rowRect.Width * 0.44f), 64, 130);
+                    int valueRight = minusRect.X - 6;
+                    int labelW = Math.Clamp((int)MathF.Round(rowRect.Width * 0.36f), 58, 118);
 
                     DrawTextFitLeft(
                         sb, font, StatNames[i],
                         new Rectangle(rowRect.X + 8, rowRect.Y, labelW, rowRect.Height),
-                        0.50f, Theme.TextPrimary * Alpha, shadow: true);
+                        0.48f, Theme.TextPrimary * Alpha, shadow: true);
 
                     Color valColor = _statHasBonus[i] ? Theme.TextBonus : Theme.TextGold;
                     int valX = rowRect.X + 8 + labelW + 4;
                     DrawTextFitRight(
                         sb, font, _statValueTexts[i],
-                        new Rectangle(valX, rowRect.Y, Math.Max(20, valueRight - valX), rowRect.Height),
-                        0.52f, valColor * Alpha, shadow: true);
+                        new Rectangle(valX, rowRect.Y, Math.Max(18, valueRight - valX), rowRect.Height),
+                        0.50f, valColor * Alpha, shadow: true);
 
-                    if (hasPoints)
-                    {
-                        bool isPressed = _pressedTarget == (HitTarget)((int)HitTarget.StatPlus0 + i);
-                        sb.Draw(pixel, plusRect, (isPressed ? Theme.PlusFillPressed : Theme.PlusFill) * Alpha);
-                        UiDrawHelper.DrawBorder(sb, plusRect, Theme.PlusBorder * Alpha, 1);
-                        DrawTextFitCenter(sb, font, "+", plusRect, 0.78f, Color.White * Alpha, padX: 2, shadow: true);
-                    }
+                    var attr = IndexToAttribute(i);
+                    bool canSub = state != null && CharacterStatCalculator.GetMaxSubtractablePoints(state, attr) > 0;
+                    bool canAdd = hasPoints && state != null && CharacterStatCalculator.GetMaxAddablePoints(state, attr) > 0;
+
+                    bool minusPressed = canSub && _pressedTarget == (HitTarget)((int)HitTarget.StatMinus0 + i);
+                    Color minusFill = canSub ? (minusPressed ? Theme.MinusFillPressed : Theme.MinusFill) : Theme.BtnDisabledFill;
+                    Color minusBorder = canSub ? Theme.MinusBorder : Theme.BtnDisabledBorder;
+                    Color minusText = canSub ? Color.White : Theme.BtnDisabledText;
+                    sb.Draw(pixel, minusRect, minusFill * Alpha);
+                    UiDrawHelper.DrawBorder(sb, minusRect, minusBorder * Alpha, 1);
+                    DrawTextFitCenter(sb, font, "-", minusRect, 0.78f, minusText * Alpha, padX: 2, shadow: canSub);
+
+                    bool plusPressed = canAdd && _pressedTarget == (HitTarget)((int)HitTarget.StatPlus0 + i);
+                    Color plusFill = canAdd ? (plusPressed ? Theme.PlusFillPressed : Theme.PlusFill) : Theme.BtnDisabledFill;
+                    Color plusBorder = canAdd ? Theme.PlusBorder : Theme.BtnDisabledBorder;
+                    Color plusText = canAdd ? Color.White : Theme.BtnDisabledText;
+                    sb.Draw(pixel, plusRect, plusFill * Alpha);
+                    UiDrawHelper.DrawBorder(sb, plusRect, plusBorder * Alpha, 1);
+                    DrawTextFitCenter(sb, font, "+", plusRect, 0.78f, plusText * Alpha, padX: 2, shadow: canAdd);
                 }
             }
 
@@ -1916,7 +2035,7 @@ namespace Client.Main.Controls.UI.Mobile
                 DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 4, content.Width, rowH),
                     "Tốc phép", _magicSpeedText, Theme.TextValue);
 
-                // Subtle hint panel in remaining space of TẤN CÔNG column
+                // Per-class accurate hint panel in remaining space of TẤN CÔNG column
                 int noteY = content.Y + (rowH + rowGap) * rowCount + 8;
                 int noteH = content.Bottom - noteY;
                 if (noteH >= 48)
@@ -1924,12 +2043,15 @@ namespace Client.Main.Controls.UI.Mobile
                     var noteRect = new Rectangle(content.X, noteY, content.Width, noteH);
                     sb.Draw(pixel, noteRect, Theme.BgDarkest * (0.5f * Alpha));
                     UiDrawHelper.DrawBorder(sb, noteRect, Theme.Divider * 0.45f, 1);
-                    int lineH = Math.Clamp(noteH / 3, 16, 26);
+                    int maxLines = Math.Max(1, _hintLines.Length) + 1;
+                    int lineH = Math.Clamp((noteH - 8) / maxLines, 14, 24);
                     DrawTextFitLeft(sb, font, "Gợi ý chỉ số", new Rectangle(noteRect.X + 8, noteRect.Y + 4, noteRect.Width - 16, lineH), 0.46f, Theme.TextGold * Alpha, shadow: false);
-                    DrawTextFitLeft(sb, font, "STR/AGI: ST vật lý, tốc đánh", new Rectangle(noteRect.X + 8, noteRect.Y + 4 + lineH, noteRect.Width - 16, lineH), 0.42f, Theme.TextMuted * Alpha, shadow: false);
-                    if (noteH >= lineH * 3 + 6)
+                    for (int h = 0; h < _hintLines.Length; h++)
                     {
-                        DrawTextFitLeft(sb, font, "ENE: ST phép, mana, AG", new Rectangle(noteRect.X + 8, noteRect.Y + 4 + lineH * 2, noteRect.Width - 16, lineH), 0.42f, Theme.TextMuted * Alpha, shadow: false);
+                        int ly = noteRect.Y + 4 + lineH * (h + 1);
+                        if (ly + lineH > noteRect.Bottom - 2)
+                            break;
+                        DrawTextFitLeft(sb, font, _hintLines[h], new Rectangle(noteRect.X + 8, ly, noteRect.Width - 16, lineH), 0.40f, Theme.TextMuted * Alpha, shadow: false);
                     }
                 }
             }
@@ -2470,8 +2592,11 @@ namespace Client.Main.Controls.UI.Mobile
             if (_subscribedState != null)
             {
                 _subscribedState.InventoryChanged -= OnInventoryChangedFromState;
+                _subscribedState.EquipmentChanged -= OnStatsSourceChangedFromState;
+                _subscribedState.AttackSpeedsChanged -= OnStatsSourceChangedFromState;
                 _subscribedState = null;
             }
+            _statKeypad.Dispose();
             DisposeRoundedTextures();
             _equipSlotTextures.Clear();
             _charPreviewTarget?.Dispose();
