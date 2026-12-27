@@ -25,6 +25,7 @@ namespace Client.Main.Controls.UI.Game.Skills
 
         private readonly List<SkillSlotControl> _skillSlots = new();
         private readonly LabelControl _titleLabel;
+        private readonly LabelControl _closeButton;
         private readonly UIControl _detailPanel;
         private readonly LabelControl _detailNameLabel;
         private readonly LabelControl _detailTypeLabel;
@@ -37,6 +38,11 @@ namespace Client.Main.Controls.UI.Game.Skills
         /// Fired when a skill is selected from the panel.
         /// </summary>
         public event Action<SkillEntryState>? SkillSelected;
+
+        /// <summary>
+        /// Fired when the panel is closed (with or without selecting a skill).
+        /// </summary>
+        public event Action? Closed;
 
         public SkillSelectionPanel()
         {
@@ -60,6 +66,23 @@ namespace Client.Main.Controls.UI.Game.Skills
                 Align = ControlAlign.HorizontalCenter
             };
             Controls.Add(_titleLabel);
+
+            _closeButton = new LabelControl
+            {
+                Text = "X",
+                TextColor = Color.Gold,
+                BackgroundColor = new Color(40, 20, 20, 220),
+                BorderColor = Color.Gold,
+                BorderThickness = 1,
+                AutoViewSize = false,
+                ControlSize = new Point(26, 24),
+                ViewSize = new Point(26, 24),
+                Interactive = true,
+                TextAlign = HorizontalAlign.Center,
+                Y = 6
+            };
+            _closeButton.Click += (_, _) => Close();
+            Controls.Add(_closeButton);
 
             _detailPanel = new PanelControl
             {
@@ -145,8 +168,11 @@ namespace Client.Main.Controls.UI.Game.Skills
             ViewSize = new Point(totalWidth, totalHeight);
             ControlSize = ViewSize;
 
-            _titleLabel.ViewSize = new Point(totalWidth - (PADDING * 2), 24);
+            _titleLabel.ViewSize = new Point(totalWidth - (PADDING * 2) - 32, 24);
             _titleLabel.X = PADDING;
+            _closeButton.X = totalWidth - PADDING - _closeButton.ViewSize.X;
+            _closeButton.Y = 6;
+            _closeButton.BringToFront();
 
             // Create skill slots in grid
             for (int i = 0; i < skills.Count; i++)
@@ -197,7 +223,11 @@ namespace Client.Main.Controls.UI.Game.Skills
         /// </summary>
         public void Close()
         {
+            if (!Visible)
+                return;
+
             Visible = false;
+            Closed?.Invoke();
         }
 
         private void OnSkillSlotClicked(SkillSlotControl slot)

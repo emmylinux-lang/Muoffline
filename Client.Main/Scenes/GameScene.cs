@@ -76,6 +76,21 @@ namespace Client.Main.Scenes
         private GameSceneUiPreloadController _uiPreloadController;
         private GameSceneWindowCloseController _windowCloseController;
 
+        private sealed class MobileQuickItemSlot
+        {
+            public byte Slot;
+            public byte Group;
+            public short Number;
+            public string ShortName = string.Empty;
+        }
+
+        private MonsterObject _lockedTarget;
+        private readonly Core.Client.SkillEntryState[] _mobileSkillSlots = new Core.Client.SkillEntryState[8];
+        private int _pendingMobileSkillSlotIndex = -1;
+        private readonly MobileQuickItemSlot[] _mobileQuickSlots = new MobileQuickItemSlot[4];
+        private int _pendingMobileQuickSlotIndex = -1;
+        private Core.Client.CharacterState _mobileObservedState;
+
         // Performance optimization fields - track object IDs for O(1) lookups
         // ───────────────────────── Properties ─────────────────────────
         public HeroObject Hero => _hero;
@@ -199,18 +214,21 @@ namespace Client.Main.Scenes
                 _mobileHud = new MobileHudControl();
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
-                _mobileHud.LeftQuickSlotPressed += slotIndex =>
-                {
-                    if (slotIndex == 0) // Slot 0: HP Potion / Q action
-                        _logger?.LogInformation("Quick slot 0 (Q / HP Potion) triggered");
-                    else if (slotIndex == 1) // Slot 1: MP Potion / W action
-                        _logger?.LogInformation("Quick slot 1 (W / MP Potion) triggered");
-                    else if (slotIndex == 2) // Slot 2: E action
-                        _logger?.LogInformation("Quick slot 2 (E action) triggered");
-                    else if (slotIndex == 3) // Slot 3: R action
-                        _logger?.LogInformation("Quick slot 3 (R action) triggered");
-                };
+                _mobileHud.AtkPressed += OnMobileAttackPressed;
+                _mobileHud.SwordPressed += OnMobileAttackPressed;
+                _mobileHud.TargetLockPressed += OnMobileTargetLockPressed;
+                _mobileHud.SkillSlotPressed += OnMobileSkillSlotPressed;
+                _mobileHud.PageTogglePressed += OnMobilePageTogglePressed;
+                _mobileHud.LeftQuickSlotPressed += OnMobileLeftQuickSlotPressed;
                 _mobileHud.ChatPressed += OnMobileChatPressed;
+
+                _inventoryControl.ItemSelectedForQuickSlot += OnMobileQuickSlotItemSelected;
+                _inventoryControl.QuickSlotSelectionCanceled += OnMobileQuickSlotSelectionCanceled;
+                _mobileObservedState = MuGame.Network?.GetCharacterState();
+                if (_mobileObservedState != null)
+                {
+                    _mobileObservedState.InventoryChanged += OnMobileInventoryChanged;
+                }
 
                 var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
                 _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false);
@@ -253,6 +271,11 @@ namespace Client.Main.Scenes
                 // so the invisible box does not intercept taps over the chat log or chat input.
                 _skillQuickSlot.Visible = false;
                 _skillQuickSlot.Interactive = false;
+
+                _skillSelectionPanel.SkillSelected += OnMobileSkillSelectedFromPanel;
+                _skillSelectionPanel.Closed += OnMobileSkillPanelClosed;
+                RefreshMobileSkillSlotLabels();
+                RefreshMobileQuickSlotLabels();
             }
             _skillController = new GameSceneSkillController(this, _skillQuickSlot, _logger, _duelController.IsDuelAttackTarget);
 
@@ -620,7 +643,18 @@ namespace Client.Main.Scenes
                 Hero?.EndJoystickMovement();
                 _playerMenuController?.ResetOnWorldUnavailable();
                 _skillController?.ClearPending();
+                if (_lockedTarget != null)
+                {
+                    _lockedTarget = null;
+                    _mobileHud?.SetTargetLockActive(false);
+                }
                 return;
+            }
+
+            if (_lockedTarget != null && (_lockedTarget.IsDead || _lockedTarget.World != World || !_lockedTarget.Visible))
+            {
+                _lockedTarget = null;
+                _mobileHud?.SetTargetLockActive(false);
             }
 
             UpdateJoystickMovement(gameTime);
@@ -676,6 +710,378 @@ namespace Client.Main.Scenes
                 _pingTimer = 0;
                 _ = UpdatePingAsync();
             }
+        }
+
+        private void OnMobileAttackPressed()
+        {
+            if (World == null || World.Status != GameControlStatus.Ready || Hero == null || Hero.IsDead)
+                return;
+
+            MonsterObject target = GetValidLockedTarget();
+            if (target == null)
+            {
+                float attackRange = Hero.GetAttackRangeTiles();
+                target = FindNearestMonster(attackRange);
+            }
+
+            if (target != null)
+            {
+                Hero.Attack(target);
+                return;
+            }
+
+            // In offline mode without spawned MonsterObject entities in World.Monsters,
+            // still play the hero's swing animation so ATK/Sword provides immediate feedback.
+            if (MuGame.AppSettings?.OfflineMode == true &&
+                !Hero.IsMoving &&
+                !Hero.IsAttackOrSkillAnimationPlaying())
+            {
+                var attackAction = Hero.GetAttackAnimation();
+                Hero.PlayAction((ushort)attackAction);
+            }
+        }
+
+        private void OnMobileTargetLockPressed()
+        {
+            if (World == null || World.Status != GameControlStatus.Ready || Hero == null || Hero.IsDead)
+            {
+                _lockedTarget = null;
+                _mobileHud?.SetTargetLockActive(false);
+                return;
+            }
+
+            if (_lockedTarget != null)
+            {
+                _lockedTarget = null;
+                _mobileHud?.SetTargetLockActive(false);
+                _chatLog?.AddMessage("System", "Target unlocked.", MessageType.System);
+                return;
+            }
+
+            var nearest = FindNearestMonster(float.MaxValue);
+            _lockedTarget = nearest;
+            _mobileHud?.SetTargetLockActive(nearest != null);
+
+            if (nearest != null)
+            {
+                _chatLog?.AddMessage("System", $"Target locked: {nearest.DisplayName}.", MessageType.System);
+            }
+            else
+            {
+                _chatLog?.AddMessage("System", "No monsters nearby.", MessageType.System);
+            }
+        }
+
+        private void OnMobileSkillSlotPressed(int slotIndex)
+        {
+            if ((uint)slotIndex >= 4 || _mobileHud == null)
+                return;
+
+            if (World == null || World.Status != GameControlStatus.Ready || Hero == null || Hero.IsDead)
+                return;
+
+            int globalIndex = _mobileHud.SkillPageIndex * 4 + slotIndex;
+            var assignedSkill = _mobileSkillSlots[globalIndex];
+            if (assignedSkill == null)
+            {
+                var charState = MuGame.Network?.GetCharacterState();
+                if (charState == null || _skillSelectionPanel == null)
+                    return;
+
+                if (_skillSelectionPanel.Visible && _pendingMobileSkillSlotIndex == globalIndex)
+                {
+                    _skillSelectionPanel.Close();
+                    return;
+                }
+
+                _pendingMobileSkillSlotIndex = globalIndex;
+                _skillSelectionPanel.Open(charState);
+                return;
+            }
+
+            var target = GetMobileSkillTarget(assignedSkill.SkillId);
+            if (_skillController?.TryCastSkillForMobile(assignedSkill, target) == false &&
+                target == null &&
+                !SkillDatabase.IsAreaSkill(assignedSkill.SkillId) &&
+                SkillDatabase.GetSkillType(assignedSkill.SkillId) != Client.Data.BMD.SkillType.Self)
+            {
+                _chatLog?.AddMessage("System", "No target in range.", MessageType.System);
+            }
+        }
+
+        private void OnMobileSkillSelectedFromPanel(Core.Client.SkillEntryState skill)
+        {
+            if (_pendingMobileSkillSlotIndex < 0 || _pendingMobileSkillSlotIndex >= _mobileSkillSlots.Length)
+                return;
+
+            _mobileSkillSlots[_pendingMobileSkillSlotIndex] = skill;
+            _pendingMobileSkillSlotIndex = -1;
+            RefreshMobileSkillSlotLabels();
+        }
+
+        private void OnMobileSkillPanelClosed()
+        {
+            _pendingMobileSkillSlotIndex = -1;
+        }
+
+        private void OnMobilePageTogglePressed()
+        {
+            RefreshMobileSkillSlotLabels();
+        }
+
+        private void OnMobileLeftQuickSlotPressed(int slotIndex)
+        {
+            if ((uint)slotIndex >= 4 || _inventoryControl == null)
+                return;
+
+            if (World == null || World.Status != GameControlStatus.Ready)
+                return;
+
+            var charState = MuGame.Network?.GetCharacterState();
+            var entry = _mobileQuickSlots[slotIndex];
+            if (entry != null && charState != null &&
+                TryResolveQuickSlotEntry(entry, charState, out byte resolvedSlot, out int totalCount) &&
+                totalCount > 0)
+            {
+                if (charState.GetInventoryItems().TryGetValue(resolvedSlot, out var rawData))
+                {
+                    var definition = ItemDatabase.GetItemDefinition(rawData);
+                    _inventoryControl.ConsumeInventorySlot(resolvedSlot, definition);
+                    RefreshMobileQuickSlotLabels();
+                    return;
+                }
+            }
+
+            // Empty or depleted slot: clear assignment and open inventory to pick a consumable item.
+            _mobileQuickSlots[slotIndex] = null;
+            RefreshMobileQuickSlotLabels();
+
+            if (_inventoryControl.Visible && _inventoryControl.IsSelectingForQuickSlot && _pendingMobileQuickSlotIndex == slotIndex)
+            {
+                _inventoryControl.Hide();
+                return;
+            }
+
+            _pendingMobileQuickSlotIndex = slotIndex;
+            _inventoryControl.BeginQuickSlotSelection();
+            _chatLog?.AddMessage("System", "Tap a consumable item in inventory to assign.", MessageType.System);
+        }
+
+        private void OnMobileQuickSlotItemSelected(byte itemSlot, byte[] rawData)
+        {
+            if (_pendingMobileQuickSlotIndex < 0 || _pendingMobileQuickSlotIndex >= _mobileQuickSlots.Length)
+                return;
+
+            if (rawData == null || !ItemDataParser.TryGetGroupAndNumber(rawData, out byte group, out short number))
+            {
+                _pendingMobileQuickSlotIndex = -1;
+                return;
+            }
+
+            string fullName = ItemDatabase.GetItemDefinition(rawData)?.Name ?? ItemDatabase.GetItemName(rawData) ?? "Item";
+            _mobileQuickSlots[_pendingMobileQuickSlotIndex] = new MobileQuickItemSlot
+            {
+                Slot = itemSlot,
+                Group = group,
+                Number = number,
+                ShortName = FormatShortItemLabel(group, number, fullName)
+            };
+            _pendingMobileQuickSlotIndex = -1;
+            RefreshMobileQuickSlotLabels();
+        }
+
+        private void OnMobileQuickSlotSelectionCanceled()
+        {
+            _pendingMobileQuickSlotIndex = -1;
+        }
+
+        private void OnMobileInventoryChanged()
+        {
+            MuGame.ScheduleOnMainThread(RefreshMobileQuickSlotLabels);
+        }
+
+        private void RefreshMobileSkillSlotLabels()
+        {
+            if (_mobileHud == null)
+                return;
+
+            int pageOffset = _mobileHud.SkillPageIndex * 4;
+            for (int i = 0; i < 4; i++)
+            {
+                var skill = _mobileSkillSlots[pageOffset + i];
+                _mobileHud.SetSkillSlotLabel(i, skill != null ? FormatShortSkillLabel(skill.SkillId) : null);
+            }
+        }
+
+        private void RefreshMobileQuickSlotLabels()
+        {
+            if (_mobileHud == null)
+                return;
+
+            var charState = MuGame.Network?.GetCharacterState();
+            for (int i = 0; i < 4; i++)
+            {
+                var entry = _mobileQuickSlots[i];
+                if (entry == null || charState == null ||
+                    !TryResolveQuickSlotEntry(entry, charState, out _, out int totalCount) ||
+                    totalCount <= 0)
+                {
+                    if (entry != null && charState != null)
+                        _mobileQuickSlots[i] = null;
+                    _mobileHud.SetQuickSlotLabel(i, null);
+                }
+                else
+                {
+                    _mobileHud.SetQuickSlotLabel(i, $"{entry.ShortName}\nx{totalCount}");
+                }
+            }
+        }
+
+        private MonsterObject GetValidLockedTarget()
+        {
+            if (_lockedTarget == null)
+                return null;
+
+            if (_lockedTarget.IsDead || _lockedTarget.World != World || !_lockedTarget.Visible)
+            {
+                _lockedTarget = null;
+                _mobileHud?.SetTargetLockActive(false);
+                return null;
+            }
+
+            return _lockedTarget;
+        }
+
+        private MonsterObject GetMobileSkillTarget(ushort skillId)
+        {
+            var locked = GetValidLockedTarget();
+            if (locked != null)
+                return locked;
+
+            uint skillRange = SkillDatabase.GetSkillRange(skillId);
+            float maxRange = skillRange > 0 ? skillRange : 8f;
+            return FindNearestMonster(maxRange);
+        }
+
+        private MonsterObject FindNearestMonster(float maxRange)
+        {
+            if (World == null || Hero == null)
+                return null;
+
+            var monsters = World.Monsters;
+            if (monsters == null || monsters.Count == 0)
+                return null;
+
+            float maxDistSq = maxRange == float.MaxValue ? float.MaxValue : maxRange * maxRange;
+            float bestDistSq = maxDistSq;
+            MonsterObject nearest = null;
+            Vector2 heroPos = Hero.Location;
+
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                var monster = monsters[i];
+                if (monster == null || monster.IsDead || monster.World != World || !monster.Visible)
+                    continue;
+
+                float distSq = Vector2.DistanceSquared(heroPos, monster.Location);
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    nearest = monster;
+                }
+            }
+
+            return nearest;
+        }
+
+        private static bool TryResolveQuickSlotEntry(
+            MobileQuickItemSlot entry,
+            Core.Client.CharacterState state,
+            out byte resolvedSlot,
+            out int totalCount)
+        {
+            resolvedSlot = 0;
+            totalCount = 0;
+            bool foundSlot = false;
+
+            var items = state.GetInventoryItems();
+            if (items.TryGetValue(entry.Slot, out var preferredRaw) &&
+                preferredRaw != null &&
+                ItemDataParser.TryGetGroupAndNumber(preferredRaw, out byte pg, out short pn) &&
+                pg == entry.Group && pn == entry.Number)
+            {
+                resolvedSlot = entry.Slot;
+                foundSlot = true;
+            }
+
+            foreach (var kvp in items)
+            {
+                if (kvp.Key < InventoryControl.InventorySlotOffsetConstant || kvp.Value == null)
+                    continue;
+
+                if (!ItemDataParser.TryGetGroupAndNumber(kvp.Value, out byte g, out short n))
+                    continue;
+
+                if (g != entry.Group || n != entry.Number)
+                    continue;
+
+                if (!foundSlot)
+                {
+                    resolvedSlot = kvp.Key;
+                    foundSlot = true;
+                }
+
+                byte dur = ItemDatabase.GetItemDurability(kvp.Value);
+                totalCount += Math.Max(1, (int)dur);
+            }
+
+            if (foundSlot)
+                entry.Slot = resolvedSlot;
+
+            return foundSlot;
+        }
+
+        private static string FormatShortSkillLabel(ushort skillId)
+        {
+            string name = SkillDatabase.GetSkillName(skillId);
+            if (string.IsNullOrWhiteSpace(name))
+                return $"S{skillId}";
+
+            string trimmed = name.Trim();
+            int spaceIdx = trimmed.IndexOf(' ');
+            if (spaceIdx > 0 && spaceIdx <= 6)
+                return trimmed.Substring(0, spaceIdx);
+
+            return trimmed.Length <= 5 ? trimmed : trimmed.Substring(0, 5);
+        }
+
+        private static string FormatShortItemLabel(byte group, short number, string fullName)
+        {
+            if (group == Core.OfflineItemCodec.GroupPotions)
+            {
+                return number switch
+                {
+                    0 => "APL",
+                    1 => "HP-",
+                    2 => "HP",
+                    3 => "HP+",
+                    4 => "MP-",
+                    5 => "MP",
+                    6 => "MP+",
+                    _ => TruncateItemLabel(fullName)
+                };
+            }
+
+            return TruncateItemLabel(fullName);
+        }
+
+        private static string TruncateItemLabel(string fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName))
+                return "ITM";
+
+            string trimmed = fullName.Trim();
+            return trimmed.Length <= 4 ? trimmed : trimmed.Substring(0, 4);
         }
 
         private void OnMobileChatPressed()
@@ -773,6 +1179,20 @@ namespace Client.Main.Scenes
             {
                 Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
                 if (_chatInput.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            if (_skillSelectionPanel != null && _skillSelectionPanel.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (_skillSelectionPanel.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            if (_inventoryControl != null && _inventoryControl.Visible)
+            {
+                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (_inventoryControl.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
                     return true;
             }
 
@@ -952,6 +1372,31 @@ namespace Client.Main.Scenes
                     _hero.PlayerMoved -= _windowCloseController.OnHeroMoved;
                     _hero.PlayerTookDamage -= _windowCloseController.OnHeroTookDamage;
                 }
+            }
+            if (_mobileObservedState != null)
+            {
+                _mobileObservedState.InventoryChanged -= OnMobileInventoryChanged;
+                _mobileObservedState = null;
+            }
+            if (_inventoryControl != null)
+            {
+                _inventoryControl.ItemSelectedForQuickSlot -= OnMobileQuickSlotItemSelected;
+                _inventoryControl.QuickSlotSelectionCanceled -= OnMobileQuickSlotSelectionCanceled;
+            }
+            if (_skillSelectionPanel != null)
+            {
+                _skillSelectionPanel.SkillSelected -= OnMobileSkillSelectedFromPanel;
+                _skillSelectionPanel.Closed -= OnMobileSkillPanelClosed;
+            }
+            if (_mobileHud != null)
+            {
+                _mobileHud.AtkPressed -= OnMobileAttackPressed;
+                _mobileHud.SwordPressed -= OnMobileAttackPressed;
+                _mobileHud.TargetLockPressed -= OnMobileTargetLockPressed;
+                _mobileHud.SkillSlotPressed -= OnMobileSkillSlotPressed;
+                _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
+                _mobileHud.LeftQuickSlotPressed -= OnMobileLeftQuickSlotPressed;
+                _mobileHud.ChatPressed -= OnMobileChatPressed;
             }
             base.Dispose();
         }

@@ -79,6 +79,8 @@ using Client.Main.Helpers;
         private bool _chatActive;
         private bool _isAttacking;
         private readonly int?[] _activeSkillTouchIds = new int?[4];
+        private readonly string[] _skillSlotLabels = new string[4];
+        private readonly string[] _quickSlotLabels = new string[4];
         private int? _activeSwordTouchId;
         private int? _activePageTouchId;
         private int? _activeLockTouchId;
@@ -91,6 +93,23 @@ using Client.Main.Helpers;
         {
             get => _chatActive;
             set => _chatActive = value;
+        }
+
+        public void SetTargetLockActive(bool active)
+        {
+            _targetLockActive = active;
+        }
+
+        public void SetSkillSlotLabel(int slotIndex, string label)
+        {
+            if ((uint)slotIndex < 4)
+                _skillSlotLabels[slotIndex] = label;
+        }
+
+        public void SetQuickSlotLabel(int slotIndex, string label)
+        {
+            if ((uint)slotIndex < 4)
+                _quickSlotLabels[slotIndex] = label;
         }
 
         public readonly struct MobileChatLayout
@@ -446,12 +465,12 @@ using Client.Main.Helpers;
                 }
             }
 
-            if (swordHitThisFrame && _activeSwordTouchId == null)
+            if (swordHitThisFrame)
             {
                 _activeSwordTouchId = 1;
                 SwordPressed?.Invoke();
             }
-            else if (!swordHitThisFrame)
+            else
             {
                 _activeSwordTouchId = null;
             }
@@ -470,7 +489,6 @@ using Client.Main.Helpers;
             if (lockHitThisFrame && _activeLockTouchId == null)
             {
                 _activeLockTouchId = 1;
-                _targetLockActive = !_targetLockActive;
                 TargetLockPressed?.Invoke();
             }
             else if (!lockHitThisFrame)
@@ -883,13 +901,31 @@ using Client.Main.Helpers;
 
                 if (font != null)
                 {
-                    const string plusLabel = "+";
-                    const float plusScale = 0.5f;
-                    Vector2 textSize = font.MeasureString(plusLabel) * plusScale;
-                    Vector2 textPos = new Vector2(
-                        rect.X + (rect.Width - textSize.X) * 0.5f,
-                        rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f);
-                    sb.DrawString(font, plusLabel, textPos, PlusLabelColor, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
+                    string qLabel = _quickSlotLabels[i];
+                    if (string.IsNullOrEmpty(qLabel))
+                    {
+                        const string plusLabel = "+";
+                        const float plusScale = 0.5f;
+                        Vector2 textSize = font.MeasureString(plusLabel) * plusScale;
+                        Vector2 textPos = new Vector2(
+                            rect.X + (rect.Width - textSize.X) * 0.5f,
+                            rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f);
+                        sb.DrawString(font, plusLabel, textPos, PlusLabelColor, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
+                    }
+                    else
+                    {
+                        Vector2 rawSize = font.MeasureString(qLabel);
+                        float maxW = rect.Width - 6f;
+                        float maxH = rect.Height - 6f;
+                        float labelScale = MathF.Min(
+                            0.42f,
+                            MathF.Min(maxW / MathF.Max(rawSize.X, 1f), maxH / MathF.Max(rawSize.Y, 1f)));
+                        Vector2 textSize = rawSize * labelScale;
+                        Vector2 textPos = new Vector2(
+                            rect.X + (rect.Width - textSize.X) * 0.5f,
+                            rect.Y + (rect.Height - textSize.Y) * 0.5f);
+                        sb.DrawString(font, qLabel, textPos, IconColorNormal, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                    }
                 }
             }
 
@@ -897,13 +933,17 @@ using Client.Main.Helpers;
             DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, BtnBorderGold, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, 0.45f);
 
-            // 4 Skill "+" buttons arranged in an arc left and above ATK
+            // 4 Skill buttons arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
                 CircleButton skBtn = layout.GetSkill(i);
                 bool activeSkill = _activeSkillTouchIds[i] != null;
                 DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, activeSkill ? BtnBorderGold : BtnBorderSkill, useThickRing: false);
-                DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, 0.52f, -1f);
+                string sLabel = _skillSlotLabels[i];
+                if (string.IsNullOrEmpty(sLabel))
+                    DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, 0.52f, -1f);
+                else
+                    DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f);
             }
 
             // Sword button to the right of ATK

@@ -89,6 +89,11 @@ namespace Client.Main.Controls.UI.Game.Skills
             }
         }
 
+        public void SelectSkill(SkillEntryState skill)
+        {
+            OnSkillSelectedFromPanel(skill);
+        }
+
         private void OnSkillSelectedFromPanel(SkillEntryState skill)
         {
             SelectedSkill = skill;

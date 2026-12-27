@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using MUnique.OpenMU.Network.Packets.ClientToServer;
 using MUnique.OpenMU.Network.Packets;
 using Client.Main.Core.Client;
+using Client.Main.Core.Utilities;
 
 namespace Client.Main.Networking.Services
 {
@@ -836,6 +837,11 @@ namespace Client.Main.Networking.Services
         /// </summary>
         public async Task SendHitRequestAsync(ushort targetId, byte attackAnimation, byte lookingDirection)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send hit request.");
@@ -863,6 +869,11 @@ namespace Client.Main.Networking.Services
         /// </summary>
         public async Task SendSkillRequestAsync(ushort skillId, ushort targetId)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send skill request.");
@@ -890,6 +901,12 @@ namespace Client.Main.Networking.Services
         /// </summary>
         public async Task SendConsumeItemRequestAsync(byte itemSlot, byte targetSlot = 0)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                TryConsumeItemOffline(itemSlot);
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send consume item request.");
@@ -912,11 +929,100 @@ namespace Client.Main.Networking.Services
             }
         }
 
+        private void TryConsumeItemOffline(byte itemSlot)
+        {
+            var state = MuGame.Network?.GetCharacterState();
+            if (state == null)
+                return;
+
+            if (!state.GetInventoryItems().TryGetValue(itemSlot, out var rawItem) || rawItem == null)
+                return;
+
+            if (!ItemDataParser.TryGetGroupAndNumber(rawItem, out byte group, out short number))
+                return;
+
+            if (group != Core.OfflineItemCodec.GroupPotions)
+            {
+                _logger.LogDebug("OfflineMode: consuming non-potion item (Group={Group}, Number={Number}) is not implemented.", group, number);
+                return;
+            }
+
+            bool consumed = false;
+            switch (number)
+            {
+                case 0: // Apple
+                    state.UpdateCurrentHealthShield(
+                        Math.Min(state.MaximumHealth, state.CurrentHealth + Math.Max(15u, state.MaximumHealth * 15u / 100u)),
+                        state.CurrentShield);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemSmallHealingPotion:
+                    state.UpdateCurrentHealthShield(
+                        Math.Min(state.MaximumHealth, state.CurrentHealth + Math.Max(25u, state.MaximumHealth * 25u / 100u)),
+                        state.CurrentShield);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemHealingPotion:
+                    state.UpdateCurrentHealthShield(
+                        Math.Min(state.MaximumHealth, state.CurrentHealth + Math.Max(50u, state.MaximumHealth * 35u / 100u)),
+                        state.CurrentShield);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemLargeHealingPotion:
+                    state.UpdateCurrentHealthShield(
+                        Math.Min(state.MaximumHealth, state.CurrentHealth + Math.Max(100u, state.MaximumHealth * 50u / 100u)),
+                        state.CurrentShield);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemSmallManaPotion:
+                    state.UpdateCurrentManaAbility(
+                        Math.Min(state.MaximumMana, state.CurrentMana + Math.Max(25u, state.MaximumMana * 25u / 100u)),
+                        state.CurrentAbility);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemManaPotion:
+                    state.UpdateCurrentManaAbility(
+                        Math.Min(state.MaximumMana, state.CurrentMana + Math.Max(50u, state.MaximumMana * 35u / 100u)),
+                        state.CurrentAbility);
+                    consumed = true;
+                    break;
+                case Core.OfflineItemCodec.ItemLargeManaPotion:
+                    state.UpdateCurrentManaAbility(
+                        Math.Min(state.MaximumMana, state.CurrentMana + Math.Max(100u, state.MaximumMana * 50u / 100u)),
+                        state.CurrentAbility);
+                    consumed = true;
+                    break;
+                default:
+                    _logger.LogDebug("OfflineMode: consumable item Group=14 Number={Number} effect is not implemented.", number);
+                    return;
+            }
+
+            if (!consumed)
+                return;
+
+            byte durability = ItemDatabase.GetItemDurability(rawItem);
+            if (durability > 1 && ItemDatabase.TrySetItemDurability(rawItem, (byte)(durability - 1)))
+            {
+                state.RaiseInventoryChanged();
+            }
+            else
+            {
+                state.RemoveInventoryItem(itemSlot);
+            }
+
+            MuGame.OfflineSaveService?.RequestAutoSave(state);
+        }
+
         /// <summary>
         /// Sends an area skill usage request packet to the server (buffs, area attacks, etc.).
         /// </summary>
         public async Task SendAreaSkillRequestAsync(ushort skillId, byte targetX, byte targetY, byte rotation, ushort extraTargetId = 0, byte animationCounter = 0)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send area skill request.");

@@ -246,9 +246,13 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private bool _rightFooterHovered;
 
         private bool _isRepairMode;
+        private bool _isSelectingForQuickSlot;
         private int _repairEnableLevel = 50;
 
         public bool IsSelfRepairMode => _isRepairMode;
+        public bool IsSelectingForQuickSlot => _isSelectingForQuickSlot;
+        public event Action<byte, byte[]> ItemSelectedForQuickSlot;
+        public event Action QuickSlotSelectionCanceled;
 
         public readonly PickedItemRenderer _pickedItemRenderer;
 
@@ -369,10 +373,53 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             _pickedItemRenderer.Visible = false;
 
-            // Reset repair mode when reopening inventory
+            // Reset repair and quick-slot selection modes when reopening inventory normally
             _isRepairMode = false;
+            _isSelectingForQuickSlot = false;
 
             InvalidateStaticSurface();
+        }
+
+        public void BeginQuickSlotSelection()
+        {
+            Show();
+            _isSelectingForQuickSlot = true;
+        }
+
+        public void ConsumeInventorySlot(byte itemSlot, ItemDefinition definition)
+        {
+            string itemName = definition?.Name?.ToLowerInvariant() ?? string.Empty;
+            if (itemName.Contains("apple"))
+            {
+                SoundController.Instance.PlayBuffer("Sound/pEatApple.wav");
+            }
+            else
+            {
+                SoundController.Instance.PlayBuffer("Sound/pDrink.wav");
+            }
+
+            if (_networkManager != null)
+            {
+                var svc = _networkManager.GetCharacterService();
+                if (MuGame.AppSettings?.OfflineMode == true)
+                {
+                    _ = svc.SendConsumeItemRequestAsync(itemSlot);
+                    _networkManager.GetCharacterState()?.RaiseInventoryChanged();
+                    return;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    await svc.SendConsumeItemRequestAsync(itemSlot);
+                    await Task.Delay(300);
+
+                    var state = _networkManager.GetCharacterState();
+                    if (state != null)
+                    {
+                        MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
+                    }
+                });
+            }
         }
 
         /// <summary>
@@ -417,6 +464,12 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
 
             _zenText.Visible = false;
+
+            if (_isSelectingForQuickSlot)
+            {
+                _isSelectingForQuickSlot = false;
+                QuickSlotSelectionCanceled?.Invoke();
+            }
         }
 
         public void HookEvents()
@@ -1402,6 +1455,23 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     }
                     else if (_hoveredItem != null)
                     {
+                        if (_isSelectingForQuickSlot)
+                        {
+                            if (_hoveredItem.Definition?.IsConsumable() == true && !_hoveredItem.Definition.IsJewel())
+                            {
+                                byte selectedSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
+                                byte[] rawData = _hoveredItem.RawData;
+                                _isSelectingForQuickSlot = false;
+                                ItemSelectedForQuickSlot?.Invoke(selectedSlot, rawData);
+                                Hide();
+                            }
+                            else
+                            {
+                                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                            }
+                            return;
+                        }
+
                         // Check if NPC shop is in repair mode
                         var npcShop = NpcShopControl.Instance;
                         if (npcShop != null && npcShop.Visible && npcShop.IsRepairMode)
@@ -1461,30 +1531,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             return;
                         }
 
-                        string itemName = _hoveredItem.Definition?.Name?.ToLowerInvariant() ?? string.Empty;
-                        if (itemName.Contains("apple"))
-                        {
-                            SoundController.Instance.PlayBuffer("Sound/pEatApple.wav");
-                        }
-                        else
-                        {
-                            SoundController.Instance.PlayBuffer("Sound/pDrink.wav");
-                        }
-
                         byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-
-                        if (_networkManager != null)
-                        {
-                            var svc = _networkManager.GetCharacterService();
-                            _ = Task.Run(async () =>
-                            {
-                                await svc.SendConsumeItemRequestAsync(itemSlot);
-                                await Task.Delay(300);
-
-                                var state = _networkManager.GetCharacterState();
-                                MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
-                            });
-                        }
+                        ConsumeInventorySlot(itemSlot, _hoveredItem.Definition);
                     }
                 }
             }

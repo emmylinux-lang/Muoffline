@@ -162,6 +162,72 @@ namespace Client.Main.Scenes
             _scene.SetMouseInputConsumed();
         }
 
+        public bool TryCastSkillForMobile(Core.Client.SkillEntryState skill, MonsterObject preferredTarget)
+        {
+            if (skill == null)
+                return false;
+
+            var hero = _scene.Hero;
+            if (hero == null || hero.IsDead || _scene.World is not WalkableWorldControl walkableForSkills)
+                return false;
+
+            var terrainFlags = walkableForSkills.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
+            if (terrainFlags.HasFlag(TWFlags.SafeZone))
+            {
+                _logger?.LogDebug("Cannot use skill in SafeZone");
+                return false;
+            }
+
+            if (skill.SkillId == TeleportSkillId)
+            {
+                _logger?.LogDebug("Teleport skill requires a tile target and is not supported from mobile skill slot.");
+                return false;
+            }
+
+            _skillQuickSlot.SelectSkill(skill);
+            ClearPendingSkill();
+            uint allowedRange = SkillDatabase.GetSkillRange(skill.SkillId);
+
+            if (IsAreaSkill(skill.SkillId))
+            {
+                if (skill.SkillId == HellFireSkillId || skill.SkillId == InfernoSkillId || skill.SkillId == EvilSpiritSkillId)
+                {
+                    return UseAreaSkill(skill);
+                }
+
+                if (preferredTarget != null && !preferredTarget.IsDead && preferredTarget.World == _scene.World)
+                {
+                    if (IsInSkillRange(preferredTarget.Location, allowedRange))
+                        return UseAreaSkill(skill, preferredTarget.NetworkId);
+
+                    QueueSkillCast(skill, preferredTarget, allowedRange, isAreaSkill: true);
+                    return true;
+                }
+
+                return UseAreaSkill(skill, 0, hero.Location);
+            }
+
+            if (preferredTarget != null && !preferredTarget.IsDead && preferredTarget.World == _scene.World)
+            {
+                if (IsInSkillRange(preferredTarget.Location, allowedRange))
+                    return UseSkillOnTarget(skill, preferredTarget);
+
+                QueueSkillCast(skill, preferredTarget, allowedRange, isAreaSkill: false);
+                return true;
+            }
+
+            if (SkillDatabase.GetSkillType(skill.SkillId) == Client.Data.BMD.SkillType.Self)
+            {
+                if (!TryBeginSkillCast(skill, hero))
+                    return false;
+
+                _ = MuGame.Network?.GetCharacterService()?.SendSkillRequestAsync(skill.SkillId, hero.NetworkId);
+                return true;
+            }
+
+            return false;
+        }
+
         private WalkerObject GetHoveredSkillTarget()
         {
             if (_scene.MouseHoverObject is MonsterObject monster)
