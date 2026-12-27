@@ -149,6 +149,7 @@ namespace Client.Main.Controls.UI.Game
         private bool _wasHeaderPressed;
 
         public bool MobileDockedMode => _mobileDockedMode;
+        public bool IsWarpDropdownOpen { get; set; }
         public Func<bool> InputBlocked { get; set; }
         public event Action HeaderPressed;
 
@@ -666,7 +667,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void HandleMobileZoomInput()
         {
-            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true || Mobile.MobileInputGuard.IsFrameConsumed)
             {
                 _wasZoomInPressed = false;
                 _wasZoomOutPressed = false;
@@ -678,23 +679,35 @@ namespace Client.Main.Controls.UI.Game
             bool hitZoomIn = false;
             bool hitZoomOut = false;
             bool hitHeader = false;
+            int? headerTouchId = null;
 
             TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
-            for (int t = 0; t < touches.Count; t++)
+            if (touches.Count > 0)
             {
-                TouchLocation touch = touches[t];
-                if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                    continue;
+                for (int t = 0; t < touches.Count; t++)
+                {
+                    TouchLocation touch = touches[t];
+                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
+                        continue;
+                    if (Mobile.MobileInputGuard.IsTouchBlocked(touch.Id))
+                        continue;
 
-                Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                int px = (int)MathF.Round(vPos.X);
-                int py = (int)MathF.Round(vPos.Y);
-                if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
-                if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
-                if (layout.HeaderRect.Contains(px, py)) hitHeader = true;
+                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                    int px = (int)MathF.Round(vPos.X);
+                    int py = (int)MathF.Round(vPos.Y);
+                    if (!IsWarpDropdownOpen)
+                    {
+                        if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
+                        if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                    }
+                    if (layout.HeaderRect.Contains(px, py))
+                    {
+                        hitHeader = true;
+                        headerTouchId = touch.Id;
+                    }
+                }
             }
-
-            if (touches.Count == 0)
+            else if (!Mobile.MobileInputGuard.IsMouseBlocked)
             {
                 MouseState mouse = Mouse.GetState();
                 if (mouse.LeftButton == ButtonState.Pressed)
@@ -702,22 +715,31 @@ namespace Client.Main.Controls.UI.Game
                     Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
                     int px = (int)MathF.Round(vPos.X);
                     int py = (int)MathF.Round(vPos.Y);
-                    if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
-                    if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                    if (!IsWarpDropdownOpen)
+                    {
+                        if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
+                        if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                    }
                     if (layout.HeaderRect.Contains(px, py)) hitHeader = true;
                 }
             }
 
-            if (hitZoomIn && !_wasZoomInPressed)
+            if (!hitZoomIn && _wasZoomInPressed)
             {
                 _currentZoom = Math.Clamp(_currentZoom / ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
+                Mobile.MobileInputGuard.ConsumeFrame(Scene);
             }
-            if (hitZoomOut && !_wasZoomOutPressed)
+            if (!hitZoomOut && _wasZoomOutPressed)
             {
                 _currentZoom = Math.Clamp(_currentZoom * ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
+                Mobile.MobileInputGuard.ConsumeFrame(Scene);
             }
-            if (hitHeader && !_wasHeaderPressed)
+            if (!hitHeader && _wasHeaderPressed)
             {
+                if (headerTouchId.HasValue)
+                    Mobile.MobileInputGuard.ConsumeTouchUntilRelease(headerTouchId.Value, Scene);
+                else
+                    Mobile.MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
                 HeaderPressed?.Invoke();
             }
 
@@ -825,10 +847,13 @@ namespace Client.Main.Controls.UI.Game
                     transform: UiScaler.SpriteTransform))
                 {
                     DrawMobileHeader(spriteBatch, in layout);
-                    DrawMap(spriteBatch, layout.MapRect);
-                    DrawPlayerMarker(spriteBatch, layout.MapRect);
-                    DrawMobileMapFrame(spriteBatch, layout.MapRect);
-                    DrawMobileZoomButtons(spriteBatch, in layout);
+                    if (!IsWarpDropdownOpen)
+                    {
+                        DrawMap(spriteBatch, layout.MapRect);
+                        DrawPlayerMarker(spriteBatch, layout.MapRect);
+                        DrawMobileMapFrame(spriteBatch, layout.MapRect);
+                        DrawMobileZoomButtons(spriteBatch, in layout);
+                    }
                 }
             }
             else
@@ -1030,7 +1055,15 @@ namespace Client.Main.Controls.UI.Game
                         (int)MathF.Round(headerRect.Y + (headerRect.Height - triH) * 0.5f + 1f),
                         Math.Max(6, (int)MathF.Round(triW)),
                         Math.Max(6, (int)MathF.Round(triH)));
-                    spriteBatch.Draw(_cachedDownTriangleTexture, triRect, MobileTheme.TextGold);
+                    spriteBatch.Draw(
+                        _cachedDownTriangleTexture,
+                        triRect,
+                        null,
+                        MobileTheme.TextGold,
+                        0f,
+                        Vector2.Zero,
+                        IsWarpDropdownOpen ? SpriteEffects.FlipVertically : SpriteEffects.None,
+                        0f);
                 }
             }
         }

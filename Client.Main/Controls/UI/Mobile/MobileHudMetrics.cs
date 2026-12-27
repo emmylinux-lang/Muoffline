@@ -164,6 +164,29 @@ namespace Client.Main.Controls.UI.Mobile
         public const float CharWinBagCellSize = 110f;
         public const float CharWinBagCellStep = 116f;
 
+        // Mobile map warp dropdown (anh-map.png: x=2376..2705, y=135..925, row height ~87 on 2778x1284).
+        public const float MapWarpRefX = 2376f;
+        public const float MapWarpRefY = 135f;
+        public const float MapWarpRefRight = 2705f;
+        public const float MapWarpRefBottom = 925f;
+        public const float MapWarpRefWidth = MapWarpRefRight - MapWarpRefX;
+        public const float MapWarpRefHeight = MapWarpRefBottom - MapWarpRefY;
+        public const float MapWarpHeaderRefHeight = 42f;
+        public const float MapWarpRowRefHeight = 87f;
+
+        // Mobile right-side vertical inventory panel (anh-tui.png: x=2155..2712, y=15..1272 on 2778x1284).
+        public const float BagPanelRefX = 2155f;
+        public const float BagPanelRefY = 15f;
+        public const float BagPanelRefRight = 2712f;
+        public const float BagPanelRefBottom = 1272f;
+        public const float BagPanelRefWidth = BagPanelRefRight - BagPanelRefX;
+        public const float BagPanelRefHeight = BagPanelRefBottom - BagPanelRefY;
+        public const float BagPanelGridRefX = 2191f;
+        public const float BagPanelGridRefY = 593f;
+        public const float BagPanelGridRefRight = 2672f;
+        public const float BagPanelGridRefBottom = 1071f;
+        public const float BagPanelGridRefCell = 58f;
+
         // Visual model scale multiplier for players, NPCs, and humanoid monsters on mobile.
         public const float WalkerVisualScale = 1.4f;
 
