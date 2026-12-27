@@ -356,22 +356,18 @@ using Client.Main.Helpers;
             var pageToggle = MakeButton(originX, originY, PageToggleFromBottomRight, utilityRadiusH, h, y2x, scale);
             var targetLock = MakeButton(originX, originY, TargetLockFromBottomRight, utilityRadiusH, h, y2x, scale);
 
-            // Left quick-slot bar (4 square potion slots of 92px with 29px gap on 2576x1191) anchored right above the virtual joystick.
+            // Left quick-slot bar: 4 square 96x96 potion slots centered at x=232, 362, 493, 623, y=630 on 2778x1284.
             VirtualJoystickControl.JoystickLayout joystick = VirtualJoystickControl.ComputeLayout(viewSize);
-            Vector2 slotSize = MobileHudMetrics.SquareSizeFromHeightRatio(viewSize, MobileHudMetrics.QuickSlotSizeHeightRatio);
-            int slotW = Math.Max(20, (int)MathF.Round(slotSize.X));
-            int slotH = Math.Max(20, (int)MathF.Round(slotSize.Y));
-            int slotGap = Math.Max(3, (int)MathF.Round(viewSize.Y * MobileHudMetrics.QuickSlotSpacingHeightRatio * y2x));
-            int quickBarW = slotW * 4 + slotGap * 3;
-            int quickBarLeft = (int)MathF.Round(joystick.Center.X - quickBarW * 0.5f);
-            quickBarLeft = Math.Max((int)MathF.Round(safe.Left), quickBarLeft);
-            int quickGapY = Math.Max(4, (int)MathF.Round(viewSize.Y * QuickSlotGapYHeightRatio));
-            int slotTop = Math.Max((int)MathF.Round(safe.Top), (int)MathF.Round(joystick.Top - quickGapY - slotH));
+            Vector2 slotRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.QuickSlotRefSize);
+            int slotW = Math.Max(20, (int)MathF.Round(slotRadii.X * 2f));
+            int slotH = Math.Max(20, (int)MathF.Round(slotRadii.Y * 2f));
+            int slotHalfW = slotW / 2;
+            int slotTop = (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.QuickSlotRefCenterY)) - slotH / 2;
 
-            var quick0 = new Rectangle(quickBarLeft + 0 * (slotW + slotGap), slotTop, slotW, slotH);
-            var quick1 = new Rectangle(quickBarLeft + 1 * (slotW + slotGap), slotTop, slotW, slotH);
-            var quick2 = new Rectangle(quickBarLeft + 2 * (slotW + slotGap), slotTop, slotW, slotH);
-            var quick3 = new Rectangle(quickBarLeft + 3 * (slotW + slotGap), slotTop, slotW, slotH);
+            var quick0 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[0])) - slotHalfW, slotTop, slotW, slotH);
+            var quick1 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[1])) - slotHalfW, slotTop, slotW, slotH);
+            var quick2 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[2])) - slotHalfW, slotTop, slotW, slotH);
+            var quick3 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[3])) - slotHalfW, slotTop, slotW, slotH);
 
             // Bottom-center chat log (860x290 on 2576x1191, flush at bottom center above EXP bar) + circular chat button (9% H) on its right,
             // strictly clear of joystick/quick-slots on the left, action cluster on the right, and EXP bar below.
@@ -379,7 +375,7 @@ using Client.Main.Helpers;
             float chatBtnRx = chatBtnRy * y2x;
             float chatGapToCluster = viewSize.X * ChatGapToClusterRatio;
             float chatGapToLog = MathF.Max(6f, viewSize.Y * ChatGapToLogRatio * y2x);
-            float leftSafe = MathF.Max(joystick.Right, quickBarLeft + quickBarW) + chatGapToCluster;
+            float leftSafe = MathF.Max(joystick.Right, quick3.Right) + chatGapToCluster;
             float rightClusterLeft = originX - maxFromRightH * h * y2x * scale;
             float rightSafe = rightClusterLeft - chatGapToCluster;
             float bottomY = viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp;
@@ -1083,7 +1079,7 @@ using Client.Main.Helpers;
 
         private static Texture2D CreateRoundedSlotTexture(GraphicsDevice device)
         {
-            const int size = 92;
+            const int size = 96;
             const float radius = 16f;
             const float borderWidth = 5f;
             float half = (size - 1) * 0.5f;
@@ -1105,9 +1101,9 @@ using Client.Main.Helpers;
                         continue;
                     }
 
-                    // Crisp 5px white rounded border over black fill (premultiplied alpha).
+                    // Crisp 5px white rounded border over translucent black fill (premultiplied alpha).
                     float borderMask = Math.Clamp(borderWidth - (radius - dist) + 0.5f, 0f, 1f);
-                    const float fillA = 215f / 255f;
+                    const float fillA = 140f / 255f;
                     const float borderA = 1f;
 
                     float outA = (borderA * borderMask + fillA * (1f - borderMask)) * inside;
@@ -1361,7 +1357,7 @@ using Client.Main.Helpers;
             {
                 Rectangle rect = layout.GetQuickSlot(i);
                 bool quickPressed = _activeQuickTouchIds[i] != null;
-                Color slotTint = quickPressed ? new Color(255, 232, 175) : Color.White;
+                Color slotTint = quickPressed ? new Color(215, 215, 215) : Color.White;
 
                 if (_cachedSlotTexture != null)
                 {
@@ -1369,8 +1365,8 @@ using Client.Main.Helpers;
                 }
                 else if (pixel != null)
                 {
-                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (215f / 255f));
-                    UiDrawHelper.DrawBorder(sb, rect, Color.White, 3);
+                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
+                    UiDrawHelper.DrawBorder(sb, rect, Color.White, 5);
                 }
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
@@ -1394,9 +1390,11 @@ using Client.Main.Helpers;
                         float slotScale = rect.Height / 44f;
                         float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
                         Vector2 countSize = font.MeasureString(countText) * countScale;
+                        float padX = MathF.Max(6f, rect.Width * 0.09f);
+                        float padY = MathF.Max(5f, rect.Height * 0.07f);
                         Vector2 countPos = new Vector2(
-                            rect.Right - countSize.X - 3f,
-                            rect.Bottom - countSize.Y - 1f);
+                            rect.Right - countSize.X - padX,
+                            rect.Bottom - countSize.Y - padY);
                         Color countColor = count > 0 ? IconColorPressed : new Color(185, 130, 130, 220);
                         sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                         sb.DrawString(font, countText, countPos, countColor, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);

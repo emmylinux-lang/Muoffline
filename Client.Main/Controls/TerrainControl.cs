@@ -348,6 +348,110 @@ namespace Client.Main.Controls
             return texture;
         }
 
+        /// <summary>
+        /// Generates a 256x256 monochrome walkability minimap texture (white-gray lines on black background)
+        /// from the terrain ATT walkability flags. Orientation matches MiniMapControl (World Y -> U, World X -> V).
+        /// </summary>
+        public Texture2D CreateWalkabilityMiniMapTexture(GraphicsDevice graphicsDevice)
+        {
+            if (_data == null || graphicsDevice == null || graphicsDevice.IsDisposed)
+                return null;
+
+            var terrainWall = _data.Attributes?.TerrainWall;
+            if (terrainWall == null || terrainWall.Length == 0)
+                return null;
+
+            const int size = Constants.TERRAIN_SIZE;
+            const TWFlags blockedMask = TWFlags.NoMove | TWFlags.NoGround;
+            var pixels = new Color[size * size];
+
+            static bool IsWalkableTile(TWFlags[] walls, int x, int y, int mapSize, TWFlags mask)
+            {
+                if (x < 0 || y < 0 || x >= mapSize || y >= mapSize)
+                    return false;
+                int index = y * mapSize + x;
+                return (uint)index < (uint)walls.Length && (walls[index] & mask) == 0;
+            }
+
+            static bool IsSafeTile(TWFlags[] walls, int x, int y, int mapSize, TWFlags mask)
+            {
+                if (x < 0 || y < 0 || x >= mapSize || y >= mapSize)
+                    return false;
+                int index = y * mapSize + x;
+                if ((uint)index >= (uint)walls.Length)
+                    return false;
+                TWFlags f = walls[index];
+                return (f & mask) == 0 && (f & TWFlags.SafeZone) != 0;
+            }
+
+            Color bgBlack = new(0, 0, 0, 255);
+            Color walkableFill = new(24, 26, 30, 255);
+            Color safeFill = new(34, 36, 40, 255);
+            Color safeEdge = new(115, 118, 124, 255);
+            Color diagEdge = new(158, 162, 168, 255);
+            Color wallEdge = new(224, 226, 232, 255);
+
+            for (int v = 0; v < size; v++)
+            {
+                int tileX = v;
+                for (int u = 0; u < size; u++)
+                {
+                    int tileY = u;
+                    int idx = tileY * size + tileX;
+
+                    if (!IsWalkableTile(terrainWall, tileX, tileY, size, blockedMask))
+                    {
+                        pixels[v * size + u] = bgBlack;
+                        continue;
+                    }
+
+                    bool cardinalBlocked =
+                        !IsWalkableTile(terrainWall, tileX - 1, tileY, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX + 1, tileY, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX, tileY - 1, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX, tileY + 1, size, blockedMask);
+
+                    if (cardinalBlocked)
+                    {
+                        pixels[v * size + u] = wallEdge;
+                        continue;
+                    }
+
+                    bool diagBlocked =
+                        !IsWalkableTile(terrainWall, tileX - 1, tileY - 1, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX + 1, tileY - 1, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX - 1, tileY + 1, size, blockedMask) ||
+                        !IsWalkableTile(terrainWall, tileX + 1, tileY + 1, size, blockedMask);
+
+                    if (diagBlocked)
+                    {
+                        pixels[v * size + u] = diagEdge;
+                        continue;
+                    }
+
+                    bool isSafe = (uint)idx < (uint)terrainWall.Length && (terrainWall[idx] & TWFlags.SafeZone) != 0;
+                    if (isSafe)
+                    {
+                        bool safeBorder =
+                            !IsSafeTile(terrainWall, tileX - 1, tileY, size, blockedMask) ||
+                            !IsSafeTile(terrainWall, tileX + 1, tileY, size, blockedMask) ||
+                            !IsSafeTile(terrainWall, tileX, tileY - 1, size, blockedMask) ||
+                            !IsSafeTile(terrainWall, tileX, tileY + 1, size, blockedMask);
+
+                        pixels[v * size + u] = safeBorder ? safeEdge : safeFill;
+                    }
+                    else
+                    {
+                        pixels[v * size + u] = walkableFill;
+                    }
+                }
+            }
+
+            var texture = new Texture2D(graphicsDevice, size, size, false, SurfaceFormat.Color);
+            texture.SetData(pixels);
+            return texture;
+        }
+
         private static bool IsNearObstacle(TWFlags[] terrainWall, int x, int y, int size)
         {
             const TWFlags obstacleMask = TWFlags.NoMove | TWFlags.NoGround;

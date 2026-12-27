@@ -70,6 +70,29 @@ namespace Client.Main.Controls.UI.Mobile
         public const float TopToggleWidthRef = 38f;
         public const float TopToggleHeightRef = HelperBoxRefHeight;
 
+        // Docked mobile minimap (x=2372..2713): header y=37..128, 340x272 map below.
+        public const float MiniMapRefX = 2372f;
+        public const float MiniMapRefRight = 2713f;
+        public const float MiniMapRefWidth = MiniMapRefRight - MiniMapRefX; // 341f
+        public const float MiniMapHeaderRefY = 37f;
+        public const float MiniMapHeaderRefBottom = 128f;
+        public const float MiniMapHeaderRefHeight = MiniMapHeaderRefBottom - MiniMapHeaderRefY; // 91f
+        public const float MiniMapBodyRefWidth = 340f;
+        public const float MiniMapBodyRefHeight = 272f;
+        public const float MiniMapZoomBtnRefSize = 44f;
+        public const float MiniMapZoomBtnRefInset = 8f;
+
+        // Virtual joystick (diameter 460, knob diameter 155, center 415,933 on 2778x1284).
+        public const float JoystickRefCenterX = 415f;
+        public const float JoystickRefCenterY = 933f;
+        public const float JoystickRefDiameter = 460f;
+        public const float JoystickKnobRefDiameter = 155f;
+
+        // Four potion quick slots (96x96, centers x=232, 362, 493, 623, y=630 on 2778x1284).
+        public const float QuickSlotRefSize = 96f;
+        public const float QuickSlotRefCenterY = 630f;
+        public static readonly float[] QuickSlotRefCentersX = { 232f, 362f, 493f, 623f };
+
         // Visual model scale multiplier for players, monsters, and humanoid NPCs on mobile.
         public const float WalkerVisualScale = 1.25f;
 

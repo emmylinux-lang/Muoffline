@@ -17,10 +17,10 @@ namespace Client.Main.Controls.UI.Mobile
     public sealed class VirtualJoystickControl : GameControl
     {
         private const float DeadZone = 0.13f;
-        private const float KnobSizeRatio = 30f / 78f;
+        private const float KnobSizeRatio = MobileHudMetrics.JoystickKnobRefDiameter / MobileHudMetrics.JoystickRefDiameter;
 
-        private const int BaseTextureSize = 430;
-        private const int KnobTextureSize = 164;
+        private const int BaseTextureSize = 460;
+        private const int KnobTextureSize = 155;
 
         public readonly struct JoystickLayout
         {
@@ -82,20 +82,21 @@ namespace Client.Main.Controls.UI.Mobile
 
         /// <summary>
         /// Single source of truth for joystick rendering, hit-testing, and anchoring adjacent HUD elements.
-        /// Diameter is 430px on a 2576x1191 reference screen, aspect-corrected so it remains circular under Stretch scaling.
+        /// Diameter is 460px, knob diameter is 155px, center is (415, 933) on the 2778x1284 reference screen,
+        /// aspect-corrected so it remains circular under Stretch scaling.
         /// </summary>
         public static JoystickLayout ComputeLayout(Vector2 viewSize)
         {
-            MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
-            Vector2 radii = MobileHudMetrics.CircleRadiiFromHeightRatio(viewSize, MobileHudMetrics.JoystickDiameterHeightRatio);
-            float centerX = safe.Left + radii.X;
-            float centerY = viewSize.Y - safe.Bottom - radii.Y;
+            Vector2 radii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickRefDiameter);
+            Vector2 knobRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickKnobRefDiameter);
+            float centerX = MobileHudMetrics.RefX(viewSize, MobileHudMetrics.JoystickRefCenterX);
+            float centerY = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.JoystickRefCenterY);
             return new JoystickLayout(
                 new Vector2(centerX, centerY),
                 radii.X,
                 radii.Y,
-                radii.X * KnobSizeRatio,
-                radii.Y * KnobSizeRatio);
+                knobRadii.X,
+                knobRadii.Y);
         }
 
         public Vector2 CenterVirtual => ComputeLayout(UiScaler.VirtualSize.ToVector2()).Center;
@@ -389,7 +390,7 @@ namespace Client.Main.Controls.UI.Mobile
                 (int)MathF.Round(layout.KnobRadiusY * 2f));
 
             sb.Draw(_cachedBaseTexture, baseRect, Color.White);
-            sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.85f));
+            sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.90f));
         }
 
         private static void EnsureTextures(GraphicsDevice device)
@@ -409,6 +410,50 @@ namespace Client.Main.Controls.UI.Mobile
             _cachedGraphicsDevice = device;
         }
 
+        private static float DistanceToSegment(float px, float py, float ax, float ay, float bx, float by)
+        {
+            float abx = bx - ax;
+            float aby = by - ay;
+            float apx = px - ax;
+            float apy = py - ay;
+            float abLenSq = abx * abx + aby * aby;
+            float t = abLenSq > 0.000001f ? Math.Clamp((apx * abx + apy * aby) / abLenSq, 0f, 1f) : 0f;
+            float cx = ax + abx * t;
+            float cy = ay + aby * t;
+            float dx = px - cx;
+            float dy = py - cy;
+            return MathF.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static float GetChevronAlpha(float nx, float ny, float outerR)
+        {
+            const float apex = 0.84f;
+            const float wingPos = 0.72f;
+            const float halfWidth = 0.115f;
+            const float strokeHalf = 0.013f;
+            float aa = MathF.Max(1.0f / MathF.Max(outerR, 1f), 0.004f);
+
+            // Up (^)
+            float dUp = MathF.Min(
+                DistanceToSegment(nx, ny, -halfWidth, -wingPos, 0f, -apex),
+                DistanceToSegment(nx, ny, 0f, -apex, halfWidth, -wingPos));
+            // Down (v)
+            float dDown = MathF.Min(
+                DistanceToSegment(nx, ny, -halfWidth, wingPos, 0f, apex),
+                DistanceToSegment(nx, ny, 0f, apex, halfWidth, wingPos));
+            // Left (<)
+            float dLeft = MathF.Min(
+                DistanceToSegment(nx, ny, -wingPos, -halfWidth, -apex, 0f),
+                DistanceToSegment(nx, ny, -apex, 0f, -wingPos, halfWidth));
+            // Right (>)
+            float dRight = MathF.Min(
+                DistanceToSegment(nx, ny, wingPos, -halfWidth, apex, 0f),
+                DistanceToSegment(nx, ny, apex, 0f, wingPos, halfWidth));
+
+            float d = MathF.Min(MathF.Min(dUp, dDown), MathF.Min(dLeft, dRight));
+            return Math.Clamp((strokeHalf + aa * 0.5f - d) / aa, 0f, 1f);
+        }
+
         private static Texture2D CreateBaseTexture(GraphicsDevice device, int size)
         {
             var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
@@ -416,7 +461,16 @@ namespace Client.Main.Controls.UI.Mobile
 
             float half = (size - 1) * 0.5f;
             float outerR = half - 1.5f;
-            const float ringThickness = 2.0f;
+            const float ringThickness = 1.6f;
+
+            // Nearly transparent fill, very faint thin border, muted brownish-gold chevrons.
+            const float baseFillAlpha = 0.08f;
+            const float ringGray = 205f;
+            const float ringTargetA = 0.22f;
+            const float arrowR = 186f;
+            const float arrowG = 148f;
+            const float arrowB = 88f;
+            const float arrowTargetA = 0.52f;
 
             for (int y = 0; y < size; y++)
             {
@@ -432,86 +486,49 @@ namespace Client.Main.Controls.UI.Mobile
                         continue;
                     }
 
-                    // Soft anti-aliased outer edge
                     float edgeAlpha = Math.Clamp(outerR + 0.75f - dist, 0f, 1f);
+                    float outA = baseFillAlpha * edgeAlpha;
+                    float outR = 0f;
+                    float outG = 0f;
+                    float outB = 0f;
 
-                    // Black fill at alpha 0.5 (premultiplied RGB = 0)
-                    float fillA = 0.50f * edgeAlpha;
-                    byte r = 0;
-                    byte g = 0;
-                    byte b = 0;
-                    byte a = (byte)MathF.Round(fillA * 255f);
-
-                    // Crisp 2px neutral gray outer ring
+                    // Very faint thin outer ring
                     float innerRingR = outerR - ringThickness;
-                    float ringAlpha = Math.Clamp(dist - innerRingR + 0.5f, 0f, 1f) * edgeAlpha;
-                    if (ringAlpha > 0f)
+                    float ringMask = Math.Clamp(dist - innerRingR + 0.5f, 0f, 1f) * edgeAlpha;
+                    if (ringMask > 0f)
                     {
-                        const float ringGray = 160f;
-                        const float ringTargetA = 0.85f;
-                        float outA = ringTargetA * ringAlpha + fillA * (1f - ringAlpha);
-                        float premulGray = ringGray * ringTargetA * ringAlpha;
-                        r = (byte)Math.Clamp(premulGray, 0f, 255f);
-                        g = r;
-                        b = r;
-                        a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
+                        float srcA = ringTargetA * ringMask;
+                        float srcRgb = ringGray * srcA;
+                        outR = srcRgb + outR * (1f - srcA);
+                        outG = srcRgb + outG * (1f - srcA);
+                        outB = srcRgb + outB * (1f - srcA);
+                        outA = srcA + outA * (1f - srcA);
                     }
                     else
                     {
-                        // Four subtle neutral gray directional arrow triangles inside the ring
                         float normX = dx / outerR;
                         float normY = dy / outerR;
-                        if (IsInsideDirectionArrow(normX, normY))
+                        float chevMask = GetChevronAlpha(normX, normY, outerR);
+                        if (chevMask > 0f)
                         {
-                            const float arrowA = 0.55f;
-                            byte v = (byte)MathF.Round(190f * arrowA);
-                            r = v;
-                            g = v;
-                            b = v;
-                            a = (byte)MathF.Round(arrowA * 255f);
+                            float srcA = arrowTargetA * chevMask * edgeAlpha;
+                            outR = arrowR * srcA + outR * (1f - srcA);
+                            outG = arrowG * srcA + outG * (1f - srcA);
+                            outB = arrowB * srcA + outB * (1f - srcA);
+                            outA = srcA + outA * (1f - srcA);
                         }
                     }
 
-                    pixels[y * size + x] = new Color(r, g, b, a);
+                    pixels[y * size + x] = new Color(
+                        (byte)Math.Clamp(MathF.Round(outR), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outG), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outB), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f));
                 }
             }
 
             texture.SetData(pixels);
             return texture;
-        }
-
-        private static bool IsInsideDirectionArrow(float nx, float ny)
-        {
-            const float tip = 0.84f;
-            const float basePos = 0.67f;
-            const float halfWidth = 0.11f;
-
-            // Up
-            if (ny <= -basePos && ny >= -tip)
-            {
-                float t = (-ny - basePos) / (tip - basePos);
-                if (MathF.Abs(nx) <= halfWidth * (1f - t)) return true;
-            }
-            // Down
-            if (ny >= basePos && ny <= tip)
-            {
-                float t = (ny - basePos) / (tip - basePos);
-                if (MathF.Abs(nx) <= halfWidth * (1f - t)) return true;
-            }
-            // Left
-            if (nx <= -basePos && nx >= -tip)
-            {
-                float t = (-nx - basePos) / (tip - basePos);
-                if (MathF.Abs(ny) <= halfWidth * (1f - t)) return true;
-            }
-            // Right
-            if (nx >= basePos && nx <= tip)
-            {
-                float t = (nx - basePos) / (tip - basePos);
-                if (MathF.Abs(ny) <= halfWidth * (1f - t)) return true;
-            }
-
-            return false;
         }
 
         private static Texture2D CreateKnobTexture(GraphicsDevice device, int size)
@@ -521,7 +538,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             float half = (size - 1) * 0.5f;
             float radius = half - 1.5f;
-            float border = 2.5f;
+            const float border = 2.6f;
 
             for (int y = 0; y < size; y++)
             {
@@ -543,14 +560,14 @@ namespace Client.Main.Controls.UI.Mobile
                     float innerBorderR = radius - border;
                     float borderAlpha = Math.Clamp(dist - innerBorderR + 0.5f, 0f, 1f);
 
-                    // Soft neutral raised inner disc
-                    float shade = 1f - radial * 0.30f;
-                    float fillA = 0.65f;
-                    float fillRgb = 215f * shade * fillA;
+                    // Dark raised charcoal inner disc
+                    float shade = 1f - radial * 0.45f;
+                    const float fillA = 0.80f;
+                    float fillRgb = 48f * shade * fillA;
 
-                    // Thin gray knob rim (blended cleanly at inner border edge)
-                    float rimA = 0.85f * borderAlpha;
-                    float rimRgb = 175f * rimA;
+                    // Crisp neutral gray knob rim
+                    float rimA = 0.78f * borderAlpha;
+                    float rimRgb = 152f * rimA;
 
                     float outA = (rimA + fillA * (1f - borderAlpha)) * edgeAlpha;
                     float outRgb = (rimRgb + fillRgb * (1f - borderAlpha)) * edgeAlpha;
