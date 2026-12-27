@@ -18,13 +18,10 @@ using Client.Main.Helpers;
     /// </summary>
     public sealed class MobileHudControl : GameControl
     {
-        private const float ChatGapToClusterRatio = 0.012f;
-        private const float ChatGapToLogRatio = 0.010f;
         private const float ChatBottomMarginAboveExp = 0f;
-        private const float ChatMinWidth = 120f;
 
         // Bottom-right cluster button centers expressed as (fromRight, fromBottom) fractions of screen height H.
-        // ATK and Skill 1-4 have diameter 10% H; Sword, PageToggle (1/2), and TargetLock have diameter 7% H.
+        // ATK and Skill 1-4 have diameter 10% H; Sword and PageToggle (1/2) have diameter 7% H; TargetLock is d90 on 2778x1284.
         private static readonly Vector2 AtkFromBottomRight = new(0.23f, 0.25f);
         private static readonly Vector2 Skill0FromBottomRight = new(0.39f, 0.16f);
         private static readonly Vector2 Skill1FromBottomRight = new(0.38f, 0.31f);
@@ -33,13 +30,10 @@ using Client.Main.Helpers;
         private static readonly Vector2 SwordFromBottomRight = new(0.06f, 0.27f);
         private static readonly Vector2 PageToggleFromBottomRight = new(0.25f, 0.08f);
         private static readonly Vector2 TargetLockFromBottomRight = new(0.11f, 0.13f);
-        private const float ChatButtonDiameterHeightRatio = 0.09f;
-
-        // Quick-slot bar (4 square potion slots of 92px with 29px gap on 2576x1191) anchored right above the joystick.
-        private const float QuickSlotGapYHeightRatio = 0.014f;
 
         private const int CircleTextureSize = 128;
         private const int IconTextureSize = 64;
+        private const int ChatIconTextureSize = 128;
 
         // Precomputed theme colors (premultiplied via Color.FromNonPremultiplied).
         private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(0, 0, 0, 128);
@@ -52,6 +46,9 @@ using Client.Main.Helpers;
         private static readonly Color PlusLabelColor = Color.FromNonPremultiplied(225, 225, 225, 235);
         private static readonly Color IconColorNormal = Color.FromNonPremultiplied(245, 245, 245, 245);
         private static readonly Color IconColorPressed = Color.FromNonPremultiplied(255, 255, 255, 255);
+        private static readonly Color CrosshairGold = Color.FromNonPremultiplied(255, 208, 64, 255);
+        private static readonly Color CrosshairGoldActive = Color.FromNonPremultiplied(255, 236, 132, 255);
+        private static readonly Color ChatBubbleShadow = Color.FromNonPremultiplied(0, 0, 0, 115);
 
         public enum QuickSlotIconType
         {
@@ -355,9 +352,10 @@ using Client.Main.Helpers;
             var sword = MakeButton(originX, originY, SwordFromBottomRight, utilityRadiusH, h, y2x, scale);
             var pageToggle = MakeButton(originX, originY, PageToggleFromBottomRight, utilityRadiusH, h, y2x, scale);
             var targetLock = MakeButton(originX, originY, TargetLockFromBottomRight, utilityRadiusH, h, y2x, scale);
+            Vector2 targetLockRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.TargetLockRefDiameter);
+            targetLock = new CircleButton(targetLock.Center, targetLockRadii.X * scale, targetLockRadii.Y * scale);
 
             // Left quick-slot bar: 4 square 96x96 potion slots centered at x=232, 362, 493, 623, y=630 on 2778x1284.
-            VirtualJoystickControl.JoystickLayout joystick = VirtualJoystickControl.ComputeLayout(viewSize);
             Vector2 slotRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.QuickSlotRefSize);
             int slotW = Math.Max(20, (int)MathF.Round(slotRadii.X * 2f));
             int slotH = Math.Max(20, (int)MathF.Round(slotRadii.Y * 2f));
@@ -369,35 +367,25 @@ using Client.Main.Helpers;
             var quick2 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[2])) - slotHalfW, slotTop, slotW, slotH);
             var quick3 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[3])) - slotHalfW, slotTop, slotW, slotH);
 
-            // Bottom-center chat log (860x290 on 2576x1191, flush at bottom center above EXP bar) + circular chat button (9% H) on its right,
-            // strictly clear of joystick/quick-slots on the left, action cluster on the right, and EXP bar below.
-            float chatBtnRy = h * ChatButtonDiameterHeightRatio * 0.5f * scale;
-            float chatBtnRx = chatBtnRy * y2x;
-            float chatGapToCluster = viewSize.X * ChatGapToClusterRatio;
-            float chatGapToLog = MathF.Max(6f, viewSize.Y * ChatGapToLogRatio * y2x);
-            float leftSafe = MathF.Max(joystick.Right, quick3.Right) + chatGapToCluster;
-            float rightClusterLeft = originX - maxFromRightH * h * y2x * scale;
-            float rightSafe = rightClusterLeft - chatGapToCluster;
-            float bottomY = viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp;
+            // Bottom-center chat log anchored to x=925..1869, y=952..1284 on 2778x1284 (flush above the 10px EXP bar).
+            int expBarH = ExperienceBarControl.GetBarHeight(viewSize);
+            int chatX = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefX));
+            int chatRight = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefRight));
+            int chatW = Math.Max(60, chatRight - chatX);
+            int chatTop = (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ChatRefY));
+            int bottomY = (int)MathF.Round(viewSize.Y - expBarH - ChatBottomMarginAboveExp);
+            int chatH = Math.Max(32, bottomY - chatTop);
 
-            float chatDiameterX = chatBtnRx * 2f;
-            float maxChatW = MathF.Max(ChatMinWidth, rightSafe - leftSafe - chatGapToLog - chatDiameterX);
-            float desiredChatW = viewSize.X * MobileHudMetrics.ChatWidthRatio;
-            float chatW = Math.Clamp(MathF.Round(desiredChatW), MathF.Min(ChatMinWidth, maxChatW), maxChatW);
-            float chatH = MathF.Round(viewSize.Y * MobileHudMetrics.ChatHeightRatio);
-            float chatX = MathF.Round((viewSize.X - chatW) * 0.5f);
-            float maxChatX = rightSafe - chatDiameterX - chatGapToLog - chatW;
-            chatX = MathF.Max(leftSafe, MathF.Min(chatX, maxChatX));
+            var chatArea = new MobileChatLayout(chatX, chatW, chatH, bottomY);
 
-            var chatArea = new MobileChatLayout(
-                (int)MathF.Round(chatX),
-                (int)MathF.Round(chatW),
-                (int)MathF.Round(chatH),
-                (int)MathF.Round(bottomY));
+            // Floating chat button: 2 white speech bubbles, d=110 at (2606, 569) on 2778x1284.
+            Vector2 chatBtnRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.ChatBtnRefDiameter);
             var chatBtn = new CircleButton(
-                new Vector2(chatArea.X + chatArea.Width + chatGapToLog + chatBtnRx, bottomY - chatBtnRy),
-                chatBtnRx,
-                chatBtnRy);
+                new Vector2(
+                    MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatBtnRefCenterX),
+                    MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ChatBtnRefCenterY)),
+                chatBtnRadii.X,
+                chatBtnRadii.Y);
 
             return new HudLayout(
                 atk, skill0, skill1, skill2, skill3, sword, pageToggle, targetLock, chatBtn, chatArea,
@@ -803,13 +791,13 @@ using Client.Main.Helpers;
 
             _cachedSlotTexture = CreateRoundedSlotTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
-            // At 2576x1191: large buttons (ATK/Skill/Chat) are ~119px -> 2.15 texels ~= 2px physical border;
-            // small buttons (Sword/Page/Lock) are ~83px -> 3.08 texels ~= 2px physical border.
-            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.2f);
-            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 3.1f);
+            // At 2778x1284: large buttons (ATK/Skill) are ~128.4px -> 2.0 texels ~= 2px physical border;
+            // small buttons (Sword/Page/TargetLock) are ~90px -> 2.84 texels ~= 2px physical border.
+            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.0f);
+            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.84f);
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
-            _cachedChatIconTexture = CreateChatIconTexture(device, IconTextureSize);
+            _cachedChatIconTexture = CreateChatIconTexture(device, ChatIconTextureSize);
             _cachedHealthPotionIcon = CreatePotionIconTexture(
                 device, IconTextureSize,
                 new Color(224, 48, 52), new Color(138, 18, 22), new Color(255, 165, 165), isSlimVial: false, drawCross: false);
@@ -1034,6 +1022,7 @@ using Client.Main.Helpers;
             var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
+            float aa = half * 0.85f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1042,32 +1031,48 @@ using Client.Main.Helpers;
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Rounded speech bubble body centered slightly above origin.
-                    float bubbleDist = SdBox(nx, ny + 0.08f, 0.44f, 0.30f) - 0.22f;
-
-                    // Simple bottom-left triangular tail pointing down-left.
-                    float tailDist = float.MaxValue;
-                    if (ny >= 0.28f && ny <= 0.68f)
+                    // Front speech bubble (lower-left, larger, tail pointing down-left).
+                    float frontBody = SdBox(nx + 0.16f, ny - 0.08f, 0.36f, 0.24f) - 0.22f;
+                    float frontTail = float.MaxValue;
+                    if (ny >= 0.38f && ny <= 0.72f)
                     {
-                        float t = (ny - 0.28f) / 0.40f;
-                        float left = MathHelper.Lerp(-0.36f, -0.44f, t);
-                        float right = MathHelper.Lerp(-0.04f, -0.44f, t);
+                        float t = (ny - 0.38f) / 0.34f;
+                        float left = MathHelper.Lerp(-0.46f, -0.58f, t);
+                        float right = MathHelper.Lerp(-0.18f, -0.58f, t);
                         float dx = MathF.Max(left - nx, nx - right);
-                        tailDist = MathF.Max(dx, MathF.Max(0.28f - ny, ny - 0.68f));
+                        frontTail = MathF.Max(dx, MathF.Max(0.38f - ny, ny - 0.72f));
                     }
+                    float frontDist = MathF.Min(frontBody, frontTail);
 
-                    float bodyDist = MathF.Min(bubbleDist, tailDist);
+                    // Back speech bubble (upper-right, slightly smaller, tail pointing down-right).
+                    float backBody = SdBox(nx - 0.22f, ny + 0.26f, 0.30f, 0.20f) - 0.18f;
+                    float backTail = float.MaxValue;
+                    if (ny >= -0.02f && ny <= 0.24f)
+                    {
+                        float t = (ny + 0.02f) / 0.26f;
+                        float left = MathHelper.Lerp(0.30f, 0.60f, t);
+                        float right = MathHelper.Lerp(0.52f, 0.60f, t);
+                        float dx = MathF.Max(left - nx, nx - right);
+                        backTail = MathF.Max(dx, MathF.Max(-0.02f - ny, ny - 0.24f));
+                    }
+                    float backDist = MathF.Min(backBody, backTail);
 
-                    // 3 subtle dot cutouts inside the bubble.
-                    float d0 = MathF.Sqrt((nx + 0.26f) * (nx + 0.26f) + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
-                    float d1 = MathF.Sqrt(nx * nx + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
-                    float d2 = MathF.Sqrt((nx - 0.26f) * (nx - 0.26f) + (ny + 0.08f) * (ny + 0.08f)) - 0.085f;
+                    // Carve a crisp gap around the front bubble so both bubbles read clearly.
+                    float backCutout = backDist;
+                    float frontAlpha = Math.Clamp(0.5f - frontDist * aa, 0f, 1f);
+                    float backAlpha = Math.Clamp(0.5f - backCutout * aa, 0f, 1f);
+                    float gapMask = Math.Clamp((frontDist - 0.08f) * aa + 0.5f, 0f, 1f);
+                    backAlpha *= gapMask;
+
+                    // Three subtle dots inside the front bubble for extra readability.
+                    float d0 = MathF.Sqrt((nx + 0.36f) * (nx + 0.36f) + (ny - 0.08f) * (ny - 0.08f)) - 0.072f;
+                    float d1 = MathF.Sqrt((nx + 0.16f) * (nx + 0.16f) + (ny - 0.08f) * (ny - 0.08f)) - 0.072f;
+                    float d2 = MathF.Sqrt((nx - 0.04f) * (nx - 0.04f) + (ny - 0.08f) * (ny - 0.08f)) - 0.072f;
                     float dotsDist = MathF.Min(d0, MathF.Min(d1, d2));
+                    float dotCutout = Math.Clamp(0.5f - dotsDist * aa, 0f, 1f);
+                    frontAlpha *= (1f - dotCutout);
 
-                    float alpha = Math.Clamp(0.5f - bodyDist * (half * 0.7f), 0f, 1f);
-                    float dotCutout = Math.Clamp(0.5f - dotsDist * (half * 0.7f), 0f, 1f);
-                    alpha *= (1f - dotCutout);
-
+                    float alpha = MathF.Max(frontAlpha, backAlpha);
                     byte v = (byte)(alpha * 255f);
                     pixels[y * size + x] = new Color(v, v, v, v);
                 }
@@ -1431,12 +1436,13 @@ using Client.Main.Helpers;
                 }
             }
 
-            // Large ATK button (10% H, thin ~2px gray ring)
-            float atkLabelScale = 0.45f * (layout.Atk.RadiusY / 48f);
+            // Large ATK button (10% H, thin ~2px gray ring, black alpha 0.5 fill, ATK text height 36 on 2778x1284)
+            float atkRawHeight = font != null ? MathF.Max(font.MeasureString("ATK").Y, 1f) : 1f;
+            float atkLabelScale = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.AtkLabelRefHeight) / atkRawHeight;
             DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
 
-            // 4 Skill buttons (10% H, thin ~2px gray ring) arranged in an arc left and above ATK
+            // 4 Skill buttons (10% H, thin ~2px gray ring, black alpha 0.5 fill) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
                 CircleButton skBtn = layout.GetSkill(i);
@@ -1450,27 +1456,38 @@ using Client.Main.Helpers;
                     DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f * skScale);
             }
 
-            // Sword button (7% H, thin ~2px gray ring) to the right of ATK
+            // Sword button (7% H, thin ~2px gray ring, black alpha 0.5 fill) to the right of ATK
             bool swordActive = _activeSwordTouchId != null;
             DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
             DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.64f, swordActive ? IconColorPressed : IconColorNormal);
 
-            // Page toggle button (7% H, "1/2" / "2/2") below ATK
+            // Page toggle button (7% H, thin ~2px gray ring, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
             float pageScale = layout.PageToggle.RadiusY / 22f;
             DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
             DrawCenteredLabel(sb, font, in layout.PageToggle, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, 0.34f * pageScale);
 
-            // Target lock button (7% H, crosshair icon) in bottom-right corner
+            // Target lock button (d90 on 2778x1284, thin ~2px gray ring, large gold crosshair icon)
             Color lockFill = _targetLockActive ? BtnFillLockActive : BtnFillNormal;
             Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGray;
             DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.64f, _targetLockActive ? IconColorPressed : IconColorNormal);
+            DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.78f, _targetLockActive ? CrosshairGoldActive : CrosshairGold);
 
-            // Circular chat button (9% H) on the right side of the bottom-center chat log
+            // Borderless floating chat icon (2 white speech bubbles, d110 at 2606,569 on 2778x1284)
             bool chatPressedOrActive = _activeChatTouchId != null || _chatActive;
-            DrawRoundButton(sb, in layout.Chat, chatPressedOrActive ? BtnFillPressed : BtnFillNormal, chatPressedOrActive ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
-            DrawCenteredIcon(sb, _cachedChatIconTexture, in layout.Chat, 0.60f, chatPressedOrActive ? IconColorPressed : IconColorNormal);
+            if (_cachedChatIconTexture != null)
+            {
+                int szW = (int)MathF.Round(layout.Chat.RadiusX * 2f * 0.88f);
+                int szH = (int)MathF.Round(layout.Chat.RadiusY * 2f * 0.88f);
+                var iconRect = new Rectangle(
+                    (int)MathF.Round(layout.Chat.Center.X - szW * 0.5f),
+                    (int)MathF.Round(layout.Chat.Center.Y - szH * 0.5f),
+                    szW,
+                    szH);
+                var shadowRect = new Rectangle(iconRect.X + 1, iconRect.Y + 2, iconRect.Width, iconRect.Height);
+                sb.Draw(_cachedChatIconTexture, shadowRect, ChatBubbleShadow);
+                sb.Draw(_cachedChatIconTexture, iconRect, chatPressedOrActive ? Color.White * 0.78f : Color.White);
+            }
         }
     }
 }

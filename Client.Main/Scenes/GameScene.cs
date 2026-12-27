@@ -58,7 +58,7 @@ namespace Client.Main.Scenes
         private readonly (string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance) _characterInfo;
         private CharacterInfoWindowControl _characterInfoWindow;
         private ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger<GameScene>() ?? NullLogger<GameScene>.Instance;
-        private LabelControl _pingLabel; // Displays current ping
+        private ExperienceBarControl _experienceBar; // Bottom EXP bar & status strip (includes ping)
         private double _pingTimer = 0;
         private int? _lastPingValue = null;
         private PauseMenuControl _pauseMenu; // ESC menu
@@ -200,17 +200,6 @@ namespace Client.Main.Scenes
             };
             Controls.Add(_partyPanel);
 
-            _pingLabel = new LabelControl
-            {
-                Text = "Ping: --",
-                Align = ControlAlign.Bottom | ControlAlign.Right,
-                Margin = new Margin { Bottom = ExperienceBarControl.BAR_HEIGHT + 2, Right = 5 },
-                FontSize = 10,
-                TextColor = Color.White
-            };
-            Controls.Add(_pingLabel);
-            _pingLabel.BringToFront();
-
             _chatInput.BringToFront();
             DebugPanel.BringToFront();
             Cursor.BringToFront();
@@ -315,10 +304,10 @@ namespace Client.Main.Scenes
             Controls.Add(_playerStatusHud);
             _playerStatusHud.BringToFront();
 
-            // Experience bar (thin full-width bar flush at bottom edge)
-            var experienceBar = new ExperienceBarControl(MuGame.Network.GetCharacterState());
-            Controls.Add(experienceBar);
-            experienceBar.BringToFront();
+            // Experience bar (thin full-width bar flush at bottom edge, includes bottom info strip)
+            _experienceBar = new ExperienceBarControl(MuGame.Network.GetCharacterState());
+            Controls.Add(_experienceBar);
+            _experienceBar.BringToFront();
 
             // Active buffs panel (below player status HUD)
             _activeBuffsPanel = new ActiveBuffsPanel(MuGame.Network.GetCharacterState())
@@ -1578,14 +1567,11 @@ namespace Client.Main.Scenes
             int? ping = await MuGame.Network.PingServerAsync();
             MuGame.ScheduleOnMainThread(() =>
             {
-                if (_pingLabel == null)
-                    return;
-
                 if (ping == _lastPingValue)
                     return;
 
                 _lastPingValue = ping;
-                _pingLabel.Text = ping.HasValue ? $"Ping: {ping.Value} ms" : "Ping: --";
+                _experienceBar?.SetPingMs(ping);
             });
         }
 

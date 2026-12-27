@@ -1139,19 +1139,16 @@ namespace Client.Main
             int y = 8;
             if (Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
             {
-                var virtualSize = UiScaler.VirtualSize;
                 if (ActiveScene is GameScene)
                 {
-                    var statusBounds = Controls.UI.Game.Hud.PlayerStatusHudControl.ComputeMobileBounds(virtualSize);
-                    x = statusBounds.X;
-                    y = statusBounds.Bottom + 4;
+                    // FPS is rendered inside ExperienceBarControl's bottom info strip during gameplay.
+                    return;
                 }
-                else
-                {
-                    var safe = Controls.UI.Mobile.MobileHudMetrics.GetSafeInsets(virtualSize.ToVector2());
-                    x = (int)MathF.Round(safe.Left);
-                    y = (int)MathF.Round(safe.Top);
-                }
+
+                var virtualSize = UiScaler.VirtualSize;
+                var safe = Controls.UI.Mobile.MobileHudMetrics.GetSafeInsets(virtualSize.ToVector2());
+                x = (int)MathF.Round(safe.Left);
+                y = (int)MathF.Round(safe.Top);
             }
 
             var bgRect = new Rectangle(

@@ -93,6 +93,29 @@ namespace Client.Main.Controls.UI.Mobile
         public const float QuickSlotRefCenterY = 630f;
         public static readonly float[] QuickSlotRefCentersX = { 232f, 362f, 493f, 623f };
 
+        // Bottom-right cluster & chat layout constants on 2778x1284 reference.
+        public const float AtkLabelRefHeight = 36f;
+        public const float TargetLockRefDiameter = 90f;
+
+        // Chat box (x=925..1869, y=952..1284 on 2778x1284) with 24px font height.
+        public const float ChatRefX = 925f;
+        public const float ChatRefRight = 1869f;
+        public const float ChatRefWidth = ChatRefRight - ChatRefX;
+        public const float ChatRefY = 952f;
+        public const float ChatRefBottom = 1284f;
+        public const float ChatRefHeight = ChatRefBottom - ChatRefY;
+        public const float ChatFontRefHeight = 24f;
+        public const float ChatHeaderRefHeight = 34f;
+
+        // Floating chat button (2 white speech bubbles, d=110, center 2606,569 on 2778x1284).
+        public const float ChatBtnRefCenterX = 2606f;
+        public const float ChatBtnRefCenterY = 569f;
+        public const float ChatBtnRefDiameter = 110f;
+
+        // Bottom EXP bar height (10px) and info strip height (28px) on 2778x1284.
+        public const float ExpBarRefHeight = 10f;
+        public const float BottomInfoStripRefHeight = 28f;
+
         // Visual model scale multiplier for players, monsters, and humanoid NPCs on mobile.
         public const float WalkerVisualScale = 1.25f;
 

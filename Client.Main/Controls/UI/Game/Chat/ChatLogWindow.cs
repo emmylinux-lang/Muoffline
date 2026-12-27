@@ -15,7 +15,7 @@ namespace Client.Main.Controls.UI
     public class ChatLogWindow : UIControl, IUiTexturePreloadable
     {
         public const int CHATLOG_WIDTH = 281;
-        public const int MOBILE_HEADER_HEIGHT = 24;
+        public const int MOBILE_HEADER_HEIGHT = 19;
         private const int MOBILE_DEFAULT_SHOWING_LINES = 4;
         private const int MIN_WIDTH = 120;
         private const int MAX_TOTAL_MESSAGES = 200;
@@ -31,17 +31,16 @@ namespace Client.Main.Controls.UI
         private const int SCROLL_BTN_WIDTH = 15;
         private const int SCROLL_BTN_HEIGHT = 30;
         private const float DEFAULT_BACK_ALPHA = 0.6f;
-        private const float MOBILE_BACK_ALPHA = 0.55f;
+        private const float MOBILE_BACK_ALPHA = 0.5f;
         private const int SCROLL_WHEEL_STEP = 120; // standard mouse wheel delta
         private const float LINE_HEIGHT_FALLBACK = 15f;
 
-        private static readonly Color MobileHeaderFill = Color.FromNonPremultiplied(16, 20, 28, 195);
-        private static readonly Color MobileBgFill = Color.FromNonPremultiplied(10, 12, 18, 140);
-        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(145, 145, 145, 120);
-        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(145, 145, 145, 70);
-        private static readonly Color MobileHeaderTextColor = Color.FromNonPremultiplied(228, 202, 132, 235);
-        private static readonly Color MobileToggleIconColor = Color.FromNonPremultiplied(245, 238, 220, 240);
-        private static readonly Color MobileUnreadDotColor = Color.FromNonPremultiplied(235, 192, 72, 255);
+        private static readonly Color MobileHeaderFill = Color.FromNonPremultiplied(16, 48, 112, 225);
+        private static readonly Color MobileBgFill = Color.FromNonPremultiplied(0, 0, 0, 128);
+        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(72, 108, 168, 130);
+        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(110, 155, 225, 110);
+        private static readonly Color MobileToggleIconColor = Color.FromNonPremultiplied(245, 248, 255, 245);
+        private static readonly Color MobileUnreadDotColor = Color.FromNonPremultiplied(255, 208, 64, 255);
 
         // --- UI Textures ---
         private Texture2D _texScrollTop;
@@ -641,29 +640,19 @@ namespace Client.Main.Controls.UI
                         MobileDividerColor);
                 }
 
-                // Subtle gold border around the whole window
+                // Dark blue drag/toggle bar at top with subtle border and centered arrow (no "Chat" title)
                 DrawThinBorder(spriteBatch, pixel, bounds, MobileBorderColor);
 
-                // Header title ("Chat") + optional unread indicator dot when collapsed
-                const float headerTextScale = 0.34f;
-                const string headerTitle = "Chat";
-                Vector2 titleSize = _font.MeasureString(headerTitle) * headerTextScale;
-                Vector2 titlePos = new Vector2(
-                    headerRect.X + 8,
-                    headerRect.Y + (headerRect.Height - titleSize.Y) * 0.5f);
-                spriteBatch.DrawString(_font, headerTitle, titlePos, MobileHeaderTextColor, 0f, Vector2.Zero, headerTextScale, SpriteEffects.None, 0f);
+                int cx = headerRect.Center.X;
+                int cy = headerRect.Center.Y;
+                DrawMobileChevron(spriteBatch, pixel, cx, cy, pointUp: _isCollapsed, MobileToggleIconColor);
 
                 if (_isCollapsed && _hasUnreadWhileCollapsed)
                 {
-                    int dotX = (int)(titlePos.X + titleSize.X + 6);
+                    int dotX = cx + 12;
                     int dotY = headerRect.Y + (headerRect.Height - 6) / 2;
                     spriteBatch.Draw(pixel, new Rectangle(dotX, dotY, 6, 6), MobileUnreadDotColor);
                 }
-
-                // Crisp pixel-drawn chevron indicator on the right (up = expand, down = collapse)
-                int cx = headerRect.Right - 14;
-                int cy = headerRect.Center.Y;
-                DrawMobileChevron(spriteBatch, pixel, cx, cy, pointUp: _isCollapsed, MobileToggleIconColor);
 
                 if (_isCollapsed)
                     return;
@@ -750,10 +739,10 @@ namespace Client.Main.Controls.UI
 
         private static void DrawMobileChevron(SpriteBatch sb, Texture2D pixel, int cx, int cy, bool pointUp, Color color)
         {
-            // 5-pixel half-span chevron drawn with crisp 2px pixel steps (zero font glyph dependency).
-            for (int i = 0; i <= 4; i++)
+            // Centered 6-pixel half-span arrow chevron drawn with crisp 2px pixel steps.
+            for (int i = 0; i <= 5; i++)
             {
-                int dy = pointUp ? (i - 2) : (2 - i);
+                int dy = pointUp ? (i - 2) : (3 - i);
                 sb.Draw(pixel, new Rectangle(cx - i, cy + dy, 2, 2), color);
                 sb.Draw(pixel, new Rectangle(cx + i - 1, cy + dy, 2, 2), color);
             }
@@ -765,6 +754,15 @@ namespace Client.Main.Controls.UI
         {
             if (_font != null)
             {
+                if (_mobileLayoutEnabled)
+                {
+                    float targetH = MobileHudMetrics.RefY(UiScaler.VirtualSize.ToVector2(), MobileHudMetrics.ChatFontRefHeight);
+                    _fontScale = targetH / MathF.Max(_font.LineSpacing, 1f);
+                }
+                else
+                {
+                    _fontScale = 0.40f;
+                }
                 _lineHeight = (_font.LineSpacing + FONT_LEADING) * _fontScale;
             }
             else
@@ -1029,13 +1027,13 @@ namespace Client.Main.Controls.UI
 
         private Color GetMessageColor(MessageType type)
         {
-            // Text colors as in C++
+            // Text colors as in C++ (mobile uses pure white chat and clear blue system messages)
             switch (type)
             {
                 case MessageType.Whisper: return Color.Black;
-                case MessageType.System: return new Color(100, 150, 255);
+                case MessageType.System: return _mobileLayoutEnabled ? new Color(80, 165, 255) : new Color(100, 150, 255);
                 case MessageType.Error: return new Color(255, 30, 0);
-                case MessageType.Chat: return new Color(205, 220, 239);
+                case MessageType.Chat: return _mobileLayoutEnabled ? Color.White : new Color(205, 220, 239);
                 case MessageType.Party: return Color.Black;
                 case MessageType.Guild: return Color.Black;
                 case MessageType.Union: return Color.Black;
