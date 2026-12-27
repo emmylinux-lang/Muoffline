@@ -951,7 +951,7 @@ namespace Client.Main
             }
             else
             {
-                if (OperatingSystem.IsAndroid())
+                if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
                 {
                     // Keep the cursor at the last touch position when finger is lifted.
                     // This prevents the UI system from thinking we clicked outside the control.

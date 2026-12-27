@@ -134,8 +134,12 @@ namespace MuIos
                 if (ReferenceEquals(_activeTcs, tcs))
                     _activeTcs = null;
 
-                if (result != null && request.MaxLength > 0 && result.Length > request.MaxLength)
-                    result = result.Substring(0, request.MaxLength);
+                if (result != null)
+                {
+                    result = result.Normalize(System.Text.NormalizationForm.FormC);
+                    if (request.MaxLength > 0 && result.Length > request.MaxLength)
+                        result = result.Substring(0, request.MaxLength);
+                }
 
                 tcs.TrySetResult(result);
             }
@@ -239,6 +243,18 @@ namespace MuIos
                         int length = (int)Math.Clamp((long)range.Length, 0L, (long)(current.Length - start));
                         int newLength = current.Length - length + (replacementString?.Length ?? 0);
                         return newLength <= maxLength;
+                    };
+
+                    textField.EditingChanged += (sender, _) =>
+                    {
+                        if (sender is UITextField tf && tf.MarkedTextRange == null)
+                        {
+                            string current = (tf.Text ?? string.Empty).Normalize(System.Text.NormalizationForm.FormC);
+                            if (current.Length > maxLength)
+                            {
+                                tf.Text = current.Substring(0, maxLength);
+                            }
+                        }
                     };
                 }
 

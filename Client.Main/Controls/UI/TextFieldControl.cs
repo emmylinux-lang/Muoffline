@@ -269,6 +269,7 @@ namespace Client.Main.Controls.UI
             if (result == null)
                 return;
 
+            result = result.Normalize(NormalizationForm.FormC);
             if (MaxLength > 0 && result.Length > MaxLength)
                 result = result.Substring(0, MaxLength);
 

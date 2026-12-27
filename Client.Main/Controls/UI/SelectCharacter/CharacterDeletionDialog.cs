@@ -12,7 +12,7 @@ namespace Client.Main.Controls.UI.SelectCharacter
     /// <summary>
     /// Dialog for confirming character deletion with security code input.
     /// </summary>
-    public class CharacterDeletionDialog : GameControl
+    public class CharacterDeletionDialog : UIControl
     {
         // ═══════════════════════════════════════════════════════════════
         // MODERN DARK THEME - Matching SelectCharacterScene
@@ -56,8 +56,6 @@ namespace Client.Main.Controls.UI.SelectCharacter
 
         private RenderTarget2D _backgroundSurface;
         private bool _surfaceNeedsRedraw = true;
-        private double _bringToFrontTimer = 0;
-        private const double BRING_TO_FRONT_INTERVAL = 0.1; // Throttle to every 100ms
         private readonly string _characterName;
         private LabelControl _titleLabel;
         private LabelControl _messageLabel;
@@ -128,8 +126,10 @@ namespace Client.Main.Controls.UI.SelectCharacter
                 Y = 230,
                 ViewSize = new Point(450, 36),
                 MaxLength = 20,
+                Label = "Security Code",
+                MaskValue = true,
                 PlaceholderText = "Enter security code...",
-                FontSize = 8f,
+                FontSize = 14f,
                 BackgroundColor = Theme.BgDark,
                 TextColor = Theme.TextWhite,
                 BorderColor = Theme.BorderInner,
@@ -243,14 +243,6 @@ namespace Client.Main.Controls.UI.SelectCharacter
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
-            
-            // Ensure dialog stays on top of character cards (throttled)
-            _bringToFrontTimer += gameTime.ElapsedGameTime.TotalSeconds;
-            if (_bringToFrontTimer >= BRING_TO_FRONT_INTERVAL && Parent != null)
-            {
-                _bringToFrontTimer = 0;
-                BringToFront();
-            }
         }
 
         public override void Draw(GameTime gameTime)

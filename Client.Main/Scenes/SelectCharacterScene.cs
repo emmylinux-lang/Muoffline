@@ -922,9 +922,30 @@ namespace Client.Main.Scenes
             // Close dialog
             CloseCharacterCreationDialog();
 
-            // Send create character request
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                if (_characters.Count >= 5)
+                {
+                    MessageWindow.Show("Maximum character limit (5) reached.");
+                    return;
+                }
+
+                bool exists = _characters.Any(c => string.Equals(c.Name, data.Name, StringComparison.OrdinalIgnoreCase));
+                if (exists)
+                {
+                    MessageWindow.Show($"Character name '{data.Name}' already exists.");
+                    return;
+                }
+
+                _characters.Add((data.Name, data.Class, 1, Array.Empty<byte>()));
+                MessageWindow.Show($"Character '{data.Name}' created!");
+                _networkManager?.ProcessCharacterList(_characters.ToList());
+                return;
+            }
+
+            // Send create character request (online)
             var characterService = _networkManager?.GetCharacterService();
-            if (characterService != null)
+            if (characterService != null && _networkManager.IsConnected)
             {
                 _ = characterService.SendCreateCharacterRequestAsync(data.Name, data.Class);
                 MessageWindow.Show($"Creating character '{data.Name}'...\nPlease wait for server response.");
@@ -934,8 +955,8 @@ namespace Client.Main.Scenes
             }
             else
             {
-                _logger.LogError("CharacterService not available - cannot create character.");
-                MessageWindow.Show("Error: Cannot create character at this time.");
+                _logger.LogError("Cannot create character: server connection unavailable.");
+                MessageWindow.Show("Error: Not connected to server. Cannot create character.");
             }
         }
 
@@ -1282,7 +1303,7 @@ namespace Client.Main.Scenes
             textY += 22;
 
             // Class and Level
-            string classLevelText = $"{character.Class}  •  Lv.{character.Level}";
+            string classLevelText = $"{character.Class}  -  Lv.{character.Level}";
             Color infoColor = isSelected ? Theme.AccentBright : Theme.TextGray;
             sb.DrawString(font, classLevelText, new Vector2(textX, textY) + new Vector2(1, 1), Color.Black * 0.7f, 0f, Vector2.Zero, infoScale, SpriteEffects.None, 0f);
             sb.DrawString(font, classLevelText, new Vector2(textX, textY), infoColor, 0f, Vector2.Zero, infoScale, SpriteEffects.None, 0f);
