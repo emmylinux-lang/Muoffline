@@ -745,7 +745,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             WindowLayout layout = ComputeLayout(DisplayRectangle, _isDarkLordFamily);
             bool hasPoints = _lastPoints > 0;
-            TouchCollection touches = TouchPanel.GetState();
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             MouseState mouse = Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
 

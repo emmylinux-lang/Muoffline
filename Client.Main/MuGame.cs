@@ -104,6 +104,7 @@ namespace Client.Main
         public KeyboardState Keyboard { get; private set; }
         public TouchCollection PrevTouchState { get; private set; }
         public TouchCollection Touch { get; private set; }
+        public TouchCollection RawTouch { get; private set; }
         public Point UiTouchPosition { get; private set; }
         public Ray MouseRay { get; private set; }
         /// <summary>
@@ -845,6 +846,7 @@ namespace Client.Main
             // --- PHYSICAL DEVICES ---
             // Always update keyboard and touch state
             Keyboard = Microsoft.Xna.Framework.Input.Keyboard.GetState();
+            RawTouch = touchState;
             Touch = touchState;
 
             if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())

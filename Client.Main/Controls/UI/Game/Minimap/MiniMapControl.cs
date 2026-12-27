@@ -679,7 +679,7 @@ namespace Client.Main.Controls.UI.Game
             bool hitZoomOut = false;
             bool hitHeader = false;
 
-            TouchCollection touches = TouchPanel.GetState();
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             for (int t = 0; t < touches.Count; t++)
             {
                 TouchLocation touch = touches[t];

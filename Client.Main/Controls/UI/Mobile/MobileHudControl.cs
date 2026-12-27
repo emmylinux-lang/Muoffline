@@ -100,6 +100,10 @@ using Client.Main.Helpers;
         private int? _activeLockTouchId;
         private int? _activeChatTouchId;
         private readonly int?[] _activeQuickTouchIds = new int?[4];
+        private int[] _prevActiveTouchIds = new int[16];
+        private int _prevActiveTouchCount;
+        private int[] _currActiveTouchIds = new int[16];
+        private int _currActiveTouchCount;
 
         /// <summary>
         /// Associated virtual joystick whose active touch ID must never trigger HUD buttons.
@@ -601,6 +605,34 @@ using Client.Main.Helpers;
         /// </summary>
         public Func<bool> InputBlocked { get; set; }
 
+        private bool WasTouchSeenLastFrame(int touchId)
+        {
+            for (int i = 0; i < _prevActiveTouchCount; i++)
+            {
+                if (_prevActiveTouchIds[i] == touchId)
+                    return true;
+            }
+            return false;
+        }
+
+        private void RecordCurrentTouchId(int touchId)
+        {
+            for (int i = 0; i < _currActiveTouchCount; i++)
+            {
+                if (_currActiveTouchIds[i] == touchId)
+                    return;
+            }
+            if (_currActiveTouchCount < _currActiveTouchIds.Length)
+                _currActiveTouchIds[_currActiveTouchCount++] = touchId;
+        }
+
+        private void CommitCurrentTouchIds()
+        {
+            (_prevActiveTouchIds, _currActiveTouchIds) = (_currActiveTouchIds, _prevActiveTouchIds);
+            _prevActiveTouchCount = _currActiveTouchCount;
+            _currActiveTouchCount = 0;
+        }
+
         public override void Update(GameTime gameTime)
         {
             if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
@@ -608,7 +640,57 @@ using Client.Main.Helpers;
 
             base.Update(gameTime);
 
-            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
+            HudLayout layout = ComputeLayout(viewSize);
+            Rectangle chatRect = layout.Chat.GetBounds();
+
+            bool shouldBlock = TextFieldControl.ShouldBlockGameTouch;
+            bool inputBlocked = InputBlocked?.Invoke() == true;
+
+            TouchCollection rawTouches = MuGame.Instance != null ? MuGame.Instance.RawTouch : default;
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
+            MouseState mouse = Mouse.GetState();
+            bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
+
+            _currActiveTouchCount = 0;
+            if (rawTouches.Count > 0)
+            {
+                for (int t = 0; t < rawTouches.Count; t++)
+                {
+                    TouchLocation touch = rawTouches[t];
+                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
+                        continue;
+
+                    RecordCurrentTouchId(touch.Id);
+                    bool isNewTouch = touch.State == TouchLocationState.Pressed || !WasTouchSeenLastFrame(touch.Id);
+                    if (isNewTouch && MuGame.DiagnosticLog != null)
+                    {
+                        Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                        bool chatHit = layout.Chat.Contains(vPos);
+                        var gd = GraphicsManager.Instance?.GraphicsDevice;
+                        int bbW = gd != null && !gd.IsDisposed ? gd.PresentationParameters.BackBufferWidth : 0;
+                        int bbH = gd != null && !gd.IsDisposed ? gd.PresentationParameters.BackBufferHeight : 0;
+                        MuGame.DiagnosticLog(
+                            $"[ChatFlow] MobileHudControl.Update newTouch: id={touch.Id}, state={touch.State}, " +
+                            $"raw=({touch.Position.X:F1},{touch.Position.Y:F1}), vPos=({vPos.X:F1},{vPos.Y:F1}), " +
+                            $"disp={TouchPanel.DisplayWidth}x{TouchPanel.DisplayHeight}, bb={bbW}x{bbH}, virt={viewSize.X:F0}x{viewSize.Y:F0}, " +
+                            $"chatRect=({chatRect.X},{chatRect.Y},{chatRect.Width},{chatRect.Height}), chatHit={chatHit}, " +
+                            $"ShouldBlockGameTouch={shouldBlock}, InputBlocked={inputBlocked}");
+                    }
+                }
+            }
+            else if (mouseLeft && !_prevMouseLeftDown && MuGame.DiagnosticLog != null)
+            {
+                Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                bool chatHit = layout.Chat.Contains(mouseVirt);
+                MuGame.DiagnosticLog(
+                    $"[ChatFlow] MobileHudControl.Update newMouse: raw=({mouse.X},{mouse.Y}), vPos=({mouseVirt.X:F1},{mouseVirt.Y:F1}), " +
+                    $"virt={viewSize.X:F0}x{viewSize.Y:F0}, " +
+                    $"chatRect=({chatRect.X},{chatRect.Y},{chatRect.Width},{chatRect.Height}), chatHit={chatHit}, " +
+                    $"ShouldBlockGameTouch={shouldBlock}, InputBlocked={inputBlocked}");
+            }
+
+            if (shouldBlock || inputBlocked)
             {
                 _activeAtkTouchId = null;
                 _isAttacking = false;
@@ -621,16 +703,11 @@ using Client.Main.Helpers;
                 _activePageTouchId = null;
                 _activeLockTouchId = null;
                 _activeChatTouchId = null;
-                _prevMouseLeftDown = false;
+                _prevMouseLeftDown = mouseLeft;
+                CommitCurrentTouchIds();
                 return;
             }
 
-            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
-            HudLayout layout = ComputeLayout(viewSize);
-
-            TouchCollection touches = TouchPanel.GetState();
-            MouseState mouse = Mouse.GetState();
-            bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
             int? joystickTouchId = _joystick?.ActiveTouchId;
 
             bool atkHeld = false;
@@ -659,7 +736,7 @@ using Client.Main.Helpers;
                     if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
                         continue;
 
-                    bool isPressed = touch.State == TouchLocationState.Pressed;
+                    bool isPressed = touch.State == TouchLocationState.Pressed || !WasTouchSeenLastFrame(touch.Id);
                     Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
 
                     ProcessPointer(
@@ -706,6 +783,7 @@ using Client.Main.Helpers;
             }
 
             _prevMouseLeftDown = mouseLeft;
+            CommitCurrentTouchIds();
 
             if (!atkHeld)
                 _activeAtkTouchId = null;

@@ -247,7 +247,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 return;
             }
 
-            var touches = Microsoft.Xna.Framework.Input.Touch.TouchPanel.GetState();
+            var touches = MuGame.Instance != null ? MuGame.Instance.Touch : default(Microsoft.Xna.Framework.Input.Touch.TouchCollection);
             var mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed;
 

@@ -180,7 +180,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             UpdateBounds();
 
-            TouchCollection touches = TouchPanel.GetState();
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             _debugTouchCount = touches.Count;
             JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
             Vector2 center = layout.Center;

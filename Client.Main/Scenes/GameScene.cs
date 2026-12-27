@@ -241,6 +241,8 @@ namespace Client.Main.Scenes
 
                 var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
                 _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false, targetHeight: mobileChat.Height);
+                _chatLog.InputBlocked = IsMobileCharacterModalOpen;
+                _chatLog.ChatBodyPressed += OnMobileChatBodyPressed;
                 UpdateMobileChatPositions();
 
                 _miniMap = new MiniMapControl(this)
@@ -1331,6 +1333,29 @@ namespace Client.Main.Scenes
             UpdateMobileChatPositions();
         }
 
+        private void OnMobileChatBodyPressed()
+        {
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] OnMobileChatBodyPressed: chatInputNull={_chatInput == null}, " +
+                $"visible={_chatInput?.Visible}, " +
+                $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
+                $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
+                $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
+
+            if (_chatInput == null)
+                return;
+
+            if (!_chatInput.Visible)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatBodyPressed: calling _chatInput.Show()");
+                _chatInput.Show();
+            }
+
+            MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatBodyPressed: calling _chatInput.OpenChatKeyboard()");
+            _chatInput.OpenChatKeyboard();
+            UpdateMobileChatPositions();
+        }
+
         private void OnMobileSettingsPressed()
         {
             if (_pauseMenu == null)
@@ -1827,6 +1852,10 @@ namespace Client.Main.Scenes
                 _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
                 _mobileHud.LeftQuickSlotPressed -= OnMobileLeftQuickSlotPressed;
                 _mobileHud.ChatPressed -= OnMobileChatPressed;
+            }
+            if (_chatLog != null)
+            {
+                _chatLog.ChatBodyPressed -= OnMobileChatBodyPressed;
             }
             if (_miniMap != null)
             {

@@ -79,6 +79,7 @@ namespace Client.Main.Controls.UI
         private bool _hasMobileBottomAnchor;
         private bool _hasUnreadWhileCollapsed;
         private int? _activeToggleTouchId;
+        private int? _activeBodyTouchId;
         private bool _prevToggleMouseDown;
 
         private Rectangle _scrollBarArea;
@@ -92,6 +93,8 @@ namespace Client.Main.Controls.UI
         public int NumberOfShowingLines => _showingLines;
         public bool MobileLayoutEnabled => _mobileLayoutEnabled;
         public bool IsCollapsed => _isCollapsed;
+        public Func<bool> InputBlocked { get; set; }
+        public event Action ChatBodyPressed;
         private bool _showFrame; // Internal state for frame visibility
         private bool _isSysMsgVisible = true; // Internal state for system messages
         private bool _isChatLogVisible = true; // Internal state for chat log messages
@@ -546,8 +549,17 @@ namespace Client.Main.Controls.UI
 
         private void HandleMobileToggleInput()
         {
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            {
+                _activeToggleTouchId = null;
+                _activeBodyTouchId = null;
+                _prevToggleMouseDown = false;
+                return;
+            }
+
             Rectangle headerRect = GetMobileHeaderRect();
-            TouchCollection touches = TouchPanel.GetState();
+            Rectangle bounds = DisplayRectangle;
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
 
             if (touches.Count > 0)
             {
@@ -567,7 +579,25 @@ namespace Client.Main.Controls.UI
                     if (!stillDown)
                         _activeToggleTouchId = null;
                 }
-                else
+
+                if (_activeBodyTouchId.HasValue)
+                {
+                    bool stillDown = false;
+                    for (int i = 0; i < touches.Count; i++)
+                    {
+                        TouchLocation t = touches[i];
+                        if (t.Id == _activeBodyTouchId.Value &&
+                            (t.State == TouchLocationState.Pressed || t.State == TouchLocationState.Moved))
+                        {
+                            stillDown = true;
+                            break;
+                        }
+                    }
+                    if (!stillDown)
+                        _activeBodyTouchId = null;
+                }
+
+                if (!_activeToggleTouchId.HasValue && !_activeBodyTouchId.HasValue)
                 {
                     for (int i = 0; i < touches.Count; i++)
                     {
@@ -576,10 +606,23 @@ namespace Client.Main.Controls.UI
                             continue;
 
                         Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(t.Position);
-                        if (headerRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                        int px = (int)MathF.Round(vPos.X);
+                        int py = (int)MathF.Round(vPos.Y);
+                        if (headerRect.Contains(px, py))
                         {
                             _activeToggleTouchId = t.Id;
                             ToggleCollapsed();
+                            Scene?.SetMouseInputConsumed();
+                            break;
+                        }
+
+                        if (!_isCollapsed && bounds.Contains(px, py))
+                        {
+                            _activeBodyTouchId = t.Id;
+                            MuGame.DiagnosticLog?.Invoke(
+                                $"[ChatFlow] ChatLogWindow: chatBodyPressed=true, vPos=({vPos.X:F1},{vPos.Y:F1}), " +
+                                $"bounds=({bounds.X},{bounds.Y},{bounds.Width},{bounds.Height}), hasSubscriber={ChatBodyPressed != null}");
+                            ChatBodyPressed?.Invoke();
                             Scene?.SetMouseInputConsumed();
                             break;
                         }
@@ -590,14 +633,25 @@ namespace Client.Main.Controls.UI
             }
 
             _activeToggleTouchId = null;
+            _activeBodyTouchId = null;
             MouseState rawMouse = Mouse.GetState();
             bool mouseDown = rawMouse.LeftButton == ButtonState.Pressed;
             if (mouseDown && !_prevToggleMouseDown)
             {
                 Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(new Vector2(rawMouse.X, rawMouse.Y));
-                if (headerRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                int px = (int)MathF.Round(vPos.X);
+                int py = (int)MathF.Round(vPos.Y);
+                if (headerRect.Contains(px, py))
                 {
                     ToggleCollapsed();
+                    Scene?.SetMouseInputConsumed();
+                }
+                else if (!_isCollapsed && bounds.Contains(px, py))
+                {
+                    MuGame.DiagnosticLog?.Invoke(
+                        $"[ChatFlow] ChatLogWindow: chatBodyPressed(mouse)=true, vPos=({vPos.X:F1},{vPos.Y:F1}), " +
+                        $"bounds=({bounds.X},{bounds.Y},{bounds.Width},{bounds.Height}), hasSubscriber={ChatBodyPressed != null}");
+                    ChatBodyPressed?.Invoke();
                     Scene?.SetMouseInputConsumed();
                 }
             }

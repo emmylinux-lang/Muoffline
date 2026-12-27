@@ -322,7 +322,7 @@ namespace Client.Main.Controls.UI.Mobile
             MenuLayout layout = ComputeLayout(UiScaler.VirtualSize);
             Span<bool> hitNow = stackalloc bool[TotalHitCount];
 
-            TouchCollection touches = TouchPanel.GetState();
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             for (int t = 0; t < touches.Count; t++)
             {
                 TouchLocation touch = touches[t];
