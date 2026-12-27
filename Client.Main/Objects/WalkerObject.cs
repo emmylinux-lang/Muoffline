@@ -166,7 +166,7 @@ namespace Client.Main.Objects
             _currentPath = null;
             _movementIntent = false;
             _isJoystickControlled = false;
-            _isJoystickFastMode = false;
+            _joystickSpeedMultiplier = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
             // Freeze the object at its current rendered XY position on raw terrain Z
@@ -183,12 +183,8 @@ namespace Client.Main.Objects
             _targetAngle = Angle;
         }
 
-        private const float JoystickSlowSpeedMultiplier = 0.5f;
-        private const float JoystickFastSpeedMultiplier = 1.0f;
-        private const float JoystickInitialSpeedThreshold = 0.60f;
-        private const float JoystickFastToSlowThreshold = 0.55f;
-        private const float JoystickSlowToFastThreshold = 0.65f;
-        private bool _isJoystickFastMode;
+        private const float JoystickSpeedLerpSeconds = 0.15f;
+        private float _joystickSpeedMultiplier;
 
         public float ActiveMoveSpeedMultiplier { get; protected set; } = 1f;
 
@@ -221,24 +217,23 @@ namespace Client.Main.Objects
                 _currentPath.Clear();
             _currentPath = null;
 
+            float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+
             if (!_isJoystickControlled)
             {
-                _isJoystickFastMode = clampedMagnitude >= JoystickInitialSpeedThreshold;
-            }
-            else if (!_isJoystickFastMode && clampedMagnitude >= JoystickSlowToFastThreshold)
-            {
-                _isJoystickFastMode = true;
-            }
-            else if (_isJoystickFastMode && clampedMagnitude <= JoystickFastToSlowThreshold)
-            {
-                _isJoystickFastMode = false;
+                _joystickSpeedMultiplier = 0f;
             }
 
-            float speedMultiplier = _isJoystickFastMode ? JoystickFastSpeedMultiplier : JoystickSlowSpeedMultiplier;
+            // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds (~0.15s).
+            float tau = JoystickSpeedLerpSeconds / 3f;
+            float lerpAlpha = deltaTime > 0f ? 1f - MathF.Exp(-deltaTime / tau) : 0f;
+            _joystickSpeedMultiplier = MathHelper.Lerp(_joystickSpeedMultiplier, clampedMagnitude, lerpAlpha);
+            if (MathF.Abs(_joystickSpeedMultiplier - clampedMagnitude) < 0.001f)
+                _joystickSpeedMultiplier = clampedMagnitude;
 
             _isJoystickControlled = true;
             _movementIntent = true;
-            ActiveMoveSpeedMultiplier = speedMultiplier;
+            ActiveMoveSpeedMultiplier = _joystickSpeedMultiplier;
 
             if (this is PlayerObject player)
                 player.OnPlayerMoved();
@@ -249,8 +244,7 @@ namespace Client.Main.Objects
             if (MoveTargetPosition == Vector3.Zero)
                 MoveTargetPosition = TargetPosition;
 
-            float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
-            float step = MoveSpeed * speedMultiplier * deltaTime;
+            float step = MoveSpeed * _joystickSpeedMultiplier * deltaTime;
 
             float curX = MoveTargetPosition.X;
             float curY = MoveTargetPosition.Y;
@@ -303,8 +297,8 @@ namespace Client.Main.Objects
         /// </summary>
         public void EndJoystickMovement()
         {
+            _joystickSpeedMultiplier = 0f;
             ActiveMoveSpeedMultiplier = 1f;
-            _isJoystickFastMode = false;
 
             if (!_isJoystickControlled)
                 return;

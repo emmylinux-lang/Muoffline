@@ -89,6 +89,9 @@ namespace Client.Main.Objects.Player
 
         // Movement speed/run state (mirrors SourceMain 5.2 behavior)
         private const float BaseAnimationSpeed = 25f;
+        private const float JoystickRunEnableThreshold = 0.75f;
+        private const float JoystickRunDisableThreshold = 0.65f;
+        private bool _isJoystickRunEligible;
         private float _runFrames;
         private const float RunActivationFrames = 40f;
         private const float FenrirRunDelayFrames = 20f;
@@ -1144,6 +1147,21 @@ namespace Client.Main.Objects.Player
             }
         }
 
+        private static bool IsGroundOrSwimLocomotionAction(PlayerAction action)
+        {
+            return (action >= PlayerAction.PlayerWalkMale && action <= PlayerAction.PlayerRunSwim) ||
+                   action == PlayerAction.PlayerWalkTwoHandSwordTwo ||
+                   action == PlayerAction.PlayerRunTwoHandSwordTwo;
+        }
+
+        protected override bool ShouldPreserveAnimationPhase(int fromActionIndex, int toActionIndex)
+        {
+            return fromActionIndex >= 0 &&
+                   toActionIndex >= 0 &&
+                   IsGroundOrSwimLocomotionAction((PlayerAction)fromActionIndex) &&
+                   IsGroundOrSwimLocomotionAction((PlayerAction)toActionIndex);
+        }
+
         private void SyncLocomotionAnimationSpeed()
         {
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
@@ -1836,17 +1854,38 @@ namespace Client.Main.Objects.Player
                 hasRunItem ||
                 hasFenrir;
 
-            bool isSlowJoystick = _isJoystickControlled && ActiveMoveSpeedMultiplier < 0.99f;
-            if (!isAboutToMove || isInSafeZone || isSlowJoystick)
+            float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
+            const float ReferenceFps = 25f;
+
+            if (!isAboutToMove || isInSafeZone)
             {
                 _runFrames = 0f;
+                _isJoystickRunEligible = false;
             }
-            else if (_runFrames < RunActivationFrames && canRun)
+            else if (_isJoystickControlled)
             {
-                const float ReferenceFps = 25f;
-                _runFrames += MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f) * ReferenceFps;
-                if (_runFrames > RunActivationFrames)
-                    _runFrames = RunActivationFrames;
+                if (!_isJoystickRunEligible && ActiveMoveSpeedMultiplier >= JoystickRunEnableThreshold)
+                    _isJoystickRunEligible = true;
+                else if (_isJoystickRunEligible && ActiveMoveSpeedMultiplier <= JoystickRunDisableThreshold)
+                    _isJoystickRunEligible = false;
+
+                if (_isJoystickRunEligible && canRun)
+                {
+                    if (_runFrames < RunActivationFrames)
+                        _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps, RunActivationFrames);
+                }
+                else if (_runFrames > 0f)
+                {
+                    _runFrames = MathF.Max(0f, _runFrames - dtClamped * ReferenceFps * 4f);
+                }
+            }
+            else
+            {
+                _isJoystickRunEligible = false;
+                if (_runFrames < RunActivationFrames && canRun)
+                {
+                    _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps, RunActivationFrames);
+                }
             }
 
             bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
@@ -1880,6 +1919,11 @@ namespace Client.Main.Objects.Player
             else if (hasWings || hasUniriaOrDino)
             {
                 speedUnits = HasFastWingEquipped() ? WingFastSpeedUnits : BaseRunSpeedUnits;
+            }
+            else if (_isJoystickControlled)
+            {
+                float runBlend = Math.Clamp(_runFrames / RunActivationFrames, 0f, 1f);
+                speedUnits = MathHelper.Lerp(BaseWalkSpeedUnits, BaseRunSpeedUnits, runBlend);
             }
             else
             {

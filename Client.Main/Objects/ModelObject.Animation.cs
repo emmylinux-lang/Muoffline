@@ -33,6 +33,8 @@ namespace Client.Main.Objects
             public override int GetHashCode() => HashCode.Combine(ActionIndex, Frame0, Frame1, InterpolationFactor);
         }
 
+        protected virtual bool ShouldPreserveAnimationPhase(int fromActionIndex, int toActionIndex) => false;
+
         private void Animation(GameTime gameTime)
         {
             if (LinkParentAnimation || Model?.Actions == null || Model.Actions.Length == 0) return;
@@ -83,7 +85,19 @@ namespace Client.Main.Objects
                 _blendFromTime = _animTime;
                 _blendElapsed = 0f;
                 _isBlending = true;
-                _animTime = 0.0;
+
+                if (ShouldPreserveAnimationPhase(_priorActionIndex, currentActionIndex) &&
+                    _priorActionIndex >= 0 && _priorActionIndex < Model.Actions.Length &&
+                    Model.Actions[_priorActionIndex] is { } prevAction)
+                {
+                    int prevTotal = Math.Max(prevAction.LockPositions ? prevAction.NumAnimationKeys - 1 : prevAction.NumAnimationKeys, 1);
+                    double normalizedPhase = ((_animTime % prevTotal) + prevTotal) % prevTotal / prevTotal;
+                    _animTime = normalizedPhase * totalFrames;
+                }
+                else
+                {
+                    _animTime = 0.0;
+                }
 
                 // _blendFromBones is pre-allocated in LoadContent - no need to allocate here
             }
