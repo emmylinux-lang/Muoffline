@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls.UI.Common;
+using Client.Main.Core.Utilities;
 using Client.Main.Helpers;
 using Client.Main.Models;
 using Client.Main.Objects.Player;
@@ -13,6 +14,7 @@ using Client.Main.Scenes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Game
 {
@@ -22,18 +24,23 @@ namespace Client.Main.Controls.UI.Game
         private const int MAP_DISPLAY_SIZE = 200; // On-screen size of the map view (desktop popup)
         private const float MAP_ROTATION_DEGREES = 0f; // C++ uses 45, set to 0 for simpler start
         private const float PLAYER_ICON_ROTATION_OFFSET_DEGREES = -90f; // Adjust if player icon faces wrong way
-        private const float ZOOM_STEP = 200f;
-        private const float MIN_ZOOM = 600f;
-        private const float MAX_ZOOM = 3000f;
+        private const float ZOOM_STEP = 1200f;
+        private const float ZOOM_STEP_FACTOR = 1.38f;
+        private const float MIN_ZOOM = 2000f;
+        private const float MAX_ZOOM = 25600f;
+        private const float DEFAULT_DESKTOP_ZOOM = 2500f;
+        private const float DEFAULT_MOBILE_ZOOM = 8000f;
         private const int TOOLTIP_HOVER_RADIUS_SQ = 10 * 10; // Squared radius for tooltip hover
 
         // --- Mobile Docked Geometry (computed dynamically at 8% screen width inside safe area) ---
         public const int MOBILE_FRAME_BORDER = 3;
         public const int MOBILE_HEADER_GAP = 2;
+        public const int MOBILE_ZOOM_GAP = 2;
         public const int MOBILE_MARGIN_TOP = 8;
         public const int MOBILE_MARGIN_RIGHT = 10;
 
         private const float MOBILE_HEADER_HEIGHT_RATIO = 0.032f;
+        private const float MOBILE_ZOOM_ROW_HEIGHT_RATIO = 0.030f;
         private const float MOBILE_NAME_SCALE = 0.31f;
         private const float MOBILE_COORDS_SCALE = 0.29f;
         private const int MOBILE_HEADER_PAD_X = 4;
@@ -44,14 +51,25 @@ namespace Client.Main.Controls.UI.Game
             public readonly Rectangle Bounds;
             public readonly Rectangle HeaderRect;
             public readonly Rectangle MapRect;
+            public readonly Rectangle ZoomOutRect;
+            public readonly Rectangle ZoomInRect;
             public readonly int FrameBorder;
             public readonly int HeaderHeight;
 
-            public MobileDockedLayout(Rectangle bounds, Rectangle headerRect, Rectangle mapRect, int frameBorder, int headerHeight)
+            public MobileDockedLayout(
+                Rectangle bounds,
+                Rectangle headerRect,
+                Rectangle mapRect,
+                Rectangle zoomOutRect,
+                Rectangle zoomInRect,
+                int frameBorder,
+                int headerHeight)
             {
                 Bounds = bounds;
                 HeaderRect = headerRect;
                 MapRect = mapRect;
+                ZoomOutRect = zoomOutRect;
+                ZoomInRect = zoomInRect;
                 FrameBorder = frameBorder;
                 HeaderHeight = headerHeight;
             }
@@ -61,6 +79,7 @@ namespace Client.Main.Controls.UI.Game
         {
             public static readonly Color BgDarkest = new(8, 10, 14, 232);
             public static readonly Color BgDark = new(18, 22, 30, 220);
+            public static readonly Color BtnActive = new(212, 175, 85, 220);
             public static readonly Color MapFallbackBg = new(14, 18, 26, 228);
             public static readonly Color MapGridLine = new(56, 68, 86, 70);
             public static readonly Color BorderOuter = new(5, 6, 8, 255);
@@ -68,10 +87,15 @@ namespace Client.Main.Controls.UI.Game
             public static readonly Color Accent = new(212, 175, 85);
             public static readonly Color TextGold = new(255, 222, 138);
             public static readonly Color TextWhite = new(245, 245, 250);
+            public static readonly Color PlayerDot = new(116, 255, 134);
+            public static readonly Color PlayerDotRing = new(8, 10, 14, 255);
+            public static readonly Color NpcDot = new(255, 214, 92);
+            public static readonly Color PortalDot = new(96, 200, 255);
         }
 
         // --- Textures ---
         private Texture2D _texMap;
+        private bool _ownsMapTexture;
         private Texture2D _texFrameCorner;
         private Texture2D _texFrameLine;
         private Texture2D _texPlayerIcon;
@@ -96,13 +120,18 @@ namespace Client.Main.Controls.UI.Game
         // --- State ---
         private List<MiniMapMarker> _markers = new List<MiniMapMarker>();
         private Dictionary<int, Vector2> _markerScreenPositions = new Dictionary<int, Vector2>(); // Cache screen pos for tooltips
-        private float _currentZoom = 2500f; // Represents the size of the map area shown
+        private float _currentZoom = DEFAULT_DESKTOP_ZOOM; // Represents the size of the map area shown
         private Vector2 _mapTextureSize = Vector2.Zero; // Actual size of the loaded map texture
+        private Rectangle _lastMapSourceRect;
+        private bool _hasLastMapSourceRect;
         private short _loadedWorldIndex = -1;
+        private short _generatedWorldIndex = -1;
         private bool _isLoadingWorld;
 
         // --- Mobile Docked State (cached strings avoid per-frame allocations) ---
         private bool _mobileDockedMode;
+        private bool _wasZoomInPressed;
+        private bool _wasZoomOutPressed;
         private int _lastTileX = int.MinValue;
         private int _lastTileY = int.MinValue;
         private short _lastHeaderWorldIndex = -1;
@@ -131,7 +160,8 @@ namespace Client.Main.Controls.UI.Game
         }
 
         /// <summary>
-        /// Computes full virtual-space layout for the docked mobile minimap (8% screen width, inside safe area).
+        /// Computes full virtual-space layout for the docked mobile minimap (8% screen width, inside safe area)
+        /// including header above and +/- zoom buttons below.
         /// </summary>
         public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize)
         {
@@ -140,11 +170,12 @@ namespace Client.Main.Controls.UI.Game
             float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
 
             int border = MOBILE_FRAME_BORDER;
-            int totalW = Math.Max(72, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.MiniMapWidthRatio));
+            int totalW = Math.Max(78, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.MiniMapWidthRatio));
             int mapW = Math.Max(32, totalW - border * 2);
             int mapH = Math.Max(32, (int)MathF.Round(mapW / y2x));
             int headerH = Math.Max(18, (int)MathF.Round(viewSize.Y * MOBILE_HEADER_HEIGHT_RATIO));
-            int totalH = headerH + MOBILE_HEADER_GAP + mapH + border * 2;
+            int zoomH = Math.Clamp((int)MathF.Round(viewSize.Y * MOBILE_ZOOM_ROW_HEIGHT_RATIO), 20, 26);
+            int totalH = headerH + MOBILE_HEADER_GAP + mapH + border * 2 + MOBILE_ZOOM_GAP + zoomH;
 
             int x = Math.Max(0, (int)MathF.Round(viewSize.X - safe.Right - totalW));
             int y = (int)MathF.Round(safe.Top);
@@ -152,7 +183,14 @@ namespace Client.Main.Controls.UI.Game
             var bounds = new Rectangle(x, y, totalW, totalH);
             var headerRect = new Rectangle(x, y, totalW, headerH);
             var mapRect = new Rectangle(x + border, y + headerH + MOBILE_HEADER_GAP + border, mapW, mapH);
-            return new MobileDockedLayout(bounds, headerRect, mapRect, border, headerH);
+
+            int zoomY = mapRect.Bottom + border + MOBILE_ZOOM_GAP;
+            int btnGap = 2;
+            int btnW = (totalW - btnGap) / 2;
+            var zoomOutRect = new Rectangle(x, zoomY, btnW, zoomH);
+            var zoomInRect = new Rectangle(x + btnW + btnGap, zoomY, totalW - btnW - btnGap, zoomH);
+
+            return new MobileDockedLayout(bounds, headerRect, mapRect, zoomOutRect, zoomInRect, border, headerH);
         }
 
         /// <summary>
@@ -169,6 +207,7 @@ namespace Client.Main.Controls.UI.Game
         public void ConfigureMobileDockedMode()
         {
             _mobileDockedMode = true;
+            _currentZoom = DEFAULT_MOBILE_ZOOM;
             Align = ControlAlign.None;
             Margin = Margin.Empty;
             AutoViewSize = false;
@@ -262,68 +301,145 @@ namespace Client.Main.Controls.UI.Game
             Controls.Add(_tooltipLabel); // Add so it gets drawn
         }
 
+        private void DisposeOwnedMapTexture()
+        {
+            if (_ownsMapTexture && _texMap != null)
+            {
+                _texMap.Dispose();
+            }
+            _ownsMapTexture = false;
+            _texMap = null;
+            _mapTextureSize = Vector2.Zero;
+            _hasLastMapSourceRect = false;
+        }
+
+        private bool TryGenerateTerrainMiniMap()
+        {
+            if (_gameScene?.World is not WalkableWorldControl walkableWorld)
+                return false;
+
+            var terrain = walkableWorld.Terrain;
+            if (terrain == null || terrain.Status != GameControlStatus.Ready)
+                return false;
+
+            GraphicsDevice gd = GraphicsManager.Instance?.GraphicsDevice;
+            if (gd == null || gd.IsDisposed)
+                return false;
+
+            Texture2D generated = terrain.CreateMiniMapTexture(gd);
+            if (generated == null)
+                return false;
+
+            DisposeOwnedMapTexture();
+            _texMap = generated;
+            _ownsMapTexture = true;
+            _mapTextureSize = new Vector2(generated.Width, generated.Height);
+            _generatedWorldIndex = walkableWorld.WorldIndex;
+            return true;
+        }
+
+        private static string ResolveMiniMapFilePath(short worldIndex)
+        {
+            string worldDir = Path.Combine(Constants.DataPath, $"World{worldIndex}");
+            if (!Directory.Exists(worldDir))
+                return null;
+
+            string[] candidates =
+            {
+                "mini_map.tga",
+                "mini_map.ozj",
+                "mini_map.ozt",
+                "minimap.tga",
+                "minimap.ozj",
+                "minimap.ozt"
+            };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string actual = Utils.GetActualPath(Path.Combine(worldDir, candidates[i]));
+                if (!string.IsNullOrEmpty(actual) && File.Exists(actual))
+                {
+                    return Path.GetRelativePath(Constants.DataPath, actual);
+                }
+            }
+
+            return null;
+        }
+
+        private static async Task<Texture2D> TryLoadUiTextureAsync(string path)
+        {
+            try
+            {
+                return await TextureLoader.Instance.PrepareAndGetTexture(path);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public async Task LoadContentForWorld(short worldIndex)
         {
             _isLoadingWorld = true;
             _loadedWorldIndex = worldIndex;
+            _generatedWorldIndex = -1;
+            DisposeOwnedMapTexture();
+
             try
             {
-                // 1. Load Map Texture
-                string worldFolder = $"World{worldIndex}";
-                // C++ uses .ozt but loads .tga - check your TextureLoader logic
-                string mapTexturePath = Path.Combine(worldFolder, "mini_map.tga");
-                if (!File.Exists(Path.Combine(Constants.DataPath, mapTexturePath)))
+                // 1. Try loading authored mini_map texture (case-insensitive)
+                string relativePath = ResolveMiniMapFilePath(worldIndex);
+                if (!string.IsNullOrEmpty(relativePath))
                 {
-                    mapTexturePath = Path.Combine(worldFolder, "mini_map.ozj"); // Try OZJ as fallback
-                }
-                if (!File.Exists(Path.Combine(Constants.DataPath, mapTexturePath)))
-                {
-                    mapTexturePath = Path.Combine(worldFolder, "mini_map.ozt"); // Try OZT as fallback
-                }
-
-
-                if (!File.Exists(Path.Combine(Constants.DataPath, mapTexturePath)))
-                {
-                    Console.WriteLine($"[MiniMap] Map texture not found for World {worldIndex} at '{mapTexturePath}'");
-                    _texMap = null; // Indicate failure
-                    _mapTextureSize = Vector2.Zero;
-
-                }
-                else
-                {
-                    _texMap = await TextureLoader.Instance.PrepareAndGetTexture(mapTexturePath);
-                    _mapTextureSize = _texMap != null ? new Vector2(_texMap.Width, _texMap.Height) : Vector2.Zero;
+                    try
+                    {
+                        var loaded = await TextureLoader.Instance.PrepareAndGetTexture(relativePath);
+                        if (loaded != null)
+                        {
+                            _texMap = loaded;
+                            _ownsMapTexture = false;
+                            _mapTextureSize = new Vector2(loaded.Width, loaded.Height);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[MiniMap] Failed to load '{relativePath}' for World {worldIndex}: {ex.Message}");
+                    }
                 }
 
+                // 2. Fall back to generating a real top-down map directly from terrain data
+                if (_texMap == null)
+                {
+                    TryGenerateTerrainMiniMap();
+                }
 
-                // 2. Load UI Textures (Load only once or check if already loaded)
+                // 3. Load optional UI textures individually so missing icons never clear _texMap
                 if (_texFrameCorner == null)
-                    _texFrameCorner = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_corner.tga");
+                    _texFrameCorner = await TryLoadUiTextureAsync("Interface/mini_map_ui_corner.tga");
                 if (_texFrameLine == null)
-                    _texFrameLine = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_line.jpg");
+                    _texFrameLine = await TryLoadUiTextureAsync("Interface/mini_map_ui_line.jpg");
                 if (_texPlayerIcon == null)
-                    _texPlayerIcon = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_cha.tga");
+                    _texPlayerIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_cha.tga");
                 if (_texPortalIcon == null)
-                    _texPortalIcon = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_portal.tga");
+                    _texPortalIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_portal.tga");
                 if (_texNpcIcon == null)
-                    _texNpcIcon = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_npc.tga");
+                    _texNpcIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_npc.tga");
                 if (_texExitButton == null)
-                    _texExitButton = await TextureLoader.Instance.PrepareAndGetTexture("Interface/mini_map_ui_cancel.tga");
+                    _texExitButton = await TryLoadUiTextureAsync("Interface/mini_map_ui_cancel.tga");
 
-                // 3. Assign textures to controls
+                // 4. Assign textures to controls
                 _playerMarker.SetTexture(_texPlayerIcon);
-                _exitButton.SetTexture(_texExitButton); // Use SetTexture helper
+                _exitButton.SetTexture(_texExitButton);
 
-                // 4. Load Marker Data (Simulated)
+                // 5. Load Marker Data
                 LoadSimulatedMarkerData(worldIndex);
 
-                // 5. Update Layout
+                // 6. Update Layout
                 UpdateLayout();
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[MiniMap] Error loading content for World {worldIndex}: {ex.Message}");
-                _texMap = null; // Ensure map isn't rendered if loading failed
             }
             finally
             {
@@ -447,13 +563,32 @@ namespace Client.Main.Controls.UI.Game
             {
                 ApplyMobileDockedPosition();
                 UpdateHeaderState();
+
+                if (_texMap == null && _gameScene?.World is WalkableWorldControl ww &&
+                    ww.Terrain?.Status == GameControlStatus.Ready &&
+                    _generatedWorldIndex != ww.WorldIndex)
+                {
+                    TryGenerateTerrainMiniMap();
+                }
+
+                HandleMobileZoomInput();
                 return;
             }
 
             if (_texMap == null)
             {
-                _tooltipLabel.Visible = false; // Ensure tooltip is hidden if map is not visible/ready
-                return;
+                if (_gameScene?.World is WalkableWorldControl ww &&
+                    ww.Terrain?.Status == GameControlStatus.Ready &&
+                    _generatedWorldIndex != ww.WorldIndex)
+                {
+                    TryGenerateTerrainMiniMap();
+                }
+
+                if (_texMap == null)
+                {
+                    _tooltipLabel.Visible = false; // Ensure tooltip is hidden if map is not visible/ready
+                    return;
+                }
             }
 
             base.Update(gameTime); // Update children (exit button)
@@ -496,6 +631,52 @@ namespace Client.Main.Controls.UI.Game
                 _lastTileY = int.MinValue;
                 _headerCoordsText = "--, --";
             }
+        }
+
+        private void HandleMobileZoomInput()
+        {
+            MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize);
+            bool hitZoomIn = false;
+            bool hitZoomOut = false;
+
+            TouchCollection touches = TouchPanel.GetState();
+            for (int t = 0; t < touches.Count; t++)
+            {
+                TouchLocation touch = touches[t];
+                if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
+                    continue;
+
+                Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                int px = (int)MathF.Round(vPos.X);
+                int py = (int)MathF.Round(vPos.Y);
+                if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
+                if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+            }
+
+            if (touches.Count == 0)
+            {
+                MouseState mouse = Mouse.GetState();
+                if (mouse.LeftButton == ButtonState.Pressed)
+                {
+                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                    int px = (int)MathF.Round(vPos.X);
+                    int py = (int)MathF.Round(vPos.Y);
+                    if (layout.ZoomInRect.Contains(px, py)) hitZoomIn = true;
+                    if (layout.ZoomOutRect.Contains(px, py)) hitZoomOut = true;
+                }
+            }
+
+            if (hitZoomIn && !_wasZoomInPressed)
+            {
+                _currentZoom = Math.Clamp(_currentZoom / ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
+            }
+            if (hitZoomOut && !_wasZoomOutPressed)
+            {
+                _currentZoom = Math.Clamp(_currentZoom * ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
+            }
+
+            _wasZoomInPressed = hitZoomIn;
+            _wasZoomOutPressed = hitZoomOut;
         }
 
         private void HandleInput()
@@ -582,18 +763,20 @@ namespace Client.Main.Controls.UI.Game
             // Draw Map Content
             DrawMap(spriteBatch);
 
-            // Draw Player Marker centrally on top of map content
+            // Draw Player Marker on top of map content
             DrawPlayerMarker(spriteBatch);
 
             // Draw Frame around the map area
             if (_mobileDockedMode)
+            {
                 DrawMobileMapFrame(spriteBatch);
+                DrawMobileZoomButtons(spriteBatch);
+            }
             else
+            {
                 DrawFrame(spriteBatch);
-
-            // Base draw call will draw children (Exit Button, Tooltip)
-            if (!_mobileDockedMode)
                 base.Draw(gameTime);
+            }
         }
 
         private Rectangle GetMapScreenRect()
@@ -710,6 +893,51 @@ namespace Client.Main.Controls.UI.Game
             }
         }
 
+        private void DrawMobileZoomButtons(SpriteBatch spriteBatch)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null)
+                return;
+
+            MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize);
+
+            using (new SpriteBatchScope(
+                spriteBatch,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.PointClamp,
+                DepthStencilState.None,
+                transform: UiScaler.SpriteTransform))
+            {
+                DrawZoomButton(spriteBatch, pixel, layout.ZoomOutRect, isPlus: false, _wasZoomOutPressed);
+                DrawZoomButton(spriteBatch, pixel, layout.ZoomInRect, isPlus: true, _wasZoomInPressed);
+            }
+        }
+
+        private static void DrawZoomButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool isPlus, bool pressed)
+        {
+            sb.Draw(pixel, rect, MobileTheme.BorderOuter);
+            var inner = new Rectangle(rect.X + 1, rect.Y + 1, Math.Max(1, rect.Width - 2), Math.Max(1, rect.Height - 2));
+            sb.Draw(pixel, inner, pressed ? MobileTheme.BtnActive : MobileTheme.BgDark);
+            UiDrawHelper.DrawBorder(sb, inner, pressed ? MobileTheme.TextGold : MobileTheme.BorderInner, 1);
+
+            Color glyphColor = pressed ? MobileTheme.BorderOuter : MobileTheme.TextGold;
+            int barW = Math.Clamp(inner.Width / 3, 6, 12);
+            int barThick = 2;
+            int cx = inner.Center.X;
+            int cy = inner.Center.Y;
+
+            // Horizontal bar (both - and +)
+            sb.Draw(pixel, new Rectangle(cx - barW / 2, cy - barThick / 2, barW, barThick), glyphColor);
+
+            // Vertical bar (+ only)
+            if (isPlus)
+            {
+                int barH = Math.Clamp(inner.Height / 2, 6, 10);
+                sb.Draw(pixel, new Rectangle(cx - barThick / 2, cy - barH / 2, barThick, barH), glyphColor);
+            }
+        }
+
         private void DrawMobileFallbackMap(SpriteBatch spriteBatch, Rectangle destRect)
         {
             Texture2D pixel = GraphicsManager.Instance.Pixel;
@@ -726,7 +954,7 @@ namespace Client.Main.Controls.UI.Game
             {
                 spriteBatch.Draw(pixel, destRect, MobileTheme.MapFallbackBg);
 
-                // Subtle radar grid lines so the minimap reads cleanly even when mini_map texture is absent.
+                // Subtle radar grid lines only while terrain data is still loading.
                 const int divisions = 4;
                 for (int i = 1; i < divisions; i++)
                 {
@@ -734,13 +962,6 @@ namespace Client.Main.Controls.UI.Game
                     int gy = destRect.Y + (destRect.Height * i) / divisions;
                     spriteBatch.Draw(pixel, new Rectangle(gx, destRect.Y, 1, destRect.Height), MobileTheme.MapGridLine);
                     spriteBatch.Draw(pixel, new Rectangle(destRect.X, gy, destRect.Width, 1), MobileTheme.MapGridLine);
-                }
-
-                // Draw fallback center arrow when player icon texture is unavailable.
-                if (_playerMarker?.Texture == null)
-                {
-                    var dotRect = new Rectangle(destRect.Center.X - 3, destRect.Center.Y - 3, 6, 6);
-                    spriteBatch.Draw(pixel, dotRect, MobileTheme.Accent);
                 }
             }
         }
@@ -750,8 +971,9 @@ namespace Client.Main.Controls.UI.Game
             Rectangle destRect = GetMapScreenRect();
 
             // Safely get the Walker
-            if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 || !(_gameScene?.World is WalkableWorldControl walkableWorld) || !(walkableWorld.Walker is PlayerObject player))
+            if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 || !(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
             {
+                _hasLastMapSourceRect = false;
                 if (_mobileDockedMode)
                 {
                     DrawMobileFallbackMap(spriteBatch, destRect);
@@ -772,12 +994,13 @@ namespace Client.Main.Controls.UI.Game
                 return;
             }
 
+            var player = walkableWorld.Walker;
             Vector2 playerWorldPos = new Vector2(player.Position.X, player.Position.Y);
 
             // 1. Calculate the player's relative position in the world (0.0 to 1.0)
             float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-            float playerRelX_World = playerWorldPos.X / mapWorldSize; // Relative position along the world's X axis
-            float playerRelY_World = playerWorldPos.Y / mapWorldSize; // Relative position along the world's Y axis
+            float playerRelX_World = Math.Clamp(playerWorldPos.X / mapWorldSize, 0f, 1f);
+            float playerRelY_World = Math.Clamp(playerWorldPos.Y / mapWorldSize, 0f, 1f);
 
             // 2. Calculate the center of the source rectangle on the map texture
             //    Map WORLD Y axis to TEXTURE U axis (horizontal)
@@ -786,25 +1009,19 @@ namespace Client.Main.Controls.UI.Game
             float sourceCenterY = playerRelX_World * _mapTextureSize.Y;
 
             // 3. Calculate the size of the source rectangle based on zoom
-            float sourceWidth = (_currentZoom / mapWorldSize) * _mapTextureSize.X;
-            float sourceHeight = (_currentZoom / mapWorldSize) * _mapTextureSize.Y;
+            int sourceWidth = Math.Clamp((int)MathF.Round((_currentZoom / mapWorldSize) * _mapTextureSize.X), 1, _texMap.Width);
+            int sourceHeight = Math.Clamp((int)MathF.Round((_currentZoom / mapWorldSize) * _mapTextureSize.Y), 1, _texMap.Height);
 
-            // 4. Calculate the source rectangle bounds
-            Rectangle sourceRect = new Rectangle(
-               (int)(sourceCenterX - sourceWidth / 2f),
-               (int)(sourceCenterY - sourceHeight / 2f),
-               (int)sourceWidth,
-               (int)sourceHeight
-           );
+            // 4. Clamp origin so the full viewport stays inside the texture whenever zoomed in.
+            int srcX = Math.Clamp((int)MathF.Round(sourceCenterX - sourceWidth * 0.5f), 0, Math.Max(0, _texMap.Width - sourceWidth));
+            int srcY = Math.Clamp((int)MathF.Round(sourceCenterY - sourceHeight * 0.5f), 0, Math.Max(0, _texMap.Height - sourceHeight));
 
-            // Clamp sourceRect to map texture bounds
-            sourceRect.X = Math.Clamp(sourceRect.X, 0, _texMap.Width - 1);
-            sourceRect.Y = Math.Clamp(sourceRect.Y, 0, _texMap.Height - 1);
-            sourceRect.Width = Math.Clamp(sourceRect.Width, 1, _texMap.Width - sourceRect.X);
-            sourceRect.Height = Math.Clamp(sourceRect.Height, 1, _texMap.Height - sourceRect.Y);
+            Rectangle sourceRect = new Rectangle(srcX, srcY, sourceWidth, sourceHeight);
+            _lastMapSourceRect = sourceRect;
+            _hasLastMapSourceRect = true;
 
             // 5. Calculate rotation (leaving at 0 for simplicity)
-            float rotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES); // Should be 0
+            float rotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);
 
             // 6. Draw the map texture
             using (new SpriteBatchScope(
@@ -818,24 +1035,20 @@ namespace Client.Main.Controls.UI.Game
             {
                 spriteBatch.Draw(
                     _texMap,
-                    new Vector2(destRect.Center.X, destRect.Center.Y), // Destination position (center)
-                    sourceRect,      // Source rectangle from map texture
-                    Color.White,
-                    rotationRadians, // Rotation angle
-                    new Vector2(sourceRect.Width / 2f, sourceRect.Height / 2f), // Origin = center of sourceRect
-                    new Vector2((float)destRect.Width / sourceRect.Width, (float)destRect.Height / sourceRect.Height), // Scale to fit destRect
-                    SpriteEffects.None,
-                    0f               // Layer depth
-                );
+                    destRect,
+                    sourceRect,
+                    Color.White);
             }
 
-            // 7. Draw Markers (Marker logic must also account for axis swapping!)
+            // 7. Draw Markers (NPCs, Portals)
             DrawMarkers(spriteBatch, playerWorldPos, sourceRect, destRect, rotationRadians);
         }
 
         private void DrawMarkers(SpriteBatch spriteBatch, Vector2 playerWorldPos, Rectangle mapSourceRect, Rectangle screenDestRect, float mapRotationRadians)
         {
-            if (_texNpcIcon == null || _texPortalIcon == null) return;
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (_markers.Count == 0 || (_texNpcIcon == null && _texPortalIcon == null && pixel == null))
+                return;
 
             _markerScreenPositions.Clear();
 
@@ -848,87 +1061,88 @@ namespace Client.Main.Controls.UI.Game
                 RasterizerState.CullNone,
                 transform: UiScaler.SpriteTransform))
             {
-                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE; // Add map world size calculation
+                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
+                float scaleX = (float)screenDestRect.Width / mapSourceRect.Width;
+                float scaleY = (float)screenDestRect.Height / mapSourceRect.Height;
+                Vector2 sourceCenterTexPos = new Vector2(mapSourceRect.X + mapSourceRect.Width / 2f, mapSourceRect.Y + mapSourceRect.Height / 2f);
+                Matrix rotationMatrix = Matrix.CreateRotationZ(-mapRotationRadians);
 
                 foreach (var marker in _markers)
                 {
-                    // 1. Marker's world position
                     Vector2 markerWorldPos = marker.Location * Constants.TERRAIN_SCALE;
 
-                    // 2. Marker's position on the map texture (using swapped axes)
-                    //    Map MARKER WORLD Y axis to TEXTURE U axis
-                    //    Map MARKER WORLD X axis to TEXTURE V axis
+                    // World Y -> Texture U, World X -> Texture V
                     Vector2 markerTexPos = new Vector2(
-                         (markerWorldPos.Y / mapWorldSize) * _mapTextureSize.X, // World Y -> Texture U
-                         (markerWorldPos.X / mapWorldSize) * _mapTextureSize.Y  // World X -> Texture V
-                     );
+                        (markerWorldPos.Y / mapWorldSize) * _mapTextureSize.X,
+                        (markerWorldPos.X / mapWorldSize) * _mapTextureSize.Y);
 
-                    // 3. Marker's position relative to the *center* of the map source rectangle (in texture pixels)
-                    Vector2 sourceCenterTexPos = new Vector2(mapSourceRect.X + mapSourceRect.Width / 2f, mapSourceRect.Y + mapSourceRect.Height / 2f);
                     Vector2 relativeTexPos = markerTexPos - sourceCenterTexPos;
-
-                    // 4. Scale this relative texture position to match screen
-                    float scaleX = (float)screenDestRect.Width / mapSourceRect.Width;
-                    float scaleY = (float)screenDestRect.Height / mapSourceRect.Height;
                     Vector2 relativeScreenPos = new Vector2(relativeTexPos.X * scaleX, relativeTexPos.Y * scaleY);
-
-                    // 5. Rotate relative screen position (if mapRotationRadians != 0)
-                    Matrix rotationMatrix = Matrix.CreateRotationZ(-mapRotationRadians);
                     Vector2 rotatedRelativeScreenPos = Vector2.Transform(relativeScreenPos, rotationMatrix);
-
-                    // 6. Final screen position
                     Vector2 finalScreenPos = new Vector2(screenDestRect.Center.X, screenDestRect.Center.Y) + rotatedRelativeScreenPos;
 
-                    // 7. Check if within bounds and draw
-                    if (screenDestRect.Contains(finalScreenPos))
+                    if (!screenDestRect.Contains(finalScreenPos))
+                        continue;
+
+                    Texture2D iconTexture = marker.Kind == MiniMapMarkerKind.NPC ? _texNpcIcon : _texPortalIcon;
+                    if (iconTexture != null)
                     {
-                        Texture2D iconTexture = null;
-                        if (marker.Kind == MiniMapMarkerKind.NPC) iconTexture = _texNpcIcon;
-                        else if (marker.Kind == MiniMapMarkerKind.Portal) iconTexture = _texPortalIcon;
+                        float markerRotation = MathHelper.ToRadians(marker.Rotation) - mapRotationRadians + MathHelper.PiOver2;
+                        Vector2 iconOrigin = new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f);
+                        float iconScale = _mobileDockedMode ? 0.5f : 0.6f;
 
-                        if (iconTexture != null)
-                        {
-                            // 8. Adjust marker rotation relative to the swapped axes and map rotation
-                            float markerRotation = MathHelper.ToRadians(marker.Rotation) - mapRotationRadians + MathHelper.PiOver2;
-
-                            Vector2 iconOrigin = new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f);
-                            float iconScale = _mobileDockedMode ? 0.5f : 0.6f;
-
-                            spriteBatch.Draw(
-                                iconTexture,
-                                finalScreenPos,
-                                null,
-                                Color.White,
-                                markerRotation, // Use the adjusted rotation
-                                iconOrigin,
-                                iconScale,
-                                SpriteEffects.None,
-                                0f
-                            );
-                            _markerScreenPositions[marker.ID] = finalScreenPos;
-                        }
+                        spriteBatch.Draw(
+                            iconTexture,
+                            finalScreenPos,
+                            null,
+                            Color.White,
+                            markerRotation,
+                            iconOrigin,
+                            iconScale,
+                            SpriteEffects.None,
+                            0f);
                     }
+                    else if (pixel != null)
+                    {
+                        Color dotColor = marker.Kind == MiniMapMarkerKind.Portal ? MobileTheme.PortalDot : MobileTheme.NpcDot;
+                        int px = (int)MathF.Round(finalScreenPos.X);
+                        int py = (int)MathF.Round(finalScreenPos.Y);
+                        spriteBatch.Draw(pixel, new Rectangle(px - 2, py - 2, 5, 5), MobileTheme.PlayerDotRing);
+                        spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 3, 3), dotColor);
+                    }
+
+                    _markerScreenPositions[marker.ID] = finalScreenPos;
                 }
             }
         }
 
         private void DrawPlayerMarker(SpriteBatch spriteBatch)
         {
-            // Safely get the Walker
-            if (_playerMarker == null || _playerMarker.Texture == null || !(_gameScene?.World is WalkableWorldControl walkableWorld) || !(walkableWorld.Walker is PlayerObject player))
-            {
+            if (!(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
                 return;
+
+            var player = walkableWorld.Walker;
+            Rectangle destRect = GetMapScreenRect();
+            Vector2 markerPos = new Vector2(destRect.Center.X, destRect.Center.Y);
+
+            // Project exact player position inside the clamped source rectangle (accurate near edges & full-map zoom).
+            if (_hasLastMapSourceRect && _texMap != null && _mapTextureSize.X > 0f && _mapTextureSize.Y > 0f &&
+                _lastMapSourceRect.Width > 0 && _lastMapSourceRect.Height > 0)
+            {
+                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
+                float u = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f) * _mapTextureSize.X;
+                float v = Math.Clamp(player.Position.X / mapWorldSize, 0f, 1f) * _mapTextureSize.Y;
+                float rx = (u - _lastMapSourceRect.X) / _lastMapSourceRect.Width;
+                float ry = (v - _lastMapSourceRect.Y) / _lastMapSourceRect.Height;
+                markerPos = new Vector2(
+                    destRect.X + Math.Clamp(rx, 0f, 1f) * destRect.Width,
+                    destRect.Y + Math.Clamp(ry, 0f, 1f) * destRect.Height);
             }
 
-            Rectangle destRect = GetMapScreenRect();
-            Vector2 centerPos = new Vector2(destRect.Center.X, destRect.Center.Y);
+            float mapRotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);
+            float finalPlayerRotationOnMap = player.Angle.Z + MathHelper.PiOver2 - mapRotationRadians + MathHelper.ToRadians(PLAYER_ICON_ROTATION_OFFSET_DEGREES);
 
-            // --- Get the player's world rotation ---
-            float playerWorldRotationZ = player.Angle.Z;
-
-            // --- Adjust rotation to the map's coordinate system ---
-            float mapRotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES); // Should be 0
-            float finalPlayerRotationOnMap = playerWorldRotationZ + MathHelper.PiOver2 - mapRotationRadians + MathHelper.ToRadians(PLAYER_ICON_ROTATION_OFFSET_DEGREES);
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
 
             using (new SpriteBatchScope(
                 spriteBatch,
@@ -939,12 +1153,33 @@ namespace Client.Main.Controls.UI.Game
                 RasterizerState.CullNone,
                 transform: UiScaler.SpriteTransform))
             {
+                if (_mobileDockedMode || _playerMarker?.Texture == null)
+                {
+                    if (pixel != null)
+                    {
+                        int px = (int)MathF.Round(markerPos.X);
+                        int py = (int)MathF.Round(markerPos.Y);
+
+                        // Subtle directional pointer ahead of the player dot
+                        float dirAngle = finalPlayerRotationOnMap - MathHelper.PiOver2;
+                        Vector2 tip = markerPos + new Vector2(MathF.Cos(dirAngle), MathF.Sin(dirAngle)) * 5.5f;
+                        spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(tip.X) - 2, (int)MathF.Round(tip.Y) - 2, 4, 4), MobileTheme.PlayerDotRing);
+                        spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(tip.X) - 1, (int)MathF.Round(tip.Y) - 1, 2, 2), MobileTheme.TextGold);
+
+                        // High-contrast position dot (visible on both dark dungeons and bright snow)
+                        spriteBatch.Draw(pixel, new Rectangle(px - 4, py - 4, 8, 8), MobileTheme.PlayerDotRing);
+                        spriteBatch.Draw(pixel, new Rectangle(px - 3, py - 3, 6, 6), MobileTheme.PlayerDot);
+                        spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 2, 2), Color.White);
+                    }
+                    return;
+                }
+
                 spriteBatch.Draw(
                     _playerMarker.Texture,
-                    centerPos,
+                    markerPos,
                     null,
                     Color.White,
-                    finalPlayerRotationOnMap, // Use the adjusted final rotation
+                    finalPlayerRotationOnMap,
                     new Vector2(_playerMarker.Texture.Width / 2f, _playerMarker.Texture.Height / 2f),
                     1.0f,
                     SpriteEffects.None,
@@ -1005,6 +1240,7 @@ namespace Client.Main.Controls.UI.Game
 
         public override void Dispose()
         {
+            DisposeOwnedMapTexture();
             base.Dispose();
         }
     }

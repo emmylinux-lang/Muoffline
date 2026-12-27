@@ -19,8 +19,10 @@ namespace Client.Main.Controls.UI.Mobile
     public sealed class MobileTopMenuControl : GameControl
     {
         private const int ButtonCount = 5;
-        private const int DefaultButtonSize = 42;
-        private const int MinButtonSize = 28;
+        private const int DefaultButtonWidth = 54;
+        private const int DefaultButtonHeight = 52;
+        private const int MinButtonWidth = 34;
+        private const int MinButtonHeight = 38;
         private const int DefaultButtonGap = 6;
         private const int GapToMiniMap = 10;
         private const int GapFromHpHud = 8;
@@ -34,14 +36,26 @@ namespace Client.Main.Controls.UI.Mobile
         private const int IndexSettings = 3;
         private const int IndexInventory = 4;
 
+        private static readonly string[] ButtonLabels =
+        {
+            "Thư",
+            "Guild",
+            "Cửa hàng",
+            "Cài đặt",
+            "Túi"
+        };
+
         // Precomputed theme colors matching MobileHudControl & PlayerStatusHudControl.
-        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(20, 24, 34, 200);
-        private static readonly Color BtnFillActive = Color.FromNonPremultiplied(212, 175, 85, 220);
-        private static readonly Color BtnBorderGold = Color.FromNonPremultiplied(212, 175, 85, 220);
-        private static readonly Color BtnBorderDim = Color.FromNonPremultiplied(130, 118, 86, 170);
+        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(20, 24, 34, 205);
+        private static readonly Color BtnFillActive = Color.FromNonPremultiplied(212, 175, 85, 225);
+        private static readonly Color BtnBorderGold = Color.FromNonPremultiplied(212, 175, 85, 225);
+        private static readonly Color BtnBorderDim = Color.FromNonPremultiplied(145, 130, 96, 185);
         private static readonly Color IconColorReady = Color.FromNonPremultiplied(245, 238, 220, 245);
-        private static readonly Color IconColorPlaceholder = Color.FromNonPremultiplied(178, 178, 186, 185);
+        private static readonly Color IconColorPlaceholder = Color.FromNonPremultiplied(198, 198, 208, 210);
         private static readonly Color IconColorActive = Color.FromNonPremultiplied(255, 255, 255, 255);
+        private static readonly Color LabelColorReady = Color.FromNonPremultiplied(250, 240, 210, 250);
+        private static readonly Color LabelColorPlaceholder = Color.FromNonPremultiplied(215, 215, 222, 235);
+        private static readonly Color LabelColorActive = Color.FromNonPremultiplied(255, 255, 255, 255);
 
         private static Texture2D _cachedSlotFill;
         private static Texture2D _cachedSlotBorder;
@@ -111,15 +125,15 @@ namespace Client.Main.Controls.UI.Mobile
 
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
             int gap = Math.Max(3, (int)MathF.Round(DefaultButtonGap * y2x));
-            int btnH = Math.Clamp((int)MathF.Round(viewSize.Y * 0.055f), MinButtonSize, DefaultButtonSize);
-            int btnW = Math.Max(MinButtonSize, (int)MathF.Round(btnH * y2x));
+            int btnH = Math.Clamp((int)MathF.Round(viewSize.Y * 0.072f), MinButtonHeight, DefaultButtonHeight);
+            int btnW = Math.Clamp((int)MathF.Round(DefaultButtonWidth * y2x * (btnH / (float)DefaultButtonHeight)), MinButtonWidth, DefaultButtonWidth + 8);
             int requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
 
             if (availWidth < requiredWidth && availWidth > 0)
             {
                 gap = Math.Max(2, availWidth / 40);
-                btnW = Math.Clamp((availWidth - (ButtonCount - 1) * gap) / ButtonCount, 20, btnW);
-                btnH = Math.Clamp((int)MathF.Round(btnW / y2x), MinButtonSize, DefaultButtonSize);
+                btnW = Math.Clamp((availWidth - (ButtonCount - 1) * gap) / ButtonCount, 28, btnW);
+                btnH = Math.Clamp((int)MathF.Round(btnW * 0.96f / y2x), MinButtonHeight, DefaultButtonHeight);
                 requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
             }
 
@@ -255,6 +269,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
+            SpriteFont font = GraphicsManager.Instance.Font;
             MenuLayout layout = ComputeLayout(UiScaler.VirtualSize);
 
             for (int i = 0; i < ButtonCount; i++)
@@ -270,6 +285,9 @@ namespace Client.Main.Controls.UI.Mobile
                 Color iconColor = active
                     ? IconColorActive
                     : (hasWindow ? IconColorReady : IconColorPlaceholder);
+                Color labelColor = active
+                    ? LabelColorActive
+                    : (hasWindow ? LabelColorReady : LabelColorPlaceholder);
 
                 if (_cachedSlotFill != null && _cachedSlotBorder != null)
                 {
@@ -282,17 +300,48 @@ namespace Client.Main.Controls.UI.Mobile
                     UiDrawHelper.DrawBorder(sb, rect, border, 1);
                 }
 
+                // Reserve the bottom ~34% for the Vietnamese label under the icon.
+                int labelZoneH = Math.Max(12, (int)MathF.Round(rect.Height * 0.34f));
+                int iconZoneH = Math.Max(14, rect.Height - labelZoneH - 2);
+
                 Texture2D icon = GetIconTexture(i);
                 if (icon != null)
                 {
-                    int iconW = (int)MathF.Round(rect.Width * 0.62f);
-                    int iconH = (int)MathF.Round(rect.Height * 0.62f);
+                    float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
+                    int iconH = Math.Max(12, (int)MathF.Round(iconZoneH * 0.78f));
+                    int iconW = Math.Clamp((int)MathF.Round(iconH * y2x), 12, rect.Width - 10);
                     var iconRect = new Rectangle(
                         rect.X + (rect.Width - iconW) / 2,
-                        rect.Y + (rect.Height - iconH) / 2,
+                        rect.Y + 3 + (iconZoneH - iconH) / 2,
                         iconW,
                         iconH);
                     sb.Draw(icon, iconRect, iconColor);
+                }
+
+                if (font != null)
+                {
+                    string label = ButtonLabels[i];
+                    float maxTextW = MathF.Max(8f, rect.Width - 6f);
+                    float maxTextH = MathF.Max(8f, labelZoneH - 2f);
+                    float textScale = 0.42f;
+                    Vector2 textSize = font.MeasureString(label) * textScale;
+                    if (textSize.X > maxTextW && textSize.X > 0f)
+                    {
+                        textScale *= maxTextW / textSize.X;
+                        textSize = font.MeasureString(label) * textScale;
+                    }
+                    if (textSize.Y > maxTextH && textSize.Y > 0f)
+                    {
+                        textScale *= maxTextH / textSize.Y;
+                        textSize = font.MeasureString(label) * textScale;
+                    }
+
+                    Vector2 textPos = new(
+                        rect.X + (rect.Width - textSize.X) * 0.5f,
+                        rect.Bottom - labelZoneH + (labelZoneH - textSize.Y) * 0.5f - 1f);
+
+                    sb.DrawString(font, label, textPos + new Vector2(1f, 1f), Color.Black * 0.9f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                    sb.DrawString(font, label, textPos, labelColor, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
                 }
             }
         }

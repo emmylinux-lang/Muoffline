@@ -205,6 +205,268 @@ namespace Client.Main.Controls
         public void AddDynamicLight(DynamicLight light) => _lightManager.AddDynamicLight(light);
         public void RemoveDynamicLight(DynamicLight light) => _lightManager.RemoveDynamicLight(light);
 
+        /// <summary>
+        /// Generates a 256x256 top-down minimap texture from the loaded terrain mapping, tile textures,
+        /// heightmap, lightmap, and walkability flags. Orientation matches MiniMapControl (World Y -> U, World X -> V).
+        /// </summary>
+        public Texture2D CreateMiniMapTexture(GraphicsDevice graphicsDevice)
+        {
+            if (_data == null || graphicsDevice == null || graphicsDevice.IsDisposed)
+                return null;
+
+            const int size = Constants.TERRAIN_SIZE;
+            var terrainWall = _data.Attributes?.TerrainWall;
+            var layer1 = _data.Mapping.Layer1;
+            var layer2 = _data.Mapping.Layer2;
+            var alphaLayer = _data.Mapping.Alpha;
+            var heightMap = _data.HeightMap;
+            var lightMap = _data.FinalLightMap ?? _data.LightData;
+
+            if (terrainWall == null && layer1 == null && heightMap == null)
+                return null;
+
+            Color[] tilePalette = BuildMiniMapTilePalette();
+            var pixels = new Color[size * size];
+
+            for (int v = 0; v < size; v++)
+            {
+                int tileX = v;
+                for (int u = 0; u < size; u++)
+                {
+                    int tileY = u;
+                    int idx = tileY * size + tileX;
+
+                    TWFlags flags = terrainWall != null && (uint)idx < (uint)terrainWall.Length
+                        ? terrainWall[idx]
+                        : TWFlags.None;
+
+                    if (flags.HasFlag(TWFlags.NoGround))
+                    {
+                        pixels[v * size + u] = new Color(10, 13, 18, 255);
+                        continue;
+                    }
+
+                    // Base blended terrain color from Layer1 / Layer2 / Alpha
+                    Color baseColor = new(56, 72, 52);
+                    if (layer1 != null && (uint)idx < (uint)layer1.Length)
+                    {
+                        Color c1 = tilePalette[layer1[idx]];
+                        if (layer2 != null && alphaLayer != null && (uint)idx < (uint)layer2.Length && (uint)idx < (uint)alphaLayer.Length)
+                        {
+                            byte a = alphaLayer[idx];
+                            if (a > 0)
+                            {
+                                Color c2 = tilePalette[layer2[idx]];
+                                baseColor = Color.Lerp(c1, c2, a / 255f);
+                            }
+                            else
+                            {
+                                baseColor = c1;
+                            }
+                        }
+                        else
+                        {
+                            baseColor = c1;
+                        }
+                    }
+
+                    float r = baseColor.R;
+                    float g = baseColor.G;
+                    float b = baseColor.B;
+
+                    // Modulate gently with terrain lighting so dark dungeons stay legible.
+                    if (lightMap != null && (uint)idx < (uint)lightMap.Length)
+                    {
+                        Color lc = lightMap[idx];
+                        float lr = MathHelper.Clamp(0.45f + (lc.R / 255f) * 0.72f, 0.45f, 1.18f);
+                        float lg = MathHelper.Clamp(0.45f + (lc.G / 255f) * 0.72f, 0.45f, 1.18f);
+                        float lb = MathHelper.Clamp(0.45f + (lc.B / 255f) * 0.72f, 0.45f, 1.18f);
+                        r *= lr;
+                        g *= lg;
+                        b *= lb;
+                    }
+
+                    // Height relief shading for hills, ridges, and valleys.
+                    if (heightMap != null && (uint)idx < (uint)heightMap.Length)
+                    {
+                        int xNext = Math.Min(size - 1, tileX + 1);
+                        int yNext = Math.Min(size - 1, tileY + 1);
+                        float hC = heightMap[idx].R;
+                        float hX = heightMap[tileY * size + xNext].R;
+                        float hY = heightMap[yNext * size + tileX].R;
+                        float slope = ((hX - hC) + (hY - hC)) * 0.85f;
+                        float elev = (hC - 60f) * 0.14f;
+                        float delta = MathHelper.Clamp(slope + elev, -28f, 34f);
+                        r += delta;
+                        g += delta;
+                        b += delta;
+                    }
+
+                    // Water rivers / lakes / oceans stand out clearly.
+                    if (flags.HasFlag(TWFlags.Water))
+                    {
+                        r = MathHelper.Lerp(r, 34f, 0.72f);
+                        g = MathHelper.Lerp(g, 118f, 0.72f);
+                        b = MathHelper.Lerp(b, 188f, 0.72f);
+                    }
+                    else if (flags.HasFlag(TWFlags.NoMove))
+                    {
+                        // Impassable walls/cliffs/obstacles darkened sharply for clear navigation.
+                        r *= 0.36f;
+                        g *= 0.36f;
+                        b *= 0.40f;
+                    }
+                    else
+                    {
+                        // Subtle warm boost inside town SafeZone plazas.
+                        if (flags.HasFlag(TWFlags.SafeZone))
+                        {
+                            r = r * 1.10f + 16f;
+                            g = g * 1.07f + 14f;
+                            b = b * 1.02f + 8f;
+                        }
+
+                        // Subtle contour highlight where walkable ground borders walls or voids.
+                        if (terrainWall != null && IsNearObstacle(terrainWall, tileX, tileY, size))
+                        {
+                            r += 18f;
+                            g += 17f;
+                            b += 14f;
+                        }
+                    }
+
+                    pixels[v * size + u] = new Color(
+                        (byte)Math.Clamp((int)MathF.Round(r), 0, 255),
+                        (byte)Math.Clamp((int)MathF.Round(g), 0, 255),
+                        (byte)Math.Clamp((int)MathF.Round(b), 0, 255),
+                        (byte)255);
+                }
+            }
+
+            var texture = new Texture2D(graphicsDevice, size, size, false, SurfaceFormat.Color);
+            texture.SetData(pixels);
+            return texture;
+        }
+
+        private static bool IsNearObstacle(TWFlags[] terrainWall, int x, int y, int size)
+        {
+            const TWFlags obstacleMask = TWFlags.NoMove | TWFlags.NoGround;
+            if (x > 0 && (terrainWall[y * size + (x - 1)] & obstacleMask) != 0) return true;
+            if (x + 1 < size && (terrainWall[y * size + (x + 1)] & obstacleMask) != 0) return true;
+            if (y > 0 && (terrainWall[(y - 1) * size + x] & obstacleMask) != 0) return true;
+            if (y + 1 < size && (terrainWall[(y + 1) * size + x] & obstacleMask) != 0) return true;
+            return false;
+        }
+
+        private Color[] BuildMiniMapTilePalette()
+        {
+            var palette = new Color[256];
+            Color defaultFallback = GetWorldBaseTint(WorldIndex);
+            for (int i = 0; i < palette.Length; i++)
+                palette[i] = defaultFallback;
+
+            if (_data.TextureMappingFiles != null)
+            {
+                foreach (var kvp in _data.TextureMappingFiles)
+                {
+                    if ((uint)kvp.Key < 256)
+                        palette[kvp.Key] = GetFallbackTileColor(kvp.Value, defaultFallback);
+                }
+            }
+
+            var textures = _data.Textures;
+            if (textures == null)
+                return palette;
+
+            Color[] scratch = null;
+            int max = Math.Min(256, textures.Length);
+            for (int i = 0; i < max; i++)
+            {
+                var tex = textures[i];
+                if (tex == null || tex.IsDisposed || tex.Width <= 0 || tex.Height <= 0)
+                    continue;
+                if (tex.Format != SurfaceFormat.Color)
+                    continue;
+
+                try
+                {
+                    int pixelCount = tex.Width * tex.Height;
+                    if (scratch == null || scratch.Length < pixelCount)
+                        scratch = new Color[pixelCount];
+
+                    tex.GetData(scratch, 0, pixelCount);
+
+                    // Sample up to ~16x16 evenly spaced pixels for fast average color extraction.
+                    int stepX = Math.Max(1, tex.Width / 16);
+                    int stepY = Math.Max(1, tex.Height / 16);
+                    long sumR = 0, sumG = 0, sumB = 0, count = 0;
+                    for (int y = 0; y < tex.Height; y += stepY)
+                    {
+                        int row = y * tex.Width;
+                        for (int x = 0; x < tex.Width; x += stepX)
+                        {
+                            Color c = scratch[row + x];
+                            if (c.A < 32)
+                                continue;
+                            sumR += c.R;
+                            sumG += c.G;
+                            sumB += c.B;
+                            count++;
+                        }
+                    }
+
+                    if (count > 0)
+                    {
+                        // Boost slightly so dark textures read crisply on small mobile screens.
+                        palette[i] = new Color(
+                            (byte)Math.Clamp((int)(sumR / count * 1.15f), 0, 255),
+                            (byte)Math.Clamp((int)(sumG / count * 1.15f), 0, 255),
+                            (byte)Math.Clamp((int)(sumB / count * 1.15f), 0, 255),
+                            (byte)255);
+                    }
+                }
+                catch
+                {
+                    // Keep semantic fallback color if texture readback is unsupported on the backend.
+                }
+            }
+
+            return palette;
+        }
+
+        private static Color GetWorldBaseTint(short worldIndex)
+        {
+            return worldIndex switch
+            {
+                1 => new Color(68, 98, 52),   // Lorencia
+                2 => new Color(68, 62, 58),   // Dungeon
+                3 => new Color(176, 194, 212),// Devias
+                4 => new Color(64, 106, 62),  // Noria
+                5 => new Color(118, 88, 62),  // Lost Tower
+                7 => new Color(46, 98, 134),  // Atlans
+                8 => new Color(166, 138, 94), // Tarkan
+                10 => new Color(138, 162, 196), // Icarus
+                _ => new Color(78, 88, 76)
+            };
+        }
+
+        private static Color GetFallbackTileColor(string fileName, Color defaultTint)
+        {
+            if (string.IsNullOrEmpty(fileName))
+                return defaultTint;
+
+            string lower = fileName.ToLowerInvariant();
+            if (lower.Contains("water")) return new Color(36, 114, 178);
+            if (lower.Contains("snow") || lower.Contains("ice")) return new Color(188, 206, 224);
+            if (lower.Contains("sand") || lower.Contains("desert")) return new Color(174, 146, 96);
+            if (lower.Contains("lava") || lower.Contains("fire")) return new Color(178, 72, 34);
+            if (lower.Contains("grass")) return new Color(66, 106, 52);
+            if (lower.Contains("wood")) return new Color(116, 86, 56);
+            if (lower.Contains("ground")) return new Color(128, 110, 82);
+            if (lower.Contains("rock") || lower.Contains("stone")) return new Color(102, 104, 112);
+            return defaultTint;
+        }
+
         public override void Dispose()
         {
             base.Dispose();

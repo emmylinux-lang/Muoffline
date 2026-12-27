@@ -292,7 +292,7 @@ namespace Client.Main.Scenes
             // Active buffs panel (below player status HUD)
             _activeBuffsPanel = new ActiveBuffsPanel(MuGame.Network.GetCharacterState())
             {
-                Y = 84
+                Y = 98
             };
             Controls.Add(_activeBuffsPanel);
             _activeBuffsPanel.BringToFront();

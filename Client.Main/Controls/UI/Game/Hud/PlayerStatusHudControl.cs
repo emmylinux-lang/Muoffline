@@ -51,20 +51,19 @@ namespace Client.Main.Controls.UI.Game.Hud
             public static readonly Color LevelPillBg = new(8, 10, 14, 205);
         }
 
-        public const int HUD_WIDTH = 256;
-        public const int HUD_HEIGHT = 66;
+        public const int HUD_WIDTH = 268;
+        public const int HUD_HEIGHT = 82;
 
         private const int PADDING = 7;
-        private const int AVATAR_SIZE = 52;
-        private const int AVATAR_INNER_SIZE = AVATAR_SIZE - 4;
-        private const int BAR_GAP = 2;
-        private const int BAR_HEIGHT = 16;
+        private const int AVATAR_SIZE = 68;
+        private const int AVATAR_INNER_SIZE = 64;
+        private const int BAR_GAP = 3;
+        private const int BAR_HEIGHT = 21;
         private const int BARS_X = PADDING + AVATAR_SIZE + PADDING;
         private const int BARS_WIDTH = HUD_WIDTH - BARS_X - PADDING;
         private const float LERP_SPEED = 8f;
-        private const float TAG_SCALE = 0.34f;
-        private const float VALUE_SCALE = 0.37f;
-        private const float LEVEL_SCALE = 0.32f;
+        private const float VALUE_SCALE = 0.48f;
+        private const float LEVEL_SCALE = 0.34f;
 
         private readonly CharacterState _characterState;
         private SpriteFont? _font;
@@ -114,15 +113,16 @@ namespace Client.Main.Controls.UI.Game.Hud
         }
 
         /// <summary>
-        /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile (15% screen width, inside safe area).
+        /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile (15% screen width, inside safe area)
+        /// with extra vertical headroom so all 3 resource bars remain tall and readable.
         /// </summary>
         public static Rectangle ComputeMobileBounds(Point virtualSize)
         {
             Vector2 viewSize = virtualSize.ToVector2();
             Mobile.MobileHudMetrics.SafeInsets safe = Mobile.MobileHudMetrics.GetSafeInsets(viewSize);
-            int width = Math.Max(120, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.StatusHudWidthRatio));
+            int width = Math.Max(148, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.StatusHudWidthRatio));
             float scale = width / (float)HUD_WIDTH;
-            int height = Math.Max(36, (int)MathF.Round(HUD_HEIGHT * scale));
+            int height = Math.Max(58, (int)MathF.Round(HUD_HEIGHT * scale * 1.12f));
             return new Rectangle(
                 (int)MathF.Round(safe.Left),
                 (int)MathF.Round(safe.Top),
@@ -260,8 +260,8 @@ namespace Client.Main.Controls.UI.Game.Hud
                 int avatarW = isMobile
                     ? Math.Max(20, (int)MathF.Round(avatarH * Mobile.MobileHudMetrics.HeightToWidthAspectFactor))
                     : AVATAR_SIZE;
-                int barGap = isMobile ? Math.Max(1, (int)MathF.Round(BAR_GAP * scale)) : BAR_GAP;
-                int barH = isMobile ? Math.Max(8, (avatarH - barGap * 2) / 3) : BAR_HEIGHT;
+                int barGap = isMobile ? Math.Max(2, (int)MathF.Round(BAR_GAP * scale)) : BAR_GAP;
+                int barH = isMobile ? Math.Max(14, (avatarH - barGap * 2) / 3) : BAR_HEIGHT;
                 int barX = frame.X + pad + avatarW + pad;
                 int barW = Math.Max(20, frame.Right - pad - barX);
                 int barY = frame.Y + pad + Math.Max(0, (avatarH - (barH * 3 + barGap * 2)) / 2);
@@ -274,20 +274,20 @@ namespace Client.Main.Controls.UI.Game.Hud
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY, barW, barH),
-                    _hpRatio, _hpText, "HP", scale,
-                    Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight, Theme.HpLabel);
+                    _hpRatio, _hpText, scale,
+                    Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
 
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY + barH + barGap, barW, barH),
-                    _mpRatio, _mpText, "MP", scale,
-                    Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight, Theme.MpLabel);
+                    _mpRatio, _mpText, scale,
+                    Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
 
                 DrawResourceBar(
                     sb, pixel,
                     new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
-                    _agRatio, _agText, "AG", scale,
-                    Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight, Theme.AgLabel);
+                    _agRatio, _agText, scale,
+                    Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
             }
             finally
             {
@@ -332,7 +332,7 @@ namespace Client.Main.Controls.UI.Game.Hud
             // Level badge anchored cleanly along bottom inside edge of avatar box
             if (_font != null)
             {
-                int pillH = Math.Max(9, (int)MathF.Round(12f * uiScale));
+                int pillH = Math.Max(10, (int)MathF.Round(13f * uiScale));
                 var pillRect = new Rectangle(avatarRect.X + 2, avatarRect.Bottom - pillH - 2, Math.Max(1, avatarRect.Width - 4), pillH);
                 sb.Draw(pixel, pillRect, Theme.LevelPillBg * Alpha);
 
@@ -349,7 +349,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     pillRect.X + (pillRect.Width - textSize.X) * 0.5f,
                     pillRect.Y + (pillRect.Height - textSize.Y) * 0.5f);
 
-                sb.DrawString(_font, _levelText, pos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                sb.DrawString(_font, _levelText, pos + Vector2.One, Color.Black * (0.9f * Alpha), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
                 sb.DrawString(_font, _levelText, pos, Theme.TextGold * Alpha, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             }
         }
@@ -360,73 +360,62 @@ namespace Client.Main.Controls.UI.Game.Hud
             Rectangle rect,
             float ratio,
             string valueText,
-            string tag,
             float uiScale,
             Color trackColor,
             Color fillTop,
             Color fillBottom,
-            Color highlight,
-            Color tagColor)
+            Color highlight)
         {
             // Outer dark border
             sb.Draw(pixel, rect, Theme.BorderOuter * Alpha);
 
-            var inner = new Rectangle(rect.X + 1, rect.Y + 1, rect.Width - 2, rect.Height - 2);
+            var inner = new Rectangle(rect.X + 1, rect.Y + 1, Math.Max(1, rect.Width - 2), Math.Max(1, rect.Height - 2));
             sb.Draw(pixel, inner, trackColor * Alpha);
 
             int fillWidth = (int)MathF.Round(inner.Width * MathHelper.Clamp(ratio, 0f, 1f));
             if (fillWidth > 0)
             {
-                int topH = inner.Height / 2;
-                int bottomH = inner.Height - topH;
+                int topH = Math.Max(1, inner.Height / 2);
+                int bottomH = Math.Max(0, inner.Height - topH);
 
                 sb.Draw(pixel, new Rectangle(inner.X, inner.Y, fillWidth, topH), fillTop * Alpha);
-                sb.Draw(pixel, new Rectangle(inner.X, inner.Y + topH, fillWidth, bottomH), fillBottom * Alpha);
+                if (bottomH > 0)
+                    sb.Draw(pixel, new Rectangle(inner.X, inner.Y + topH, fillWidth, bottomH), fillBottom * Alpha);
                 sb.Draw(pixel, new Rectangle(inner.X, inner.Y, fillWidth, 1), highlight * Alpha);
             }
 
-            // Subtle inner top/bottom rim for depth
-            sb.Draw(pixel, new Rectangle(inner.X, inner.Bottom - 1, inner.Width, 1), Color.Black * (0.35f * Alpha));
+            // Subtle inner bottom rim for depth
+            sb.Draw(pixel, new Rectangle(inner.X, inner.Bottom - 1, inner.Width, 1), Color.Black * (0.38f * Alpha));
 
             if (_font == null)
                 return;
 
-            // Left tag ("HP", "MP", "AG")
-            float tagScale = TAG_SCALE * uiScale;
-            Vector2 tagSize = _font.MeasureString(tag) * tagScale;
-            float maxTagH = MathF.Max(4f, inner.Height - 1f);
-            if (tagSize.Y > maxTagH && tagSize.Y > 0f)
-            {
-                tagScale *= maxTagH / tagSize.Y;
-                tagSize = _font.MeasureString(tag) * tagScale;
-            }
-            float tagPadX = MathF.Max(2f, 4f * uiScale);
-            Vector2 tagPos = new(inner.X + tagPadX, inner.Y + (inner.Height - tagSize.Y) * 0.5f);
-            sb.DrawString(_font, tag, tagPos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
-            sb.DrawString(_font, tag, tagPos, tagColor * Alpha, 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
-
-            // "current / max" centered across remaining bar space
-            float valueAreaX = tagPos.X + tagSize.X + MathF.Max(2f, 4f * uiScale);
-            float valueAreaW = MathF.Max(12f, inner.Right - valueAreaX - tagPadX);
-
-            float valueScale = VALUE_SCALE * uiScale;
+            // Center "current / max" cleanly across the full bar width with crisp shadow outline.
+            float maxTextW = MathF.Max(14f, inner.Width - 6f);
+            float maxTextH = MathF.Max(6f, inner.Height - 1f);
+            float valueScale = VALUE_SCALE * Math.Max(0.82f, uiScale);
             Vector2 valueSize = _font.MeasureString(valueText) * valueScale;
-            if (valueSize.X > valueAreaW && valueSize.X > 0f)
+
+            if (valueSize.X > maxTextW && valueSize.X > 0f)
             {
-                valueScale *= valueAreaW / valueSize.X;
+                valueScale *= maxTextW / valueSize.X;
                 valueSize = _font.MeasureString(valueText) * valueScale;
             }
-            if (valueSize.Y > maxTagH && valueSize.Y > 0f)
+            if (valueSize.Y > maxTextH && valueSize.Y > 0f)
             {
-                valueScale *= maxTagH / valueSize.Y;
+                valueScale *= maxTextH / valueSize.Y;
                 valueSize = _font.MeasureString(valueText) * valueScale;
             }
 
             Vector2 valuePos = new(
-                valueAreaX + (valueAreaW - valueSize.X) * 0.5f,
+                inner.X + (inner.Width - valueSize.X) * 0.5f,
                 inner.Y + (inner.Height - valueSize.Y) * 0.5f);
 
-            sb.DrawString(_font, valueText, valuePos + Vector2.One, Color.Black * (0.9f * Alpha), 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
+            Color outline = Color.Black * (0.88f * Alpha);
+            sb.DrawString(_font, valueText, valuePos + new Vector2(-1f, 0f), outline, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
+            sb.DrawString(_font, valueText, valuePos + new Vector2(1f, 0f), outline, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
+            sb.DrawString(_font, valueText, valuePos + new Vector2(0f, -1f), outline, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
+            sb.DrawString(_font, valueText, valuePos + new Vector2(0f, 1f), outline, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
             sb.DrawString(_font, valueText, valuePos, Theme.TextWhite * Alpha, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
         }
 
@@ -440,64 +429,160 @@ namespace Client.Main.Controls.UI.Game.Hud
             _lastClass = charClass;
             _hasPortraitClass = true;
 
-            GetClassPalette(charClass, out Color bgCenter, out Color bgEdge, out Color silhouetteAccent);
+            GetClassPalette(charClass, out Color bgCenter, out Color bgEdge, out Color accent);
+            int archetype = GetClassArchetype(charClass);
 
             const int size = AVATAR_INNER_SIZE;
             var pixels = new Color[size * size];
 
-            float cx = (size - 1) * 0.5f;
-            float cy = (size - 1) * 0.42f;
-            float headCx = size * 0.5f;
-            float headCy = size * 0.34f;
-            float headRx = size * 0.165f;
-            float headRy = size * 0.195f;
-            float shoulderCx = size * 0.5f;
-            float shoulderCy = size * 0.86f;
-            float shoulderRx = size * 0.36f;
-            float shoulderRy = size * 0.33f;
-
             for (int y = 0; y < size; y++)
             {
+                float ny = (y / (float)(size - 1)) * 2f - 1f; // -1..1
                 for (int x = 0; x < size; x++)
                 {
-                    // Radial vignette backdrop tinted by character class
-                    float dx = (x - cx) / (size * 0.65f);
-                    float dy = (y - cy) / (size * 0.65f);
-                    float dist = MathHelper.Clamp(MathF.Sqrt(dx * dx + dy * dy), 0f, 1f);
+                    float nx = (x / (float)(size - 1)) * 2f - 1f; // -1..1
+                    float ax = MathF.Abs(nx);
+
+                    // Radial vignette backdrop tinted by class
+                    float dist = MathHelper.Clamp(MathF.Sqrt(nx * nx + (ny + 0.16f) * (ny + 0.16f)) / 1.25f, 0f, 1f);
                     Color color = Color.Lerp(bgCenter, bgEdge, dist);
 
-                    // Head & shoulders silhouette mask
-                    float hx = (x - headCx) / headRx;
-                    float hy = (y - headCy) / headRy;
-                    float headDist = hx * hx + hy * hy;
+                    bool inSilhouette = false;
+                    bool inAccent = false;
+                    bool inEyes = false;
+                    float shade = 0.25f;
 
-                    float sx = (x - shoulderCx) / shoulderRx;
-                    float sy = (y - shoulderCy) / shoulderRy;
-                    float shoulderDist = sx * sx + sy * sy;
+                    // Base head & neck coordinates tuned per class
+                    float headCy = -0.24f;
+                    float headRx = archetype == 2 ? 0.28f : 0.30f; // Elf slightly slimmer
+                    float headRy = 0.34f;
+                    float hd = (nx * nx) / (headRx * headRx) + ((ny - headCy) * (ny - headCy)) / (headRy * headRy);
+                    bool inHead = hd <= 1f;
+                    bool inNeck = ax <= 0.13f && ny >= 0.02f && ny <= 0.26f;
 
-                    // Neck bridge
-                    bool inNeck = MathF.Abs(x - headCx) <= size * 0.075f && y >= size * 0.47f && y <= size * 0.60f;
-                    bool inHead = headDist <= 1.0f;
-                    bool inShoulders = shoulderDist <= 1.0f && y >= size * 0.53f;
+                    // Shoulders
+                    float shRx = archetype == 6 ? 0.88f : (archetype == 2 ? 0.64f : 0.76f);
+                    float shCy = 0.72f;
+                    float shRy = 0.54f;
+                    float sd = (nx * nx) / (shRx * shRx) + ((ny - shCy) * (ny - shCy)) / (shRy * shRy);
+                    bool inShoulders = sd <= 1f && ny >= 0.16f;
 
-                    if (inHead || inNeck || inShoulders)
+                    // Class-distinct headgear / ears / crown / horns / pauldrons
+                    switch (archetype)
+                    {
+                        case 0: // Dark Knight: horned winged helmet + angular pauldrons + visor slit
+                        {
+                            bool leftHorn = nx < -0.18f && ny < -0.34f && ny > -0.82f &&
+                                MathF.Abs(ny - (-0.34f + (nx + 0.18f) * 1.15f)) < 0.09f;
+                            bool rightHorn = nx > 0.18f && ny < -0.34f && ny > -0.82f &&
+                                MathF.Abs(ny - (-0.34f - (nx - 0.18f) * 1.15f)) < 0.09f;
+                            bool crest = ax < 0.09f && ny < -0.45f && ny > -0.86f;
+                            bool pauldron = ax > 0.38f && ax < 0.88f && ny > 0.12f && ny < 0.44f - (ax - 0.45f) * 0.25f;
+                            bool visor = ax < 0.19f && MathF.Abs(ny + 0.20f) < 0.045f;
+                            inSilhouette = inHead || inNeck || inShoulders || pauldron;
+                            inAccent = leftHorn || rightHorn || crest;
+                            inEyes = visor && ax > 0.04f;
+                            break;
+                        }
+
+                        case 1: // Dark Wizard: pointed mystic hood/hat + arcane halo + glowing cyan eyes
+                        {
+                            float hatT = MathHelper.Clamp((ny + 0.90f) / 0.62f, 0f, 1f);
+                            bool hatCone = ny >= -0.90f && ny <= -0.28f && ax <= hatT * 0.44f;
+                            bool hatBrim = ny >= -0.34f && ny <= -0.24f && ax <= 0.56f;
+                            float haloR = MathF.Sqrt(nx * nx + (ny + 0.28f) * (ny + 0.28f));
+                            bool halo = haloR > 0.56f && haloR < 0.62f && ny < 0.10f;
+                            bool eyes = MathF.Abs(ax - 0.11f) < 0.048f && MathF.Abs(ny + 0.16f) < 0.036f;
+                            inSilhouette = inHead || inNeck || inShoulders || hatCone || hatBrim;
+                            inAccent = halo;
+                            inEyes = eyes;
+                            break;
+                        }
+
+                        case 2: // Fairy Elf: pointed elf ears + tiara + flowing hair
+                        {
+                            bool ears = ax >= 0.24f && ax <= 0.62f && ny >= -0.36f && ny <= -0.10f &&
+                                MathF.Abs((ny + 0.20f) + (ax - 0.26f) * 0.42f) < (0.11f * (1f - (ax - 0.24f) / 0.42f));
+                            bool hair = ax < 0.42f && ny >= -0.58f && ny <= 0.36f && !inHead && ny > -0.15f && ax > 0.18f;
+                            bool tiara = ax < 0.24f && ny >= -0.54f && ny <= -0.45f && MathF.Abs(ny - (-0.48f - (0.20f - ax) * 0.35f)) < 0.04f;
+                            bool eyes = MathF.Abs(ax - 0.10f) < 0.042f && MathF.Abs(ny + 0.20f) < 0.032f;
+                            inSilhouette = inHead || inNeck || inShoulders || ears || hair;
+                            inAccent = tiara;
+                            inEyes = eyes;
+                            break;
+                        }
+
+                        case 3: // Magic Gladiator: spiky asymmetric hair crest + battle mantle
+                        {
+                            bool spikes = ny >= -0.82f && ny <= -0.40f && ax <= 0.46f &&
+                                MathF.Abs(MathF.Sin((nx + 0.15f) * 9.5f)) > 0.52f && ny > -0.80f + ax * 0.62f;
+                            bool collar = ax > 0.24f && ax < 0.72f && ny > 0.05f && ny < 0.36f && ny < 0.12f + ax * 0.35f;
+                            bool eyes = MathF.Abs(ax - 0.11f) < 0.045f && MathF.Abs(ny + 0.22f) < 0.034f;
+                            inSilhouette = inHead || inNeck || inShoulders || collar;
+                            inAccent = spikes;
+                            inEyes = eyes;
+                            break;
+                        }
+
+                        case 4: // Dark Lord: imperial spiked crown + high royal cape collar
+                        {
+                            bool crownBand = ax <= 0.30f && ny >= -0.56f && ny <= -0.42f;
+                            bool crownSpikes = ax <= 0.32f && ny >= -0.84f && ny <= -0.54f &&
+                                (ax < 0.06f || MathF.Abs(ax - 0.22f) < 0.06f);
+                            bool highCollar = ax >= 0.26f && ax <= 0.70f && ny >= -0.06f && ny <= 0.34f;
+                            bool eyes = MathF.Abs(ax - 0.11f) < 0.045f && MathF.Abs(ny + 0.21f) < 0.032f;
+                            inSilhouette = inHead || inNeck || inShoulders || highCollar;
+                            inAccent = crownBand || crownSpikes;
+                            inEyes = eyes;
+                            break;
+                        }
+
+                        case 5: // Summoner: twin curved crescent headdress + mystic collar
+                        {
+                            float cr = MathF.Sqrt((ax - 0.24f) * (ax - 0.24f) + (ny + 0.56f) * (ny + 0.56f));
+                            bool crescent = cr >= 0.11f && cr <= 0.20f && ny <= -0.42f && ax >= 0.08f;
+                            bool gem = ax < 0.07f && MathF.Abs(ny + 0.52f) < 0.07f;
+                            bool eyes = MathF.Abs(ax - 0.10f) < 0.044f && MathF.Abs(ny + 0.21f) < 0.034f;
+                            inSilhouette = inHead || inNeck || inShoulders;
+                            inAccent = crescent || gem;
+                            inEyes = eyes;
+                            break;
+                        }
+
+                        default: // Rage Fighter: heavy broad shoulders + war headband & crest
+                        {
+                            bool headband = ax <= 0.32f && ny >= -0.44f && ny <= -0.34f;
+                            bool mohawk = ax <= 0.11f && ny >= -0.82f && ny <= -0.42f;
+                            bool straps = ny >= 0.22f && MathF.Abs(ax - 0.34f) < 0.08f;
+                            bool eyes = MathF.Abs(ax - 0.11f) < 0.050f && MathF.Abs(ny + 0.21f) < 0.032f;
+                            inSilhouette = inHead || inNeck || inShoulders;
+                            inAccent = headband || mohawk || straps;
+                            inEyes = eyes;
+                            break;
+                        }
+                    }
+
+                    if (inEyes)
+                    {
+                        color = Color.Lerp(accent, Color.White, 0.58f);
+                    }
+                    else if (inAccent)
+                    {
+                        float glow = MathHelper.Clamp(0.65f - ny * 0.35f, 0.35f, 1f);
+                        color = Color.Lerp(new Color(40, 32, 28), accent, glow);
+                    }
+                    else if (inSilhouette)
                     {
                         float rim = 0f;
-                        if (inHead && headDist > 0.72f)
-                            rim = (headDist - 0.72f) / 0.28f;
-                        else if (inShoulders && shoulderDist > 0.78f)
-                            rim = (shoulderDist - 0.78f) / 0.22f;
-
-                        // Subtle directional lighting from top-left
-                        float light = MathHelper.Clamp(0.45f - (x - headCx) / (size * 0.9f) - (y - headCy) / (size * 1.4f), 0f, 0.55f);
-                        var baseSil = new Color(18, 22, 30);
-                        color = Color.Lerp(baseSil, silhouetteAccent, rim * 0.75f + light * 0.28f);
+                        if (inHead && hd > 0.66f) rim = (hd - 0.66f) / 0.34f;
+                        else if (inShoulders && sd > 0.72f) rim = (sd - 0.72f) / 0.28f;
+                        shade = MathHelper.Clamp(0.42f - nx * 0.35f - ny * 0.25f, 0f, 0.62f);
+                        color = Color.Lerp(new Color(18, 22, 30), accent, rim * 0.72f + shade * 0.30f);
                     }
                     else
                     {
-                        // Subtle halo glow around the head
-                        float glow = MathF.Exp(-headDist * 0.55f) * 0.24f;
-                        color = Color.Lerp(color, silhouetteAccent, glow);
+                        float aura = MathF.Exp(-hd * 0.52f) * 0.28f;
+                        color = Color.Lerp(color, accent, aura);
                     }
 
                     pixels[y * size + x] = color;
@@ -506,6 +591,20 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             _portraitTexture = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             _portraitTexture.SetData(pixels);
+        }
+
+        private static int GetClassArchetype(CharacterClassNumber charClass)
+        {
+            return charClass switch
+            {
+                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster => 0,
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => 1,
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf => 2,
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster => 3,
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor => 4,
+                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster => 5,
+                _ => 6
+            };
         }
 
         private static void GetClassPalette(CharacterClassNumber charClass, out Color bgCenter, out Color bgEdge, out Color accent)
