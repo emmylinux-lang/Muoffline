@@ -20,7 +20,7 @@ using Client.Main.Helpers;
     {
         private const float ChatGapToClusterRatio = 0.012f;
         private const float ChatGapToLogRatio = 0.010f;
-        private const float ChatBottomMarginAboveExp = 8f;
+        private const float ChatBottomMarginAboveExp = 0f;
         private const float ChatMinWidth = 120f;
 
         // Bottom-right cluster button centers expressed as (fromRight, fromBottom) fractions of screen height H.
@@ -35,23 +35,22 @@ using Client.Main.Helpers;
         private static readonly Vector2 TargetLockFromBottomRight = new(0.11f, 0.13f);
         private const float ChatButtonDiameterHeightRatio = 0.09f;
 
-        // Quick-slot bar (4 square potion slots of 7% H) anchored right above the joystick.
+        // Quick-slot bar (4 square potion slots of 92px with 29px gap on 2576x1191) anchored right above the joystick.
         private const float QuickSlotGapYHeightRatio = 0.014f;
-        private const float QuickSlotSpacingHeightRatio = 0.008f;
 
         private const int CircleTextureSize = 128;
         private const int IconTextureSize = 64;
 
         // Precomputed theme colors (premultiplied via Color.FromNonPremultiplied).
-        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(22, 26, 36, 190);
-        private static readonly Color BtnFillAtkNormal = Color.FromNonPremultiplied(32, 36, 50, 200);
-        private static readonly Color BtnFillPressed = Color.FromNonPremultiplied(226, 186, 74, 225);
-        private static readonly Color BtnFillLockActive = Color.FromNonPremultiplied(195, 55, 55, 220);
-        private static readonly Color BtnBorderGold = Color.FromNonPremultiplied(212, 175, 85, 230);
-        private static readonly Color BtnBorderSkill = Color.FromNonPremultiplied(196, 165, 86, 210);
-        private static readonly Color BtnBorderLockActive = Color.FromNonPremultiplied(255, 190, 120, 240);
-        private static readonly Color PlusLabelColor = Color.FromNonPremultiplied(228, 202, 132, 240);
-        private static readonly Color IconColorNormal = Color.FromNonPremultiplied(245, 238, 220, 245);
+        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(0, 0, 0, 128);
+        private static readonly Color BtnFillAtkNormal = Color.FromNonPremultiplied(0, 0, 0, 128);
+        private static readonly Color BtnFillPressed = Color.FromNonPremultiplied(48, 48, 48, 195);
+        private static readonly Color BtnFillLockActive = Color.FromNonPremultiplied(165, 42, 42, 190);
+        private static readonly Color BtnBorderGray = Color.FromNonPremultiplied(160, 160, 160, 210);
+        private static readonly Color BtnBorderPressed = Color.FromNonPremultiplied(220, 220, 220, 235);
+        private static readonly Color BtnBorderLockActive = Color.FromNonPremultiplied(235, 110, 110, 235);
+        private static readonly Color PlusLabelColor = Color.FromNonPremultiplied(225, 225, 225, 235);
+        private static readonly Color IconColorNormal = Color.FromNonPremultiplied(245, 245, 245, 245);
         private static readonly Color IconColorPressed = Color.FromNonPremultiplied(255, 255, 255, 255);
 
         public enum QuickSlotIconType
@@ -357,12 +356,12 @@ using Client.Main.Helpers;
             var pageToggle = MakeButton(originX, originY, PageToggleFromBottomRight, utilityRadiusH, h, y2x, scale);
             var targetLock = MakeButton(originX, originY, TargetLockFromBottomRight, utilityRadiusH, h, y2x, scale);
 
-            // Left quick-slot bar (4 square potion slots of 7% H) anchored right above the virtual joystick.
+            // Left quick-slot bar (4 square potion slots of 92px with 29px gap on 2576x1191) anchored right above the virtual joystick.
             VirtualJoystickControl.JoystickLayout joystick = VirtualJoystickControl.ComputeLayout(viewSize);
             Vector2 slotSize = MobileHudMetrics.SquareSizeFromHeightRatio(viewSize, MobileHudMetrics.QuickSlotSizeHeightRatio);
             int slotW = Math.Max(20, (int)MathF.Round(slotSize.X));
             int slotH = Math.Max(20, (int)MathF.Round(slotSize.Y));
-            int slotGap = Math.Max(3, (int)MathF.Round(viewSize.Y * QuickSlotSpacingHeightRatio * y2x));
+            int slotGap = Math.Max(3, (int)MathF.Round(viewSize.Y * MobileHudMetrics.QuickSlotSpacingHeightRatio * y2x));
             int quickBarW = slotW * 4 + slotGap * 3;
             int quickBarLeft = (int)MathF.Round(joystick.Center.X - quickBarW * 0.5f);
             quickBarLeft = Math.Max((int)MathF.Round(safe.Left), quickBarLeft);
@@ -374,7 +373,7 @@ using Client.Main.Helpers;
             var quick2 = new Rectangle(quickBarLeft + 2 * (slotW + slotGap), slotTop, slotW, slotH);
             var quick3 = new Rectangle(quickBarLeft + 3 * (slotW + slotGap), slotTop, slotW, slotH);
 
-            // Bottom-center chat log (21% W x 17% H) + circular chat button (9% H) on its right,
+            // Bottom-center chat log (860x290 on 2576x1191, flush at bottom center above EXP bar) + circular chat button (9% H) on its right,
             // strictly clear of joystick/quick-slots on the left, action cluster on the right, and EXP bar below.
             float chatBtnRy = h * ChatButtonDiameterHeightRatio * 0.5f * scale;
             float chatBtnRx = chatBtnRy * y2x;
@@ -383,9 +382,7 @@ using Client.Main.Helpers;
             float leftSafe = MathF.Max(joystick.Right, quickBarLeft + quickBarW) + chatGapToCluster;
             float rightClusterLeft = originX - maxFromRightH * h * y2x * scale;
             float rightSafe = rightClusterLeft - chatGapToCluster;
-            float bottomY = MathF.Min(
-                viewSize.Y - safe.Bottom,
-                viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp);
+            float bottomY = viewSize.Y - ExperienceBarControl.BAR_HEIGHT - ChatBottomMarginAboveExp;
 
             float chatDiameterX = chatBtnRx * 2f;
             float maxChatW = MathF.Max(ChatMinWidth, rightSafe - leftSafe - chatGapToLog - chatDiameterX);
@@ -483,8 +480,8 @@ using Client.Main.Helpers;
             if (layout.Chat.Contains(vPos))
                 chatHit = true;
 
-            int px = (int)vPos.X;
-            int py = (int)vPos.Y;
+            int px = (int)MathF.Round(vPos.X);
+            int py = (int)MathF.Round(vPos.Y);
             for (int i = 0; i < 4; i++)
             {
                 if (layout.GetQuickSlot(i).Contains(px, py))
@@ -595,8 +592,8 @@ using Client.Main.Helpers;
                 }
             }
 
-            int px = (int)vPos.X;
-            int py = (int)vPos.Y;
+            int px = (int)MathF.Round(vPos.X);
+            int py = (int)MathF.Round(vPos.Y);
             for (int i = 0; i < 4; i++)
             {
                 if (!layout.GetQuickSlot(i).Contains(px, py))
@@ -810,8 +807,10 @@ using Client.Main.Helpers;
 
             _cachedSlotTexture = CreateRoundedSlotTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
-            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 6.5f);
-            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 8.5f);
+            // At 2576x1191: large buttons (ATK/Skill/Chat) are ~119px -> 2.15 texels ~= 2px physical border;
+            // small buttons (Sword/Page/Lock) are ~83px -> 3.08 texels ~= 2px physical border.
+            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.2f);
+            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 3.1f);
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
             _cachedChatIconTexture = CreateChatIconTexture(device, IconTextureSize);
@@ -1084,11 +1083,11 @@ using Client.Main.Helpers;
 
         private static Texture2D CreateRoundedSlotTexture(GraphicsDevice device)
         {
-            const int size = 48;
-            const float radius = 10f;
-            const float borderWidth = 2f;
+            const int size = 92;
+            const float radius = 16f;
+            const float borderWidth = 5f;
             float half = (size - 1) * 0.5f;
-            float inner = half - radius;
+            float innerHalf = half - radius;
 
             var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
@@ -1096,8 +1095,8 @@ using Client.Main.Helpers;
             {
                 for (int x = 0; x < size; x++)
                 {
-                    float dx = MathF.Max(MathF.Abs(x - half) - inner, 0f);
-                    float dy = MathF.Max(MathF.Abs(y - half) - inner, 0f);
+                    float dx = MathF.Max(MathF.Abs(x - half) - innerHalf, 0f);
+                    float dy = MathF.Max(MathF.Abs(y - half) - innerHalf, 0f);
                     float dist = MathF.Sqrt(dx * dx + dy * dy);
                     float inside = Math.Clamp(radius - dist + 0.5f, 0f, 1f);
                     if (inside <= 0f)
@@ -1106,24 +1105,16 @@ using Client.Main.Helpers;
                         continue;
                     }
 
-                    float alpha;
-                    byte r, g, b;
-                    if (radius - dist <= borderWidth)
-                    {
-                        r = 212; g = 175; b = 85;
-                        alpha = inside * (200f / 255f);
-                    }
-                    else
-                    {
-                        r = 20; g = 22; b = 30;
-                        alpha = inside * (180f / 255f);
-                    }
+                    // Crisp 5px white rounded border over black fill (premultiplied alpha).
+                    float borderMask = Math.Clamp(borderWidth - (radius - dist) + 0.5f, 0f, 1f);
+                    const float fillA = 215f / 255f;
+                    const float borderA = 1f;
 
-                    pixels[y * size + x] = new Color(
-                        (byte)(r * alpha),
-                        (byte)(g * alpha),
-                        (byte)(b * alpha),
-                        (byte)(alpha * 255f));
+                    float outA = (borderA * borderMask + fillA * (1f - borderMask)) * inside;
+                    float outRgb = (borderA * borderMask) * inside; // fill RGB is 0 (black), border RGB is 1 (white)
+                    byte rgb = (byte)Math.Clamp(MathF.Round(outRgb * 255f), 0f, 255f);
+                    byte a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
+                    pixels[y * size + x] = new Color(rgb, rgb, rgb, a);
                 }
             }
 
@@ -1378,8 +1369,8 @@ using Client.Main.Helpers;
                 }
                 else if (pixel != null)
                 {
-                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : BtnFillNormal);
-                    UiDrawHelper.DrawBorder(sb, rect, BtnBorderGold, 1);
+                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (215f / 255f));
+                    UiDrawHelper.DrawBorder(sb, rect, Color.White, 3);
                 }
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
@@ -1442,18 +1433,18 @@ using Client.Main.Helpers;
                 }
             }
 
-            // Large ATK button (10% H)
+            // Large ATK button (10% H, thin ~2px gray ring)
             float atkLabelScale = 0.45f * (layout.Atk.RadiusY / 48f);
-            DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, BtnBorderGold, useThickRing: true);
+            DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
             DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
 
-            // 4 Skill buttons (10% H) arranged in an arc left and above ATK
+            // 4 Skill buttons (10% H, thin ~2px gray ring) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
                 CircleButton skBtn = layout.GetSkill(i);
                 bool activeSkill = _activeSkillTouchIds[i] != null;
                 float skScale = skBtn.RadiusY / 25f;
-                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, activeSkill ? BtnBorderGold : BtnBorderSkill, useThickRing: false);
+                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, activeSkill ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
                 string sLabel = _skillSlotLabels[i];
                 if (string.IsNullOrEmpty(sLabel))
                     DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, 0.52f * skScale, -1f);
@@ -1461,26 +1452,26 @@ using Client.Main.Helpers;
                     DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f * skScale);
             }
 
-            // Sword button (7% H) to the right of ATK
+            // Sword button (7% H, thin ~2px gray ring) to the right of ATK
             bool swordActive = _activeSwordTouchId != null;
-            DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
+            DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
             DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.64f, swordActive ? IconColorPressed : IconColorNormal);
 
             // Page toggle button (7% H, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
             float pageScale = layout.PageToggle.RadiusY / 22f;
-            DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
+            DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
             DrawCenteredLabel(sb, font, in layout.PageToggle, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, 0.34f * pageScale);
 
             // Target lock button (7% H, crosshair icon) in bottom-right corner
             Color lockFill = _targetLockActive ? BtnFillLockActive : BtnFillNormal;
-            Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGold;
+            Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGray;
             DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
             DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.64f, _targetLockActive ? IconColorPressed : IconColorNormal);
 
-            // Circular chat button on the right side of the bottom-center chat log
+            // Circular chat button (9% H) on the right side of the bottom-center chat log
             bool chatPressedOrActive = _activeChatTouchId != null || _chatActive;
-            DrawRoundButton(sb, in layout.Chat, chatPressedOrActive ? BtnFillPressed : BtnFillNormal, BtnBorderGold, useThickRing: false);
+            DrawRoundButton(sb, in layout.Chat, chatPressedOrActive ? BtnFillPressed : BtnFillNormal, chatPressedOrActive ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
             DrawCenteredIcon(sb, _cachedChatIconTexture, in layout.Chat, 0.60f, chatPressedOrActive ? IconColorPressed : IconColorNormal);
         }
     }

@@ -18,6 +18,11 @@ namespace Client.Main.Objects
     {
         protected override bool RequiresPerFrameAnimation => true;
 
+        public override float VisualScaleMultiplier =>
+            Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform
+                ? Client.Main.Controls.UI.Mobile.MobileHudMetrics.WalkerVisualScale
+                : 1f;
+
         // Fields: rotation and movement
         private Vector3 _targetAngle;
         private Direction _direction;

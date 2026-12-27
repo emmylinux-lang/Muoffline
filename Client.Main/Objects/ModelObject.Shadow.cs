@@ -36,7 +36,7 @@ namespace Client.Main.Objects
                     if (!parentModel.TryGetShadowMatrix(out Matrix parentShadowWorld))
                         return false;
 
-                    Matrix localMatrix = Matrix.CreateScale(Scale) *
+                    Matrix localMatrix = Matrix.CreateScale(EffectiveScale) *
                                          Matrix.CreateFromQuaternion(MathUtils.AngleQuaternion(Angle)) *
                                          Matrix.CreateTranslation(Position);
 

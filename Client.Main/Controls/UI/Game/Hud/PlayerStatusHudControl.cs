@@ -132,16 +132,15 @@ namespace Client.Main.Controls.UI.Game.Hud
         }
 
         /// <summary>
-        /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile (15% screen width, inside safe area)
-        /// with extra vertical headroom so all 3 resource bars remain tall and readable.
+        /// Computes the virtual-space bounding rectangle for PlayerStatusHudControl on mobile
+        /// (610x125 on a 2576x1191 reference screen, inside safe area).
         /// </summary>
         public static Rectangle ComputeMobileBounds(Point virtualSize)
         {
             Vector2 viewSize = virtualSize.ToVector2();
             Mobile.MobileHudMetrics.SafeInsets safe = Mobile.MobileHudMetrics.GetSafeInsets(viewSize);
             int width = Math.Max(148, (int)MathF.Round(viewSize.X * Mobile.MobileHudMetrics.StatusHudWidthRatio));
-            float scale = width / (float)HUD_WIDTH;
-            int height = Math.Max(58, (int)MathF.Round(HUD_HEIGHT * scale * 1.12f));
+            int height = Math.Max(52, (int)MathF.Round(viewSize.Y * Mobile.MobileHudMetrics.StatusHudHeightRatio));
             return new Rectangle(
                 (int)MathF.Round(safe.Left),
                 (int)MathF.Round(safe.Top),

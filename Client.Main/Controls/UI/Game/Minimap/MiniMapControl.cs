@@ -160,7 +160,7 @@ namespace Client.Main.Controls.UI.Game
         }
 
         /// <summary>
-        /// Computes full virtual-space layout for the docked mobile minimap (8% screen width, inside safe area)
+        /// Computes full virtual-space layout for the docked mobile minimap (315px wide on 2576x1191, inside safe area)
         /// including header above and +/- zoom buttons below.
         /// </summary>
         public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize)

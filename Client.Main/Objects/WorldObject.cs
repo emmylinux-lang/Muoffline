@@ -104,7 +104,13 @@ namespace Client.Main.Objects
         public Vector3 TotalAngle { get => (Parent?.TotalAngle ?? Vector3.Zero) + Angle; }
 
         public float Scale { get => _scale; set { if (_scale != value) { if (_scale != value) { _scale = value; OnScaleChanged(); } } } }
-        public float TotalScale { get => (Parent?.Scale ?? 1f) * Scale; }
+        /// <summary>
+        /// Additional visual scale multiplier applied on top of <see cref="Scale"/>
+        /// without being overwritten by subclass constructors or loaders.
+        /// </summary>
+        public virtual float VisualScaleMultiplier => 1f;
+        public float EffectiveScale => Scale * VisualScaleMultiplier;
+        public float TotalScale { get => (Parent?.EffectiveScale ?? 1f) * EffectiveScale; }
         public Matrix WorldPosition { get => _worldPosition; set { if (_worldPosition != value) { _worldPosition = value; OnWorldPositionChanged(); } } }
         public bool Interactive { get => _interactive; set { _interactive = value; } }
         public Vector3 Light { get; set; } = new Vector3(0f, 0f, 0f);
@@ -472,7 +478,7 @@ namespace Client.Main.Objects
                 return;
             }
 
-            Matrix localMatrix = Matrix.CreateScale(Scale)
+            Matrix localMatrix = Matrix.CreateScale(EffectiveScale)
                 * Matrix.CreateFromQuaternion(MathUtils.AngleQuaternion(Angle))
                 * Matrix.CreateTranslation(Position);
 

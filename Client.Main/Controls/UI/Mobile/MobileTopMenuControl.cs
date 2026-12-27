@@ -19,15 +19,12 @@ namespace Client.Main.Controls.UI.Mobile
     public sealed class MobileTopMenuControl : GameControl
     {
         private const int ButtonCount = 5;
-        private const int DefaultButtonWidth = 54;
-        private const int DefaultButtonHeight = 52;
-        private const int MinButtonWidth = 34;
-        private const int MinButtonHeight = 38;
+        private const int MinButtonSize = 30;
         private const int DefaultButtonGap = 6;
         private const int GapToMiniMap = 10;
         private const int GapFromHpHud = 8;
         private const int TopMargin = MiniMapControl.MOBILE_MARGIN_TOP;
-        private const int SlotTextureSize = 48;
+        private const int SlotTextureSize = 87;
         private const int IconTextureSize = 64;
 
         private const int IndexMail = 0;
@@ -45,17 +42,15 @@ namespace Client.Main.Controls.UI.Mobile
             "Túi"
         };
 
-        // Precomputed theme colors matching MobileHudControl & PlayerStatusHudControl.
-        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(20, 24, 34, 205);
-        private static readonly Color BtnFillActive = Color.FromNonPremultiplied(212, 175, 85, 225);
-        private static readonly Color BtnBorderGold = Color.FromNonPremultiplied(212, 175, 85, 225);
-        private static readonly Color BtnBorderDim = Color.FromNonPremultiplied(145, 130, 96, 185);
-        private static readonly Color IconColorReady = Color.FromNonPremultiplied(245, 238, 220, 245);
-        private static readonly Color IconColorPlaceholder = Color.FromNonPremultiplied(198, 198, 208, 210);
-        private static readonly Color IconColorActive = Color.FromNonPremultiplied(255, 255, 255, 255);
-        private static readonly Color LabelColorReady = Color.FromNonPremultiplied(250, 240, 210, 250);
-        private static readonly Color LabelColorPlaceholder = Color.FromNonPremultiplied(215, 215, 222, 235);
-        private static readonly Color LabelColorActive = Color.FromNonPremultiplied(255, 255, 255, 255);
+        // Black fill, gold icon & label, thin gray border (no thick gold border).
+        private static readonly Color BtnFillNormal = Color.FromNonPremultiplied(0, 0, 0, 210);
+        private static readonly Color BtnFillActive = Color.FromNonPremultiplied(48, 38, 12, 230);
+        private static readonly Color BtnBorderNormal = Color.FromNonPremultiplied(145, 145, 145, 170);
+        private static readonly Color BtnBorderActive = Color.FromNonPremultiplied(212, 175, 85, 210);
+        private static readonly Color IconColorGold = Color.FromNonPremultiplied(238, 198, 92, 255);
+        private static readonly Color IconColorActive = Color.FromNonPremultiplied(255, 226, 132, 255);
+        private static readonly Color LabelColorGold = Color.FromNonPremultiplied(238, 198, 92, 255);
+        private static readonly Color LabelColorActive = Color.FromNonPremultiplied(255, 226, 132, 255);
 
         private static Texture2D _cachedSlotFill;
         private static Texture2D _cachedSlotBorder;
@@ -125,15 +120,16 @@ namespace Client.Main.Controls.UI.Mobile
 
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
             int gap = Math.Max(3, (int)MathF.Round(DefaultButtonGap * y2x));
-            int btnH = Math.Clamp((int)MathF.Round(viewSize.Y * 0.072f), MinButtonHeight, DefaultButtonHeight);
-            int btnW = Math.Clamp((int)MathF.Round(DefaultButtonWidth * y2x * (btnH / (float)DefaultButtonHeight)), MinButtonWidth, DefaultButtonWidth + 8);
+            Vector2 btnSize = MobileHudMetrics.SquareSizeFromHeightRatio(viewSize, MobileHudMetrics.MenuButtonSizeHeightRatio);
+            int btnH = Math.Max(MinButtonSize, (int)MathF.Round(btnSize.Y));
+            int btnW = Math.Max(MinButtonSize, (int)MathF.Round(btnSize.X));
             int requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
 
             if (availWidth < requiredWidth && availWidth > 0)
             {
                 gap = Math.Max(2, availWidth / 40);
                 btnW = Math.Clamp((availWidth - (ButtonCount - 1) * gap) / ButtonCount, 28, btnW);
-                btnH = Math.Clamp((int)MathF.Round(btnW * 0.96f / y2x), MinButtonHeight, DefaultButtonHeight);
+                btnH = Math.Max(MinButtonSize, (int)MathF.Round(btnW / y2x));
                 requiredWidth = ButtonCount * btnW + (ButtonCount - 1) * gap;
             }
 
@@ -287,19 +283,14 @@ namespace Client.Main.Controls.UI.Mobile
             for (int i = 0; i < ButtonCount; i++)
             {
                 Rectangle rect = layout.GetButton(i);
-                bool hasWindow = i == IndexSettings || i == IndexInventory;
                 bool active = _wasPressed[i]
                     || (i == IndexSettings && SettingsActive)
                     || (i == IndexInventory && InventoryActive);
 
                 Color fill = active ? BtnFillActive : BtnFillNormal;
-                Color border = active || hasWindow ? BtnBorderGold : BtnBorderDim;
-                Color iconColor = active
-                    ? IconColorActive
-                    : (hasWindow ? IconColorReady : IconColorPlaceholder);
-                Color labelColor = active
-                    ? LabelColorActive
-                    : (hasWindow ? LabelColorReady : LabelColorPlaceholder);
+                Color border = active ? BtnBorderActive : BtnBorderNormal;
+                Color iconColor = active ? IconColorActive : IconColorGold;
+                Color labelColor = active ? LabelColorActive : LabelColorGold;
 
                 if (_cachedSlotFill != null && _cachedSlotBorder != null)
                 {
@@ -395,8 +386,8 @@ namespace Client.Main.Controls.UI.Mobile
             _cachedSettingsIcon?.Dispose();
             _cachedInventoryIcon?.Dispose();
 
-            _cachedSlotFill = CreateRoundedRectFillTexture(device, SlotTextureSize, 8f);
-            _cachedSlotBorder = CreateRoundedRectBorderTexture(device, SlotTextureSize, 8f, 1.8f);
+            _cachedSlotFill = CreateRoundedRectFillTexture(device, SlotTextureSize, 12f);
+            _cachedSlotBorder = CreateRoundedRectBorderTexture(device, SlotTextureSize, 12f, 1.8f);
             _cachedMailIcon = CreateMailIconTexture(device, IconTextureSize);
             _cachedGuildIcon = CreateGuildShieldIconTexture(device, IconTextureSize);
             _cachedShopIcon = CreateShopIconTexture(device, IconTextureSize);

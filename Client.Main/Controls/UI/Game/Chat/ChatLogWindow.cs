@@ -37,8 +37,8 @@ namespace Client.Main.Controls.UI
 
         private static readonly Color MobileHeaderFill = Color.FromNonPremultiplied(16, 20, 28, 195);
         private static readonly Color MobileBgFill = Color.FromNonPremultiplied(10, 12, 18, 140);
-        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(212, 175, 85, 130);
-        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(212, 175, 85, 70);
+        private static readonly Color MobileBorderColor = Color.FromNonPremultiplied(145, 145, 145, 120);
+        private static readonly Color MobileDividerColor = Color.FromNonPremultiplied(145, 145, 145, 70);
         private static readonly Color MobileHeaderTextColor = Color.FromNonPremultiplied(228, 202, 132, 235);
         private static readonly Color MobileToggleIconColor = Color.FromNonPremultiplied(245, 238, 220, 240);
         private static readonly Color MobileUnreadDotColor = Color.FromNonPremultiplied(235, 192, 72, 255);

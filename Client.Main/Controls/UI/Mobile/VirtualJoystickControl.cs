@@ -19,8 +19,8 @@ namespace Client.Main.Controls.UI.Mobile
         private const float DeadZone = 0.13f;
         private const float KnobSizeRatio = 30f / 78f;
 
-        private const int BaseTextureSize = 192;
-        private const int KnobTextureSize = 84;
+        private const int BaseTextureSize = 430;
+        private const int KnobTextureSize = 164;
 
         public readonly struct JoystickLayout
         {
@@ -82,7 +82,7 @@ namespace Client.Main.Controls.UI.Mobile
 
         /// <summary>
         /// Single source of truth for joystick rendering, hit-testing, and anchoring adjacent HUD elements.
-        /// Diameter is 26% of screen height, aspect-corrected so it remains circular under Stretch scaling.
+        /// Diameter is 430px on a 2576x1191 reference screen, aspect-corrected so it remains circular under Stretch scaling.
         /// </summary>
         public static JoystickLayout ComputeLayout(Vector2 viewSize)
         {
@@ -375,7 +375,6 @@ namespace Client.Main.Controls.UI.Mobile
             Vector2 center = layout.Center;
 
             bool active = IsActive;
-            float baseAlpha = active ? 0.90f : 0.62f;
             var baseRect = new Rectangle(
                 (int)MathF.Round(center.X - layout.RadiusX),
                 (int)MathF.Round(center.Y - layout.RadiusY),
@@ -389,8 +388,8 @@ namespace Client.Main.Controls.UI.Mobile
                 (int)MathF.Round(layout.KnobRadiusX * 2f),
                 (int)MathF.Round(layout.KnobRadiusY * 2f));
 
-            sb.Draw(_cachedBaseTexture, baseRect, Color.White * baseAlpha);
-            sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 0.95f : 0.78f));
+            sb.Draw(_cachedBaseTexture, baseRect, Color.White);
+            sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.85f));
         }
 
         private static void EnsureTextures(GraphicsDevice device)
@@ -416,8 +415,8 @@ namespace Client.Main.Controls.UI.Mobile
             var pixels = new Color[size * size];
 
             float half = (size - 1) * 0.5f;
-            float outerR = size * 0.48f;
-            float ringThickness = size * 0.025f;
+            float outerR = half - 1.5f;
+            const float ringThickness = 2.0f;
 
             for (int y = 0; y < size; y++)
             {
@@ -434,35 +433,42 @@ namespace Client.Main.Controls.UI.Mobile
                     }
 
                     // Soft anti-aliased outer edge
-                    float edgeAlpha = Math.Clamp(outerR + 1.0f - dist, 0f, 1f);
+                    float edgeAlpha = Math.Clamp(outerR + 0.75f - dist, 0f, 1f);
 
-                    // Translucent dark circle fill
-                    float fillA = 0.40f * edgeAlpha;
-                    byte r = 18;
-                    byte g = 20;
-                    byte b = 26;
-                    byte a = (byte)(fillA * 255f);
+                    // Black fill at alpha 0.5 (premultiplied RGB = 0)
+                    float fillA = 0.50f * edgeAlpha;
+                    byte r = 0;
+                    byte g = 0;
+                    byte b = 0;
+                    byte a = (byte)MathF.Round(fillA * 255f);
 
-                    // Crisp outer border ring (warm subtle gold/slate)
-                    if (dist >= outerR - ringThickness)
+                    // Crisp 2px neutral gray outer ring
+                    float innerRingR = outerR - ringThickness;
+                    float ringAlpha = Math.Clamp(dist - innerRingR + 0.5f, 0f, 1f) * edgeAlpha;
+                    if (ringAlpha > 0f)
                     {
-                        float ringFactor = 1f - Math.Clamp((outerR - dist) / ringThickness, 0f, 1f);
-                        r = (byte)MathHelper.Lerp(180f, 212f, ringFactor);
-                        g = (byte)MathHelper.Lerp(155f, 175f, ringFactor);
-                        b = (byte)MathHelper.Lerp(95f, 85f, ringFactor);
-                        a = (byte)(Math.Clamp(0.70f * edgeAlpha, 0f, 1f) * 255f);
+                        const float ringGray = 160f;
+                        const float ringTargetA = 0.85f;
+                        float outA = ringTargetA * ringAlpha + fillA * (1f - ringAlpha);
+                        float premulGray = ringGray * ringTargetA * ringAlpha;
+                        r = (byte)Math.Clamp(premulGray, 0f, 255f);
+                        g = r;
+                        b = r;
+                        a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
                     }
                     else
                     {
-                        // Four subtle directional arrow triangles inside the ring
+                        // Four subtle neutral gray directional arrow triangles inside the ring
                         float normX = dx / outerR;
                         float normY = dy / outerR;
                         if (IsInsideDirectionArrow(normX, normY))
                         {
-                            r = 228;
-                            g = 202;
-                            b = 132;
-                            a = (byte)(0.68f * 255f);
+                            const float arrowA = 0.55f;
+                            byte v = (byte)MathF.Round(190f * arrowA);
+                            r = v;
+                            g = v;
+                            b = v;
+                            a = (byte)MathF.Round(arrowA * 255f);
                         }
                     }
 
@@ -514,8 +520,8 @@ namespace Client.Main.Controls.UI.Mobile
             var pixels = new Color[size * size];
 
             float half = (size - 1) * 0.5f;
-            float radius = size * 0.46f;
-            float border = size * 0.055f;
+            float radius = half - 1.5f;
+            float border = 2.5f;
 
             for (int y = 0; y < size; y++)
             {
@@ -531,28 +537,26 @@ namespace Client.Main.Controls.UI.Mobile
                         continue;
                     }
 
-                    float edgeAlpha = Math.Clamp(radius + 1.0f - dist, 0f, 1f);
+                    float edgeAlpha = Math.Clamp(radius + 0.75f - dist, 0f, 1f);
                     float radial = Math.Clamp(dist / radius, 0f, 1f);
 
-                    if (dist >= radius - border)
-                    {
-                        // Warm gold knob rim
-                        pixels[y * size + x] = new Color(
-                            (byte)212,
-                            (byte)175,
-                            (byte)85,
-                            (byte)(0.92f * edgeAlpha * 255f));
-                    }
-                    else
-                    {
-                        // Soft raised inner disc
-                        float shade = 1f - radial * 0.35f;
-                        byte r = (byte)(235f * shade);
-                        byte g = (byte)(228f * shade);
-                        byte b = (byte)(210f * shade);
-                        byte a = (byte)(0.78f * edgeAlpha * 255f);
-                        pixels[y * size + x] = new Color(r, g, b, a);
-                    }
+                    float innerBorderR = radius - border;
+                    float borderAlpha = Math.Clamp(dist - innerBorderR + 0.5f, 0f, 1f);
+
+                    // Soft neutral raised inner disc
+                    float shade = 1f - radial * 0.30f;
+                    float fillA = 0.65f;
+                    float fillRgb = 215f * shade * fillA;
+
+                    // Thin gray knob rim (blended cleanly at inner border edge)
+                    float rimA = 0.85f * borderAlpha;
+                    float rimRgb = 175f * rimA;
+
+                    float outA = (rimA + fillA * (1f - borderAlpha)) * edgeAlpha;
+                    float outRgb = (rimRgb + fillRgb * (1f - borderAlpha)) * edgeAlpha;
+                    byte rgb = (byte)Math.Clamp(MathF.Round(outRgb), 0f, 255f);
+                    byte a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
+                    pixels[y * size + x] = new Color(rgb, rgb, rgb, a);
                 }
             }
 

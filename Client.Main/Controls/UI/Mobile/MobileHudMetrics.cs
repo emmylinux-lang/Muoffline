@@ -11,16 +11,26 @@ namespace Client.Main.Controls.UI.Mobile
     /// </summary>
     public static class MobileHudMetrics
     {
-        // Proportional sizing ratios requested for landscape mobile HUD.
-        public const float JoystickDiameterHeightRatio = 0.26f;
+        // Reference landscape design dimensions: 2576 x 1191.
+        public const float ReferenceWidth = 2576f;
+        public const float ReferenceHeight = 1191f;
+
+        // Proportional sizing ratios derived from reference 2576x1191 measurements.
+        public const float JoystickDiameterHeightRatio = 430f / ReferenceHeight;
         public const float AtkDiameterHeightRatio = 0.10f;
         public const float SkillDiameterHeightRatio = 0.10f;
         public const float UtilityButtonDiameterHeightRatio = 0.07f;
-        public const float QuickSlotSizeHeightRatio = 0.07f;
-        public const float StatusHudWidthRatio = 0.15f;
-        public const float MiniMapWidthRatio = 0.08f;
-        public const float ChatWidthRatio = 0.21f;
-        public const float ChatHeightRatio = 0.17f;
+        public const float QuickSlotSizeHeightRatio = 92f / ReferenceHeight;
+        public const float QuickSlotSpacingHeightRatio = 29f / ReferenceHeight;
+        public const float StatusHudWidthRatio = 610f / ReferenceWidth;
+        public const float StatusHudHeightRatio = 125f / ReferenceHeight;
+        public const float MiniMapWidthRatio = 315f / ReferenceWidth;
+        public const float ChatWidthRatio = 860f / ReferenceWidth;
+        public const float ChatHeightRatio = 290f / ReferenceHeight;
+        public const float MenuButtonSizeHeightRatio = 87f / ReferenceHeight;
+
+        // Visual model scale multiplier for players, monsters, and humanoid NPCs on mobile.
+        public const float WalkerVisualScale = 1.25f;
 
         // Minimum landscape safe-area margins as fractions of screen size (used when TitleSafeArea is full-screen).
         private const float MinSafeLeftWidthRatio = 0.04f;
