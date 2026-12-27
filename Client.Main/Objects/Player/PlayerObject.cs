@@ -88,6 +88,7 @@ namespace Client.Main.Objects.Player
         private float _footstepTimer;
 
         // Movement speed/run state (mirrors SourceMain 5.2 behavior)
+        private const float BaseAnimationSpeed = 25f;
         private float _runFrames;
         private const float RunActivationFrames = 40f;
         private const float FenrirRunDelayFrames = 20f;
@@ -212,7 +213,7 @@ namespace Client.Main.Objects.Player
             Interactive = true;
 
             Scale = 0.85f;
-            AnimationSpeed = 25f;
+            AnimationSpeed = BaseAnimationSpeed;
             CurrentAction = PlayerAction.PlayerStopMale;
             _characterClass = CharacterClassNumber.DarkWizard;
             _isFemale = PlayerActionMapper.IsCharacterFemale(_characterClass);
@@ -1134,41 +1135,23 @@ namespace Client.Main.Objects.Player
             await EnsureHelmHeadVisibleAsync();
         }
 
-        private float[] _baseActionPlaySpeeds;
-
         private void SetActionSpeed(PlayerAction action, float speed)
         {
             int idx = (int)action;
             if (Model?.Actions is { Length: > 0 } actions && idx >= 0 && idx < actions.Length)
             {
-                if (_baseActionPlaySpeeds == null || _baseActionPlaySpeeds.Length != actions.Length)
-                    _baseActionPlaySpeeds = new float[actions.Length];
-
-                _baseActionPlaySpeeds[idx] = speed;
                 actions[idx].PlaySpeed = speed;
             }
         }
 
-        private void SyncLocomotionPlaySpeed(PlayerAction action)
+        private void SyncLocomotionAnimationSpeed()
         {
-            int idx = (int)action;
-            if (Model?.Actions is not { Length: > 0 } actions || idx < 0 || idx >= actions.Length)
-                return;
-
-            var target = actions[idx];
-            if (target == null)
-                return;
-
-            float baseSpeed = (_baseActionPlaySpeeds != null && idx < _baseActionPlaySpeeds.Length && _baseActionPlaySpeeds[idx] > 0f)
-                ? _baseActionPlaySpeeds[idx]
-                : (target.PlaySpeed > 0f ? target.PlaySpeed : 0.34f);
-
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
             float speedRatio = Constants.MOVE_SPEED > 0.001f
                 ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.25f, 2.0f)
                 : 1f;
 
-            target.PlaySpeed = Math.Clamp(baseSpeed * speedRatio, 0.10f, 0.90f);
+            AnimationSpeed = BaseAnimationSpeed * speedRatio;
         }
 
         private void SetActionSpeedRange(PlayerAction start, PlayerAction end, float speed)
@@ -2768,36 +2751,42 @@ namespace Client.Main.Objects.Player
                 if (!IsOneShotPlaying && CurrentAction != desired)
                     PlayAction((ushort)desired);
                 if (!IsOneShotPlaying)
-                    SyncLocomotionPlaySpeed(desired);
+                    SyncLocomotionAnimationSpeed();
+                else
+                    AnimationSpeed = BaseAnimationSpeed;
                 PlayFootstepSound(world, gameTime);
             }
-            else if (!IsOneShotPlaying)
+            else
             {
-                PlayerAction idleAction;
-                if (relaxedSafeZone)
+                AnimationSpeed = BaseAnimationSpeed;
+                if (!IsOneShotPlaying)
                 {
-                    idleAction = GetRelaxedIdleAction();
-                }
-                else if (_isRiding)
-                {
-                    // Use riding idle animation when mounted
-                    idleAction = GetRidingIdleAction(weapons);
-                    // Sync vehicle animation
-                    Vehicle?.SetRiderAnimation(isMoving: false);
-                }
-                else if (world.WorldIndex == 8 && !isInSafeZone)
-                {
-                    idleAction = weapons.PrimaryKind == WeaponKind.Crossbow
-                        ? PlayerAction.PlayerStopFlyCrossbow
-                        : PlayerAction.PlayerStopFly;
-                }
-                else
-                {
-                    idleAction = GetIdleAction(mode, weapons, isInSafeZone, isInChaosCastle);
-                }
+                    PlayerAction idleAction;
+                    if (relaxedSafeZone)
+                    {
+                        idleAction = GetRelaxedIdleAction();
+                    }
+                    else if (_isRiding)
+                    {
+                        // Use riding idle animation when mounted
+                        idleAction = GetRidingIdleAction(weapons);
+                        // Sync vehicle animation
+                        Vehicle?.SetRiderAnimation(isMoving: false);
+                    }
+                    else if (world.WorldIndex == 8 && !isInSafeZone)
+                    {
+                        idleAction = weapons.PrimaryKind == WeaponKind.Crossbow
+                            ? PlayerAction.PlayerStopFlyCrossbow
+                            : PlayerAction.PlayerStopFly;
+                    }
+                    else
+                    {
+                        idleAction = GetIdleAction(mode, weapons, isInSafeZone, isInChaosCastle);
+                    }
 
-                if (CurrentAction != idleAction)
-                    PlayAction((ushort)idleAction);
+                    if (CurrentAction != idleAction)
+                        PlayAction((ushort)idleAction);
+                }
             }
         }
 
