@@ -37,12 +37,21 @@ namespace Client.Main.Core
 
         public bool IsRunning => _isRunning;
         public List<OfflineMonsterInfo> Monsters { get; } = new();
+        public event Action<string> SystemMessageEmitted;
 
         public OfflineWorldService(OfflineSaveService saveService, ILoggerFactory loggerFactory = null)
         {
             _saveService = saveService ?? throw new ArgumentNullException(nameof(saveService));
             _logger = loggerFactory?.CreateLogger<OfflineWorldService>();
             _simulationTimer = new Timer(OnSimulationTick, null, Timeout.Infinite, Timeout.Infinite);
+        }
+
+        private void EmitSystemMessage(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            SystemMessageEmitted?.Invoke(message);
         }
 
         public void Start()
@@ -183,7 +192,7 @@ namespace Client.Main.Core
                             target.RespawnTick = now + _rand.Next(5000, 10001);
 
                             ulong expGain = target.BaseExperience * 10;
-                            AddExperience(c, expGain);
+                            AddExperience(c, expGain, target.Name);
                             ProcessDrop(c, target);
 
                             _saveService.MarkDirty();
@@ -251,9 +260,15 @@ namespace Client.Main.Core
         }
 
 
-        private void AddExperience(OfflineCharacterData c, ulong exp)
+        private void AddExperience(OfflineCharacterData c, ulong exp, string sourceName = null)
         {
             c.Experience += exp;
+            if (exp > 0)
+            {
+                string src = string.IsNullOrWhiteSpace(sourceName) ? string.Empty : $" ({sourceName})";
+                EmitSystemMessage($"Nhận được +{exp:N0} EXP{src}.");
+            }
+
             while (c.Experience >= c.ExperienceForNextLevel && c.Level < 400)
             {
                 c.Experience -= c.ExperienceForNextLevel;
@@ -267,6 +282,7 @@ namespace Client.Main.Core
                 c.CurrentMana = c.MaximumMana;
 
                 _logger?.LogInformation("Character {Name} leveled up to Level {Level}!", c.Name, c.Level);
+                EmitSystemMessage($"Lên cấp {c.Level}! (+5 điểm tiềm năng)");
             }
         }
 
@@ -277,16 +293,19 @@ namespace Client.Main.Core
             {
                 uint zenAmount = (uint)(500 + monster.MonsterId * 200 + _rand.Next(1000));
                 c.Zen += zenAmount;
+                EmitSystemMessage($"Nhặt được {zenAmount:N0} Zen.");
             }
             else if (roll < 85)
             {
                 if (_rand.Next(2) == 0)
                 {
-                    TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(GetNextAvailableInventorySlot(c), 3));
+                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(GetNextAvailableInventorySlot(c), 3)))
+                        EmitSystemMessage("Nhặt được Bình Máu (x3).");
                 }
                 else
                 {
-                    TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(GetNextAvailableInventorySlot(c)));
+                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(GetNextAvailableInventorySlot(c))))
+                        EmitSystemMessage("Nhặt được Short Sword.");
                 }
             }
             else
@@ -294,7 +313,18 @@ namespace Client.Main.Core
                 short[] jewelNumbers = { 13, 14, 15, 16 };
                 short jewelNum = jewelNumbers[_rand.Next(jewelNumbers.Length)];
                 var jewelItem = OfflineItemCodec.CreateItem(GetNextAvailableInventorySlot(c), group: 12, number: jewelNum, level: 0, durability: 1);
-                TryAddInventoryItem(c, jewelItem);
+                if (TryAddInventoryItem(c, jewelItem))
+                {
+                    string jewelName = jewelNum switch
+                    {
+                        13 => "Jewel of Bless",
+                        14 => "Jewel of Soul",
+                        15 => "Jewel of Chaos",
+                        16 => "Jewel of Life",
+                        _ => "Jewel"
+                    };
+                    EmitSystemMessage($"Nhặt được {jewelName}.");
+                }
             }
         }
 
@@ -319,14 +349,16 @@ namespace Client.Main.Core
             return OfflineItemCodec.InventoryStartSlot;
         }
 
-        private void TryAddInventoryItem(OfflineCharacterData c, OfflineItemData item)
+        private bool TryAddInventoryItem(OfflineCharacterData c, OfflineItemData item)
         {
-            if (item == null) return;
+            if (item == null) return false;
             c.InventoryItems ??= new List<OfflineItemData>();
             if (c.InventoryItems.Count < 32)
             {
                 c.InventoryItems.Add(item);
+                return true;
             }
+            return false;
         }
 
         private void UseHealingPotion(OfflineCharacterData c)

@@ -100,13 +100,19 @@ namespace Client.Main.Controls.UI.Game.Hud
         private bool _textSizesDirty = true;
 
         private const int PortraitCacheSize = 96;
+        private const int StaticHeadPortraitSize = 128;
+        private const double HeadCaptureRetryIntervalSeconds = 0.25;
         private static GraphicsDevice? _portraitCacheDevice;
         private static readonly System.Collections.Generic.Dictionary<int, Texture2D> _portraitCache = new();
+        private static readonly System.Collections.Generic.Dictionary<int, RenderTarget2D> _staticHeadPortraits = new();
+        private static readonly System.Collections.Generic.Dictionary<int, string> _lastHeadFailureReasons = new();
 
         private Texture2D? _portraitTexture;
         private GraphicsDevice? _portraitDevice;
         private CharacterClassNumber _lastClass;
         private bool _hasPortraitClass;
+        private double _nextHeadCaptureAttemptTime;
+        private bool _usingStaticHeadPortrait;
 
         private int? _activeAvatarTouchId;
         private bool _avatarPressed;
@@ -403,7 +409,7 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             _font ??= gm.Font;
             bool isMobile = Mobile.VirtualJoystickControl.IsSupportedPlatform;
-            EnsurePortraitTexture(gd, _characterState.Class);
+            EnsurePortraitTexture(gd, _characterState.Class, gameTime);
 
             if (_font != null && (_textSizesDirty || !ReferenceEquals(_cachedMeasureFont, _font)))
             {
@@ -618,34 +624,323 @@ namespace Client.Main.Controls.UI.Game.Hud
             sb.DrawString(_font, valueText, valuePos, Theme.TextWhite * Alpha, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
         }
 
-        private void EnsurePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass)
+        private void EnsurePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass, GameTime gameTime)
         {
-            if (_portraitTexture != null && !_portraitTexture.IsDisposed && _portraitDevice == gd && _hasPortraitClass && _lastClass == charClass)
+            ResetPortraitCacheIfDeviceChanged(gd);
+
+            int archetype = GetClassArchetype(charClass);
+            if (_portraitDevice != gd || !_hasPortraitClass || _lastClass != charClass)
+            {
+                _portraitDevice = gd;
+                _lastClass = charClass;
+                _hasPortraitClass = true;
+                _usingStaticHeadPortrait = false;
+                _nextHeadCaptureAttemptTime = 0;
+                _portraitTexture = null;
+            }
+
+            if (_staticHeadPortraits.TryGetValue(archetype, out var staticHead) && staticHead != null && !staticHead.IsDisposed)
+            {
+                _portraitTexture = staticHead;
+                _usingStaticHeadPortrait = true;
+                return;
+            }
+
+            double now = gameTime?.TotalGameTime.TotalSeconds ?? 0;
+            if (!_usingStaticHeadPortrait && now >= _nextHeadCaptureAttemptTime)
+            {
+                _nextHeadCaptureAttemptTime = now + HeadCaptureRetryIntervalSeconds;
+                var hero = (MuGame.Instance?.ActiveScene as GameScene)?.Hero;
+                var captured = TryCaptureStaticHeadPortrait(gd, hero, charClass);
+                if (captured != null)
+                {
+                    _portraitTexture = captured;
+                    _usingStaticHeadPortrait = true;
+                    return;
+                }
+            }
+
+            if (_portraitTexture == null || _portraitTexture.IsDisposed)
+            {
+                _portraitTexture = GetOrCreatePortraitTexture(gd, charClass, PortraitCacheSize);
+            }
+        }
+
+        private static void ResetPortraitCacheIfDeviceChanged(GraphicsDevice gd)
+        {
+            if (_portraitCacheDevice == gd)
                 return;
 
-            _portraitDevice = gd;
-            _lastClass = charClass;
-            _hasPortraitClass = true;
-            _portraitTexture = GetOrCreatePortraitTexture(gd, charClass, PortraitCacheSize);
+            foreach (var tex in _portraitCache.Values)
+            {
+                if (tex != null && !tex.IsDisposed)
+                    tex.Dispose();
+            }
+            _portraitCache.Clear();
+
+            foreach (var rt in _staticHeadPortraits.Values)
+            {
+                if (rt != null && !rt.IsDisposed)
+                    rt.Dispose();
+            }
+            _staticHeadPortraits.Clear();
+            _lastHeadFailureReasons.Clear();
+
+            _portraitCacheDevice = gd;
+        }
+
+        private static void LogPortraitFailure(int archetype, CharacterClassNumber charClass, string reason)
+        {
+            if (_lastHeadFailureReasons.TryGetValue(archetype, out var prev) && prev == reason)
+                return;
+
+            _lastHeadFailureReasons[archetype] = reason;
+            MuGame.DiagnosticLog?.Invoke($"[AvatarPortrait] Failed for {charClass} (archetype {archetype}): {reason}");
+        }
+
+        private static string DescribePart(string name, ModelObject? part)
+        {
+            if (part == null)
+                return $"{name}:null";
+
+            return $"{name}:(vis={part.Visible},hid={part.Hidden},mdl={part.Model != null},meshes={part.Model?.Meshes?.Length ?? 0},status={part.Status})";
+        }
+
+        private static RenderTarget2D? CreateHeadRenderTarget(GraphicsDevice gd, int size, int archetype, CharacterClassNumber charClass)
+        {
+            DepthFormat[] formats = { DepthFormat.Depth24, DepthFormat.Depth24Stencil8, DepthFormat.Depth16 };
+            Exception? lastEx = null;
+            for (int i = 0; i < formats.Length; i++)
+            {
+                try
+                {
+                    return new RenderTarget2D(gd, size, size, false, SurfaceFormat.Color, formats[i]);
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    LogPortraitFailure(archetype, charClass, $"RenderTarget2D({size}x{size}, {formats[i]}) threw {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
+            if (lastEx != null)
+            {
+                LogPortraitFailure(archetype, charClass, $"All RenderTarget2D depth formats failed: {lastEx.GetType().Name}: {lastEx.Message}");
+            }
+            return null;
+        }
+
+        private static RenderTarget2D? TryCaptureStaticHeadPortrait(GraphicsDevice gd, HeroObject? hero, CharacterClassNumber charClass)
+        {
+            int archetype = GetClassArchetype(charClass);
+            if (_staticHeadPortraits.TryGetValue(archetype, out var existing) && existing != null && !existing.IsDisposed)
+                return existing;
+
+            if (gd == null || gd.IsDisposed)
+            {
+                LogPortraitFailure(archetype, charClass, "GraphicsDevice is null or disposed.");
+                return null;
+            }
+
+            if (hero == null)
+            {
+                LogPortraitFailure(archetype, charClass, "Hero is null.");
+                return null;
+            }
+
+            if (hero.Status != GameControlStatus.Ready)
+            {
+                LogPortraitFailure(archetype, charClass, $"Hero status is {hero.Status} (waiting for Ready).");
+                return null;
+            }
+
+            if (hero.Model?.Meshes == null || hero.Model.Meshes.Length == 0)
+            {
+                LogPortraitFailure(archetype, charClass, "Hero model/meshes not loaded.");
+                return null;
+            }
+
+            var gm = GraphicsManager.Instance;
+            var alphaEffect = gm?.AlphaTestEffect3D;
+            var basicEffect = gm?.BasicEffect3D;
+            if (alphaEffect == null && basicEffect == null)
+            {
+                LogPortraitFailure(archetype, charClass, "AlphaTestEffect3D and BasicEffect3D are both null.");
+                return null;
+            }
+
+            float det = hero.WorldPosition.Determinant();
+            if (float.IsNaN(det) || float.IsInfinity(det) || MathF.Abs(det) < 1e-6f)
+            {
+                LogPortraitFailure(archetype, charClass, $"Hero.WorldPosition is not invertible (det={det}).");
+                return null;
+            }
+
+            var rt = CreateHeadRenderTarget(gd, StaticHeadPortraitSize, archetype, charClass);
+            if (rt == null)
+                return null;
+
+            var sb = gm?.Sprite;
+            var prevTargets = gd.GetRenderTargets();
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            var prevRaster = gd.RasterizerState;
+            var prevSampler = gd.SamplerStates[0];
+            Matrix prevAlphaW = alphaEffect != null ? alphaEffect.World : Matrix.Identity;
+            Matrix prevAlphaV = alphaEffect != null ? alphaEffect.View : Matrix.Identity;
+            Matrix prevAlphaP = alphaEffect != null ? alphaEffect.Projection : Matrix.Identity;
+            Matrix prevBasicW = basicEffect != null ? basicEffect.World : Matrix.Identity;
+            Matrix prevBasicV = basicEffect != null ? basicEffect.View : Matrix.Identity;
+            Matrix prevBasicP = basicEffect != null ? basicEffect.Projection : Matrix.Identity;
+
+            bool wasInBatch = SpriteBatchScope.BatchIsBegun;
+            if (wasInBatch && sb != null)
+            {
+                sb.End();
+            }
+
+            bool drawnAny = false;
+            Vector3 headLocal = new(0f, 0f, 130f);
+            bool drewHero = false, drewArmor = false, drewHelm = false, drewHelmMask = false;
+            Exception? renderException = null;
+
+            try
+            {
+                gd.SetRenderTarget(rt);
+                gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
+
+                var bones = hero.GetBoneTransforms();
+                int headIdx = hero.HeadBoneIndex;
+                if (bones != null && headIdx >= 0 && headIdx < bones.Length)
+                {
+                    Vector3 candidate = bones[headIdx].Translation;
+                    if (!float.IsNaN(candidate.X) && !float.IsNaN(candidate.Y) && !float.IsNaN(candidate.Z) &&
+                        !float.IsInfinity(candidate.X) && !float.IsInfinity(candidate.Y) && !float.IsInfinity(candidate.Z) &&
+                        candidate.LengthSquared() > 1f)
+                    {
+                        headLocal = candidate;
+                    }
+                }
+
+                Vector3 target = headLocal + new Vector3(0f, 0f, 8f);
+                const float dist = 108f;
+                Matrix view = Matrix.CreateLookAt(
+                    target + new Vector3(0f, -dist, 4f),
+                    target,
+                    Vector3.UnitZ);
+                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(26f), 1f, 10f, 600f);
+
+                if (alphaEffect != null)
+                {
+                    alphaEffect.View = view;
+                    alphaEffect.Projection = projection;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.View = view;
+                    basicEffect.Projection = projection;
+                }
+
+                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
+                drewHero = DrawPreviewPart(gd, alphaEffect, basicEffect, hero, invHeroWorld);
+                drewArmor = DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Armor, invHeroWorld);
+                drewHelm = DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Helm, invHeroWorld);
+                drewHelmMask = DrawPreviewPart(gd, alphaEffect, basicEffect, hero.HelmMask, invHeroWorld);
+                drawnAny = drewHero || drewArmor || drewHelm || drewHelmMask;
+            }
+            catch (Exception ex)
+            {
+                renderException = ex;
+                drawnAny = false;
+            }
+            finally
+            {
+                if (alphaEffect != null)
+                {
+                    alphaEffect.World = prevAlphaW;
+                    alphaEffect.View = prevAlphaV;
+                    alphaEffect.Projection = prevAlphaP;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.World = prevBasicW;
+                    basicEffect.View = prevBasicV;
+                    basicEffect.Projection = prevBasicP;
+                }
+
+                gd.SetRenderTargets(prevTargets);
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
+                gd.SamplerStates[0] = prevSampler;
+
+                if (wasInBatch && sb != null)
+                {
+                    sb.Begin(
+                        SpriteSortMode.Deferred,
+                        BlendState.AlphaBlend,
+                        SamplerState.LinearClamp,
+                        DepthStencilState.None,
+                        RasterizerState.CullNone,
+                        null,
+                        UiScaler.SpriteTransform);
+                }
+            }
+
+            if (renderException != null)
+            {
+                rt.Dispose();
+                LogPortraitFailure(archetype, charClass, $"3D head render threw {renderException.GetType().Name}: {renderException.Message}");
+                return null;
+            }
+
+            if (!drawnAny)
+            {
+                rt.Dispose();
+                LogPortraitFailure(
+                    archetype,
+                    charClass,
+                    $"DrawForPreview drew 0 meshes. headLocal={headLocal}, " +
+                    $"{DescribePart("hero", hero)}, {DescribePart("armor", hero.Armor)}, " +
+                    $"{DescribePart("helm", hero.Helm)}, {DescribePart("helmMask", hero.HelmMask)}");
+                return null;
+            }
+
+            _staticHeadPortraits[archetype] = rt;
+            _lastHeadFailureReasons.Remove(archetype);
+            MuGame.DiagnosticLog?.Invoke(
+                $"[AvatarPortrait] Cached static 3D head for {charClass} (archetype {archetype}, {StaticHeadPortraitSize}x{StaticHeadPortraitSize}), " +
+                $"headLocal={headLocal}, parts=(hero:{drewHero}, armor:{drewArmor}, helm:{drewHelm}, mask:{drewHelmMask})");
+            return rt;
+        }
+
+        private static bool DrawPreviewPart(
+            GraphicsDevice gd,
+            AlphaTestEffect? alphaEffect,
+            BasicEffect? basicEffect,
+            ModelObject? part,
+            in Matrix invHeroWorld)
+        {
+            if (part == null || part.Hidden || !part.Visible)
+                return false;
+
+            Matrix relWorld = part.WorldPosition * invHeroWorld;
+            return part.DrawForPreview(gd, alphaEffect, basicEffect, relWorld);
         }
 
         /// <summary>
         /// Returns a cached static portrait texture for the given class archetype (created once per GraphicsDevice).
+        /// Prefers the captured static 3D head portrait when available.
         /// </summary>
         internal static Texture2D GetOrCreatePortraitTexture(GraphicsDevice gd, CharacterClassNumber charClass, int size = PortraitCacheSize)
         {
-            if (_portraitCacheDevice != gd)
-            {
-                foreach (var tex in _portraitCache.Values)
-                {
-                    if (!tex.IsDisposed)
-                        tex.Dispose();
-                }
-                _portraitCache.Clear();
-                _portraitCacheDevice = gd;
-            }
+            ResetPortraitCacheIfDeviceChanged(gd);
 
             int archetype = GetClassArchetype(charClass);
+            if (_staticHeadPortraits.TryGetValue(archetype, out var staticHead) && staticHead != null && !staticHead.IsDisposed)
+                return staticHead;
+
             int key = (archetype << 16) | Math.Clamp(size, 16, 512);
             if (_portraitCache.TryGetValue(key, out var cached) && cached != null && !cached.IsDisposed)
                 return cached;

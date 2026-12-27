@@ -157,10 +157,12 @@ namespace Client.Main.Scenes
             {
                 _progressBar.Visible = false;
             }
-            _main.Visible = true;
+            _main.Visible = !Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform;
             _isChangingWorld = false;
 
             UpdateMapName();
+            string mapName = !string.IsNullOrWhiteSpace(_scene.World?.Name) ? _scene.World.Name : worldType.Name;
+            _chatLog?.AddMessage("System", $"Đã vào bản đồ {mapName}.", MessageType.System);
             _logger?.LogDebug($"GameScene.ChangeMap<{worldType.Name}>: ChangeMap completed.");
         }
 

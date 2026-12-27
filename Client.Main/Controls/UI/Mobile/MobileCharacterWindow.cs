@@ -1257,16 +1257,10 @@ namespace Client.Main.Controls.UI.Mobile
         private void EnsurePortrait(GraphicsDevice gd)
         {
             CharacterClassNumber cls = _lastClass;
-            if (_portraitTexture != null && !_portraitTexture.IsDisposed &&
-                _portraitDevice == gd && _hasPortrait && _lastPortraitClass == cls)
-            {
-                return;
-            }
-
             _portraitTexture = PlayerStatusHudControl.GetOrCreatePortraitTexture(gd, cls, 96);
             _portraitDevice = gd;
             _lastPortraitClass = cls;
-            _hasPortrait = true;
+            _hasPortrait = _portraitTexture != null && !_portraitTexture.IsDisposed;
         }
 
         private void EnsureStaticSurface(GraphicsDevice gd, Rectangle win)

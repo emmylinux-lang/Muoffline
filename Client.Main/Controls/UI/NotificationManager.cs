@@ -46,6 +46,61 @@ namespace Client.Main.Controls.UI
             AddNotificationInternal(text, color, (float)gameTime.TotalGameTime.TotalSeconds);
         }
 
+        /// <summary>
+        /// Displays a single-line transient notification keyed by <paramref name="key"/>.
+        /// Calling again with the same key refreshes the existing line and resets its timer without stacking.
+        /// </summary>
+        public void ShowTransientNotification(string key, string text, Color color, float lifetimeSeconds = 1.5f)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(key))
+                return;
+
+            lock (_sync)
+            {
+                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.75f);
+
+                FloatingText existing = null;
+                for (int i = _active.Count - 1; i >= 0; i--)
+                {
+                    var note = _active[i];
+                    if (note.Key == key)
+                    {
+                        if (existing == null && note.Status != GameControlStatus.Disposed)
+                        {
+                            existing = note;
+                        }
+                        else
+                        {
+                            note.Visible = false;
+                            if (Parent != null)
+                                Parent.Controls.Remove(note);
+                            _active.RemoveAt(i);
+                            note.Dispose();
+                        }
+                    }
+                }
+
+                if (existing != null)
+                {
+                    existing.Refresh(text, color, _latestTotalSeconds, lifetimeSeconds);
+                    existing.BringToFront();
+                    RecalculateStack();
+                    return;
+                }
+
+                var created = new FloatingText(text, color, _spawnCenter, _latestTotalSeconds, lifetimeSeconds, key);
+                _active.Insert(0, created);
+
+                if (Parent != null)
+                {
+                    Parent.Controls.Add(created);
+                    created.BringToFront();
+                }
+
+                RecalculateStack();
+            }
+        }
+
         // ──────────────────────── Private Methods ───────────────────────
         private void AddNotificationInternal(string text, Color color, float creationTime)
         {

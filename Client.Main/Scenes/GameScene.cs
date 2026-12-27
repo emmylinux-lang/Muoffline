@@ -150,7 +150,16 @@ namespace Client.Main.Scenes
             _hero = new HeroObject(new AppearanceData(characterInfo.Appearance));
 
             _main = new MainControl(MuGame.Network.GetCharacterState());
+            if (VirtualJoystickControl.IsSupportedPlatform)
+            {
+                _main.Visible = false;
+                _main.Interactive = false;
+            }
             Controls.Add(_main);
+            if (MuGame.OfflineWorldService != null)
+            {
+                MuGame.OfflineWorldService.SystemMessageEmitted += OnOfflineWorldSystemMessage;
+            }
             Controls.Add(NpcShopControl.Instance);
             Controls.Add(VaultControl.Instance);
             Controls.Add(ChaosMixControl.Instance);
@@ -567,8 +576,21 @@ namespace Client.Main.Scenes
 
                 // Finalize
                 _mapController?.UpdateLoadProgress("Game ready!", 1.0f);
-                _main.Visible = true;
+                _main.Visible = !VirtualJoystickControl.IsSupportedPlatform;
                 _mapController?.UpdateMapName();
+
+                string enteredMapName = !string.IsNullOrWhiteSpace(World?.Name) ? World.Name : initialWorldType.Name;
+                string heroName = !string.IsNullOrWhiteSpace(_characterInfo.Name) ? _characterInfo.Name : charState.Name;
+                bool isOffline = MuGame.AppSettings?.OfflineMode == true;
+                MuGame.ScheduleOnMainThread(() =>
+                {
+                    _chatLog?.AddMessage("System", "Chào mừng đến với MU Online!", MessageType.System);
+                    _chatLog?.AddMessage("System", $"Đã vào {enteredMapName} ({heroName} - Lv.{charState.Level}).", MessageType.System);
+                    if (isOffline)
+                    {
+                        _chatLog?.AddMessage("System", "Chế độ Offline đã sẵn sàng.", MessageType.System);
+                    }
+                });
             }
             finally
             {
@@ -1377,16 +1399,30 @@ namespace Client.Main.Scenes
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
-        private void ShowMobileNotice(string message, Color color)
+        private void OnOfflineWorldSystemMessage(string message)
         {
-            _notificationManager?.AddNotification(message, color);
-            _chatLog?.AddMessage("System", message, MessageType.System);
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                _chatLog?.AddMessage("System", message, MessageType.System);
+            });
+        }
+
+        private void ShowMobileNotice(string message, Color color, bool logToChat = true)
+        {
+            _notificationManager?.ShowTransientNotification("mobile_notice", message, color, 1.5f);
+            if (logToChat)
+            {
+                _chatLog?.AddMessage("System", message, MessageType.System);
+            }
         }
 
         private void OnMobileUnsupportedPressed()
         {
             SetMouseInputConsumed();
-            ShowMobileNotice("Chưa hỗ trợ", new Color(255, 220, 120));
+            ShowMobileNotice("Chưa hỗ trợ", new Color(255, 220, 120), logToChat: false);
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
@@ -1803,6 +1839,10 @@ namespace Client.Main.Scenes
 
         public override void Dispose()
         {
+            if (MuGame.OfflineWorldService != null)
+            {
+                MuGame.OfflineWorldService.SystemMessageEmitted -= OnOfflineWorldSystemMessage;
+            }
             if (MuGame.AppSettings?.OfflineMode == true)
             {
                 MuGame.OfflineSaveService?.SaveNow(MuGame.Network.GetCharacterState());
