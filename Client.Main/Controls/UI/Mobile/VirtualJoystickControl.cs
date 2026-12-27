@@ -17,14 +17,33 @@ namespace Client.Main.Controls.UI.Mobile
     public sealed class VirtualJoystickControl : GameControl
     {
         private const float DeadZone = 0.13f;
-        private const float OuterRadius = 78f;
-        private const float KnobRadius = 30f;
-        private const float HitRadius = OuterRadius * 1.25f;
-        private const float SafeMarginLeft = 56f;
-        private const float SafeMarginBottom = 56f;
+        private const float KnobSizeRatio = 30f / 78f;
 
         private const int BaseTextureSize = 192;
         private const int KnobTextureSize = 84;
+
+        public readonly struct JoystickLayout
+        {
+            public readonly Vector2 Center;
+            public readonly float RadiusX;
+            public readonly float RadiusY;
+            public readonly float KnobRadiusX;
+            public readonly float KnobRadiusY;
+
+            public JoystickLayout(Vector2 center, float radiusX, float radiusY, float knobRadiusX, float knobRadiusY)
+            {
+                Center = center;
+                RadiusX = radiusX;
+                RadiusY = radiusY;
+                KnobRadiusX = knobRadiusX;
+                KnobRadiusY = knobRadiusY;
+            }
+
+            public float Top => Center.Y - RadiusY;
+            public float Right => Center.X + RadiusX;
+            public float Left => Center.X - RadiusX;
+            public float Bottom => Center.Y + RadiusY;
+        }
 
         private static Texture2D _cachedBaseTexture;
         private static Texture2D _cachedKnobTexture;
@@ -61,15 +80,25 @@ namespace Client.Main.Controls.UI.Mobile
         /// </summary>
         public bool IsConsumingInput => _activeTouchId.HasValue || _activeMouseFallback || _lastTouchStartedInside;
 
-        public Vector2 CenterVirtual
+        /// <summary>
+        /// Single source of truth for joystick rendering, hit-testing, and anchoring adjacent HUD elements.
+        /// Diameter is 26% of screen height, aspect-corrected so it remains circular under Stretch scaling.
+        /// </summary>
+        public static JoystickLayout ComputeLayout(Vector2 viewSize)
         {
-            get
-            {
-                float x = SafeMarginLeft + OuterRadius;
-                float y = UiScaler.VirtualSize.Y - SafeMarginBottom - OuterRadius;
-                return new Vector2(x, y);
-            }
+            MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
+            Vector2 radii = MobileHudMetrics.CircleRadiiFromHeightRatio(viewSize, MobileHudMetrics.JoystickDiameterHeightRatio);
+            float centerX = safe.Left + radii.X;
+            float centerY = viewSize.Y - safe.Bottom - radii.Y;
+            return new JoystickLayout(
+                new Vector2(centerX, centerY),
+                radii.X,
+                radii.Y,
+                radii.X * KnobSizeRatio,
+                radii.Y * KnobSizeRatio);
         }
+
+        public Vector2 CenterVirtual => ComputeLayout(UiScaler.VirtualSize.ToVector2()).Center;
 
         public static bool IsSupportedPlatform => OperatingSystem.IsIOS() || OperatingSystem.IsAndroid();
 
@@ -82,24 +111,26 @@ namespace Client.Main.Controls.UI.Mobile
 
         private void UpdateBounds()
         {
-            Vector2 center = CenterVirtual;
-            int size = (int)MathF.Ceiling(OuterRadius * 2f);
-            X = (int)MathF.Round(center.X - OuterRadius);
-            Y = (int)MathF.Round(center.Y - OuterRadius);
-            ViewSize = new Point(size, size);
+            JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            X = (int)MathF.Round(layout.Center.X - layout.RadiusX);
+            Y = (int)MathF.Round(layout.Center.Y - layout.RadiusY);
+            ViewSize = new Point(
+                (int)MathF.Ceiling(layout.RadiusX * 2f),
+                (int)MathF.Ceiling(layout.RadiusY * 2f));
         }
 
         /// <summary>
-        /// Returns true if the given virtual UI coordinate falls within the joystick touch area.
+        /// Returns true if the given virtual UI coordinate falls within the drawn joystick circle.
         /// </summary>
         public bool IsPointInside(Vector2 virtualPoint)
         {
-            return IsPointInside(virtualPoint, CenterVirtual);
+            JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            return IsPointInside(virtualPoint, in layout);
         }
 
-        private static bool IsPointInside(Vector2 virtualPoint, Vector2 center)
+        private static bool IsPointInside(Vector2 virtualPoint, in JoystickLayout layout)
         {
-            return Vector2.DistanceSquared(virtualPoint, center) <= HitRadius * HitRadius;
+            return MobileHudMetrics.ContainsEllipse(virtualPoint, layout.Center, layout.RadiusX, layout.RadiusY);
         }
 
         /// <summary>
@@ -145,7 +176,8 @@ namespace Client.Main.Controls.UI.Mobile
 
             TouchCollection touches = TouchPanel.GetState();
             _debugTouchCount = touches.Count;
-            Vector2 center = CenterVirtual;
+            JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            Vector2 center = layout.Center;
 
             MouseState mouse = Mouse.GetState();
             bool mouseLeftDown = mouse.LeftButton == ButtonState.Pressed;
@@ -177,7 +209,7 @@ namespace Client.Main.Controls.UI.Mobile
                             foundActive = true;
                             Vector2 virtualPos = ScreenToVirtual(touch.Position);
                             _debugPtrVirtual = virtualPos;
-                            ApplyOffset(virtualPos - center);
+                            ApplyOffset(virtualPos - center, in layout);
                         }
                         break;
                     }
@@ -196,12 +228,12 @@ namespace Client.Main.Controls.UI.Mobile
                             continue;
 
                         Vector2 virtualPos = ScreenToVirtual(touch.Position);
-                        if (IsPointInside(virtualPos, center))
+                        if (IsPointInside(virtualPos, in layout))
                         {
                             _activeTouchId = touch.Id;
                             _lastTouchStartedInside = true;
                             _debugPtrVirtual = virtualPos;
-                            ApplyOffset(virtualPos - center);
+                            ApplyOffset(virtualPos - center, in layout);
                             break;
                         }
                     }
@@ -220,25 +252,25 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     if (mouseLeftDown)
                     {
-                        ApplyOffset(mouseVirtual - center);
+                        ApplyOffset(mouseVirtual - center, in layout);
                     }
                     else
                     {
                         ReleaseTouch();
                     }
                 }
-                else if (mouseLeftDown && !_prevMouseLeftDown && IsPointInside(mouseVirtual, center))
+                else if (mouseLeftDown && !_prevMouseLeftDown && IsPointInside(mouseVirtual, in layout))
                 {
                     _activeMouseFallback = true;
                     _lastTouchStartedInside = true;
-                    ApplyOffset(mouseVirtual - center);
+                    ApplyOffset(mouseVirtual - center, in layout);
                 }
             }
 
             _prevMouseLeftDown = mouseLeftDown;
 
             // Keep IsMouseOver in sync so BaseScene treats active/hovered joystick as consuming pointer input.
-            IsMouseOver = IsActive || _lastTouchStartedInside || IsPointInside(mouseVirtual, center);
+            IsMouseOver = IsActive || _lastTouchStartedInside || IsPointInside(mouseVirtual, in layout);
         }
 
         /// <summary>
@@ -274,18 +306,23 @@ namespace Client.Main.Controls.UI.Mobile
             Direction = Vector2.Zero;
         }
 
-        private void ApplyOffset(Vector2 rawOffset)
+        private void ApplyOffset(Vector2 rawOffset, in JoystickLayout layout)
         {
-            float distance = rawOffset.Length();
-            if (distance > OuterRadius)
+            float rx = MathF.Max(layout.RadiusX, 0.0001f);
+            float ry = MathF.Max(layout.RadiusY, 0.0001f);
+            float normX = rawOffset.X / rx;
+            float normY = rawOffset.Y / ry;
+            float normalizedDist = MathF.Sqrt(normX * normX + normY * normY);
+
+            if (normalizedDist > 1f)
             {
-                rawOffset *= OuterRadius / distance;
-                distance = OuterRadius;
+                normX /= normalizedDist;
+                normY /= normalizedDist;
+                normalizedDist = 1f;
             }
 
-            _knobOffset = rawOffset;
+            _knobOffset = new Vector2(normX * rx, normY * ry);
 
-            float normalizedDist = distance / OuterRadius;
             if (normalizedDist < DeadZone)
             {
                 Direction = Vector2.Zero;
@@ -293,7 +330,7 @@ namespace Client.Main.Controls.UI.Mobile
             }
 
             float rescaled = (normalizedDist - DeadZone) / (1f - DeadZone);
-            Vector2 dir = rawOffset / distance;
+            Vector2 dir = new Vector2(normX / normalizedDist, normY / normalizedDist);
             Direction = dir * Math.Clamp(rescaled, 0f, 1f);
         }
 
@@ -329,22 +366,23 @@ namespace Client.Main.Controls.UI.Mobile
             EnsureTextures(device);
 
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
-            Vector2 center = CenterVirtual;
+            JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            Vector2 center = layout.Center;
 
             bool active = IsActive;
             float baseAlpha = active ? 0.90f : 0.62f;
             var baseRect = new Rectangle(
-                (int)MathF.Round(center.X - OuterRadius),
-                (int)MathF.Round(center.Y - OuterRadius),
-                (int)MathF.Round(OuterRadius * 2f),
-                (int)MathF.Round(OuterRadius * 2f));
+                (int)MathF.Round(center.X - layout.RadiusX),
+                (int)MathF.Round(center.Y - layout.RadiusY),
+                (int)MathF.Round(layout.RadiusX * 2f),
+                (int)MathF.Round(layout.RadiusY * 2f));
 
             Vector2 knobCenter = center + _knobOffset;
             var knobRect = new Rectangle(
-                (int)MathF.Round(knobCenter.X - KnobRadius),
-                (int)MathF.Round(knobCenter.Y - KnobRadius),
-                (int)MathF.Round(KnobRadius * 2f),
-                (int)MathF.Round(KnobRadius * 2f));
+                (int)MathF.Round(knobCenter.X - layout.KnobRadiusX),
+                (int)MathF.Round(knobCenter.Y - layout.KnobRadiusY),
+                (int)MathF.Round(layout.KnobRadiusX * 2f),
+                (int)MathF.Round(layout.KnobRadiusY * 2f));
 
             sb.Draw(_cachedBaseTexture, baseRect, Color.White * baseAlpha);
             sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 0.95f : 0.78f));
