@@ -211,7 +211,10 @@ namespace Client.Main.Scenes
                 Controls.Add(_virtualJoystick);
                 _virtualJoystick.BringToFront();
 
-                _mobileHud = new MobileHudControl();
+                _mobileHud = new MobileHudControl
+                {
+                    Joystick = _virtualJoystick
+                };
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
                 _mobileHud.AtkPressed += OnMobileAttackPressed;

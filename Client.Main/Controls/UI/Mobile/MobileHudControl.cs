@@ -69,10 +69,15 @@ using Client.Main.Helpers;
         public event Action ChatPressed;
         public event Action<int> LeftQuickSlotPressed;
 
+        private const int MouseFallbackTouchId = int.MinValue;
+
+        private VirtualJoystickControl _joystick;
         private int _skillPageIndex;
         private bool _targetLockActive;
         private bool _chatActive;
         private bool _isAttacking;
+        private bool _prevMouseLeftDown;
+        private int? _activeAtkTouchId;
         private readonly int?[] _activeSkillTouchIds = new int?[4];
         private readonly string[] _skillSlotLabels = new string[4];
         private readonly string[] _quickSlotLabels = new string[4];
@@ -81,6 +86,15 @@ using Client.Main.Helpers;
         private int? _activeLockTouchId;
         private int? _activeChatTouchId;
         private readonly int?[] _activeQuickTouchIds = new int?[4];
+
+        /// <summary>
+        /// Associated virtual joystick whose active touch ID must never trigger HUD buttons.
+        /// </summary>
+        public VirtualJoystickControl Joystick
+        {
+            get => _joystick;
+            set => _joystick = value;
+        }
 
         public bool TargetLockActive => _targetLockActive;
         public int SkillPageIndex => _skillPageIndex;
@@ -438,6 +452,129 @@ using Client.Main.Helpers;
             }
         }
 
+        private void ProcessPointer(
+            int pointerId,
+            bool isNewPress,
+            Vector2 vPos,
+            in HudLayout layout,
+            ref bool atkHeld,
+            ref bool swordHeld,
+            ref bool pageHeld,
+            ref bool lockHeld,
+            ref bool chatHeld,
+            Span<bool> skillHeld,
+            Span<bool> quickHeld,
+            ref bool pagePressed,
+            ref bool lockPressed,
+            ref bool chatPressed,
+            Span<bool> skillPressed,
+            Span<bool> quickPressed)
+        {
+            if (layout.Atk.Contains(vPos))
+            {
+                if (_activeAtkTouchId == pointerId)
+                {
+                    atkHeld = true;
+                }
+                else if (isNewPress && _activeAtkTouchId == null)
+                {
+                    _activeAtkTouchId = pointerId;
+                    atkHeld = true;
+                }
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (!layout.GetSkill(i).Contains(vPos))
+                    continue;
+
+                if (_activeSkillTouchIds[i] == pointerId)
+                {
+                    skillHeld[i] = true;
+                }
+                else if (isNewPress && _activeSkillTouchIds[i] == null)
+                {
+                    _activeSkillTouchIds[i] = pointerId;
+                    skillHeld[i] = true;
+                    skillPressed[i] = true;
+                }
+            }
+
+            if (layout.Sword.Contains(vPos))
+            {
+                if (_activeSwordTouchId == pointerId)
+                {
+                    swordHeld = true;
+                }
+                else if (isNewPress && _activeSwordTouchId == null)
+                {
+                    _activeSwordTouchId = pointerId;
+                    swordHeld = true;
+                }
+            }
+
+            if (layout.PageToggle.Contains(vPos))
+            {
+                if (_activePageTouchId == pointerId)
+                {
+                    pageHeld = true;
+                }
+                else if (isNewPress && _activePageTouchId == null)
+                {
+                    _activePageTouchId = pointerId;
+                    pageHeld = true;
+                    pagePressed = true;
+                }
+            }
+
+            if (layout.TargetLock.Contains(vPos))
+            {
+                if (_activeLockTouchId == pointerId)
+                {
+                    lockHeld = true;
+                }
+                else if (isNewPress && _activeLockTouchId == null)
+                {
+                    _activeLockTouchId = pointerId;
+                    lockHeld = true;
+                    lockPressed = true;
+                }
+            }
+
+            if (layout.Chat.Contains(vPos))
+            {
+                if (_activeChatTouchId == pointerId)
+                {
+                    chatHeld = true;
+                }
+                else if (isNewPress && _activeChatTouchId == null)
+                {
+                    _activeChatTouchId = pointerId;
+                    chatHeld = true;
+                    chatPressed = true;
+                }
+            }
+
+            int px = (int)vPos.X;
+            int py = (int)vPos.Y;
+            for (int i = 0; i < 4; i++)
+            {
+                if (!layout.GetQuickSlot(i).Contains(px, py))
+                    continue;
+
+                if (_activeQuickTouchIds[i] == pointerId)
+                {
+                    quickHeld[i] = true;
+                }
+                else if (isNewPress && _activeQuickTouchIds[i] == null)
+                {
+                    _activeQuickTouchIds[i] = pointerId;
+                    quickHeld[i] = true;
+                    quickPressed[i] = true;
+                }
+            }
+        }
+
         public override void Update(GameTime gameTime)
         {
             if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
@@ -451,99 +588,125 @@ using Client.Main.Helpers;
             TouchCollection touches = TouchPanel.GetState();
             MouseState mouse = Mouse.GetState();
             bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
+            int? joystickTouchId = _joystick?.ActiveTouchId;
 
-            bool atkHitThisFrame = false;
-            Span<bool> skillHits = stackalloc bool[4];
-            bool swordHitThisFrame = false;
-            bool pageHitThisFrame = false;
-            bool lockHitThisFrame = false;
-            bool chatHitThisFrame = false;
-            Span<bool> quickHits = stackalloc bool[4];
+            bool atkHeld = false;
+            bool swordHeld = false;
+            bool pageHeld = false;
+            bool lockHeld = false;
+            bool chatHeld = false;
+            Span<bool> skillHeld = stackalloc bool[4];
+            Span<bool> quickHeld = stackalloc bool[4];
 
-            foreach (var touch in touches)
+            bool pagePressed = false;
+            bool lockPressed = false;
+            bool chatPressed = false;
+            Span<bool> skillPressed = stackalloc bool[4];
+            Span<bool> quickPressed = stackalloc bool[4];
+
+            if (touches.Count > 0)
             {
-                if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                    continue;
+                for (int t = 0; t < touches.Count; t++)
+                {
+                    TouchLocation touch = touches[t];
+                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
+                        continue;
 
-                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                TestPointerHits(vPos, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, ref chatHitThisFrame, quickHits);
+                    // Ignore the finger currently owning the virtual joystick so dragging it never triggers buttons.
+                    if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
+                        continue;
+
+                    bool isPressed = touch.State == TouchLocationState.Pressed;
+                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
+
+                    ProcessPointer(
+                        touch.Id,
+                        isPressed,
+                        vPos,
+                        in layout,
+                        ref atkHeld,
+                        ref swordHeld,
+                        ref pageHeld,
+                        ref lockHeld,
+                        ref chatHeld,
+                        skillHeld,
+                        quickHeld,
+                        ref pagePressed,
+                        ref lockPressed,
+                        ref chatPressed,
+                        skillPressed,
+                        quickPressed);
+                }
             }
-
-            if (touches.Count == 0 && mouseLeft)
+            else if (mouseLeft)
             {
+                bool mouseJustPressed = !_prevMouseLeftDown;
                 Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                TestPointerHits(mouseVirt, in layout, ref atkHitThisFrame, skillHits, ref swordHitThisFrame, ref pageHitThisFrame, ref lockHitThisFrame, ref chatHitThisFrame, quickHits);
+
+                ProcessPointer(
+                    MouseFallbackTouchId,
+                    mouseJustPressed,
+                    mouseVirt,
+                    in layout,
+                    ref atkHeld,
+                    ref swordHeld,
+                    ref pageHeld,
+                    ref lockHeld,
+                    ref chatHeld,
+                    skillHeld,
+                    quickHeld,
+                    ref pagePressed,
+                    ref lockPressed,
+                    ref chatPressed,
+                    skillPressed,
+                    quickPressed);
             }
 
-            _isAttacking = atkHitThisFrame;
-            if (atkHitThisFrame)
+            _prevMouseLeftDown = mouseLeft;
+
+            if (!atkHeld)
+                _activeAtkTouchId = null;
+            _isAttacking = atkHeld;
+            if (atkHeld)
                 AtkPressed?.Invoke();
 
             for (int i = 0; i < 4; i++)
             {
-                if (skillHits[i] && _activeSkillTouchIds[i] == null)
-                {
-                    _activeSkillTouchIds[i] = 1;
-                    SkillSlotPressed?.Invoke(i);
-                }
-                else if (!skillHits[i])
-                {
+                if (!skillHeld[i])
                     _activeSkillTouchIds[i] = null;
-                }
+                if (skillPressed[i])
+                    SkillSlotPressed?.Invoke(i);
             }
 
-            if (swordHitThisFrame)
-            {
-                _activeSwordTouchId = 1;
-                SwordPressed?.Invoke();
-            }
-            else
-            {
+            if (!swordHeld)
                 _activeSwordTouchId = null;
-            }
+            if (swordHeld)
+                SwordPressed?.Invoke();
 
-            if (pageHitThisFrame && _activePageTouchId == null)
+            if (!pageHeld)
+                _activePageTouchId = null;
+            if (pagePressed)
             {
-                _activePageTouchId = 1;
                 _skillPageIndex = 1 - _skillPageIndex;
                 PageTogglePressed?.Invoke();
             }
-            else if (!pageHitThisFrame)
-            {
-                _activePageTouchId = null;
-            }
 
-            if (lockHitThisFrame && _activeLockTouchId == null)
-            {
-                _activeLockTouchId = 1;
-                TargetLockPressed?.Invoke();
-            }
-            else if (!lockHitThisFrame)
-            {
+            if (!lockHeld)
                 _activeLockTouchId = null;
-            }
+            if (lockPressed)
+                TargetLockPressed?.Invoke();
 
-            if (chatHitThisFrame && _activeChatTouchId == null)
-            {
-                _activeChatTouchId = 1;
-                ChatPressed?.Invoke();
-            }
-            else if (!chatHitThisFrame)
-            {
+            if (!chatHeld)
                 _activeChatTouchId = null;
-            }
+            if (chatPressed)
+                ChatPressed?.Invoke();
 
             for (int i = 0; i < 4; i++)
             {
-                if (quickHits[i] && _activeQuickTouchIds[i] == null)
-                {
-                    _activeQuickTouchIds[i] = 1;
-                    LeftQuickSlotPressed?.Invoke(i);
-                }
-                else if (!quickHits[i])
-                {
+                if (!quickHeld[i])
                     _activeQuickTouchIds[i] = null;
-                }
+                if (quickPressed[i])
+                    LeftQuickSlotPressed?.Invoke(i);
             }
         }
 
