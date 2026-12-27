@@ -40,6 +40,10 @@ namespace MuIos
             try
             {
                 Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler = IosTextInput.ShowAsync;
+                var assignedHandler = Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler;
+                IosStartupDiagnostics.Log(
+                    $"PlatformKeyboardHandler assigned: isSet={assignedHandler != null}, " +
+                    $"target={assignedHandler?.Method.DeclaringType?.FullName}.{assignedHandler?.Method.Name}");
                 IosStartupDiagnostics.Log("MuGame creating...");
                 _game = new Client.Main.MuGame();
                 var gd = _game.GraphicsDevice;

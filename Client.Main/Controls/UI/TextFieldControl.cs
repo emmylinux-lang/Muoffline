@@ -79,30 +79,52 @@ namespace Client.Main.Controls.UI
 
         public static async Task<string> ShowMobileKeyboardAsync(MobileKeyboardRequest request)
         {
-            if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+            bool isIos = OperatingSystem.IsIOS();
+            bool isAndroid = OperatingSystem.IsAndroid();
+            var handler = PlatformKeyboardHandler;
+
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: " +
+                $"isIOS={isIos}, isAndroid={isAndroid}, handlerSet={handler != null}, " +
+                $"handler={handler?.Method.DeclaringType?.FullName}.{handler?.Method.Name}, " +
+                $"isKbOpen={IsMobileKeyboardOpen}, title='{request.Title}'");
+
+            if (!isIos && !isAndroid)
                 return null;
 
-            var handler = PlatformKeyboardHandler;
             if (handler == null)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: ABORT handler is null.");
                 return null;
+            }
 
             if (Interlocked.CompareExchange(ref _isMobileKeyboardOpen, 1, 0) != 0)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: ABORT already open.");
                 return null;
+            }
 
             Volatile.Write(ref _suppressTouchUntilRelease, true);
             try
             {
-                return await handler(request).ConfigureAwait(false);
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: invoking PlatformKeyboardHandler...");
+                string result = await handler(request).ConfigureAwait(false);
+                MuGame.DiagnosticLog?.Invoke(
+                    $"[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: handler returned " +
+                    $"{(result == null ? "null" : $"len={result.Length}")}");
+                return result;
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "Mobile keyboard prompt failed.");
+                MuGame.DiagnosticException?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync", ex);
                 return null;
             }
             finally
             {
                 Volatile.Write(ref _suppressTouchUntilRelease, true);
                 Volatile.Write(ref _isMobileKeyboardOpen, 0);
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: cleared _isMobileKeyboardOpen.");
             }
         }
 
@@ -200,11 +222,30 @@ namespace Client.Main.Controls.UI
 
         public bool OpenMobileKeyboard()
         {
-            if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+            bool isIos = OperatingSystem.IsIOS();
+            bool isAndroid = OperatingSystem.IsAndroid();
+            bool handlerSet = PlatformKeyboardHandler != null;
+            bool isOpen = IsMobileKeyboardOpen;
+
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] TextFieldControl.OpenMobileKeyboard: " +
+                $"label='{Label}', isIOS={isIos}, isAndroid={isAndroid}, " +
+                $"handlerSet={handlerSet}, isKbOpen={isOpen}");
+
+            if (!isIos && !isAndroid)
                 return false;
 
-            if (PlatformKeyboardHandler == null || IsMobileKeyboardOpen)
+            if (!handlerSet)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.OpenMobileKeyboard: ABORT PlatformKeyboardHandler is null.");
                 return false;
+            }
+
+            if (isOpen)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.OpenMobileKeyboard: ABORT IsMobileKeyboardOpen is true.");
+                return false;
+            }
 
             string title = !string.IsNullOrWhiteSpace(Label) ? Label : Placeholder;
             var request = new MobileKeyboardRequest(
@@ -215,6 +256,7 @@ namespace Client.Main.Controls.UI
                 submitOnConfirm: SubmitOnKeyboardConfirm,
                 maxLength: MaxLength);
 
+            MuGame.DiagnosticLog?.Invoke($"[ChatFlow] TextFieldControl.OpenMobileKeyboard: starting PromptMobileKeyboardAsync(title='{title}')");
             _ = PromptMobileKeyboardAsync(request);
             return true;
         }
@@ -222,6 +264,8 @@ namespace Client.Main.Controls.UI
         private async Task PromptMobileKeyboardAsync(MobileKeyboardRequest request)
         {
             string result = await ShowMobileKeyboardAsync(request).ConfigureAwait(false);
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] TextFieldControl.PromptMobileKeyboardAsync: completed result={(result == null ? "null" : $"len={result.Length}")}");
             if (result == null)
                 return;
 

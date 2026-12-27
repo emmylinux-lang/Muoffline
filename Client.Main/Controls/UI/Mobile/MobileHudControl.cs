@@ -756,7 +756,10 @@ using Client.Main.Helpers;
             if (!chatHeld)
                 _activeChatTouchId = null;
             if (chatPressed)
+            {
+                MuGame.DiagnosticLog?.Invoke($"[ChatFlow] MobileHudControl: chatPressed=true, hasSubscriber={ChatPressed != null}");
                 ChatPressed?.Invoke();
+            }
 
             for (int i = 0; i < 4; i++)
             {

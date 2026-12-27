@@ -1272,14 +1272,26 @@ namespace Client.Main.Scenes
 
         private void OnMobileChatPressed()
         {
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] OnMobileChatPressed: chatInputNull={_chatInput == null}, " +
+                $"visible={_chatInput?.Visible}, " +
+                $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
+                $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
+                $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
+
             if (_chatInput == null)
                 return;
 
             if (_chatInput.Visible)
+            {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: hiding _chatInput");
                 _chatInput.Hide();
+            }
             else
             {
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: calling _chatInput.Show()");
                 _chatInput.Show();
+                MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: calling _chatInput.OpenChatKeyboard()");
                 _chatInput.OpenChatKeyboard();
             }
 

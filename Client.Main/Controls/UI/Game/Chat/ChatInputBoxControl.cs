@@ -301,7 +301,8 @@ namespace Client.Main.Controls.UI
 
             _chatInput.Value = string.Empty; // Clear text on show.
             _chatInput.Focus();
-            Scene.FocusControl = _chatInput;
+            if (Scene != null)
+                Scene.FocusControl = _chatInput;
             _chatInput.MoveCursorToEnd();
 
             // Reset history navigation.
@@ -311,12 +312,18 @@ namespace Client.Main.Controls.UI
             UpdateVisualStates();
 
             // Play sound on opening.
-            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
         public void OpenChatKeyboard()
         {
-            _chatInput?.OpenMobileKeyboard();
+            MuGame.DiagnosticLog?.Invoke(
+                $"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: " +
+                $"chatInputNull={_chatInput == null}, visible={_chatInput?.Visible}, " +
+                $"sceneNull={Scene == null}, handlerSet={TextFieldControl.PlatformKeyboardHandler != null}");
+
+            bool opened = _chatInput?.OpenMobileKeyboard() == true;
+            MuGame.DiagnosticLog?.Invoke($"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: OpenMobileKeyboard returned {opened}");
         }
 
         public void StartWhisperTo(string targetName)
