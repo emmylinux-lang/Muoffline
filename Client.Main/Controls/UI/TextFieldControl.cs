@@ -261,13 +261,25 @@ namespace Client.Main.Controls.UI
             return true;
         }
 
+        /// <summary>
+        /// Fired on the main thread when the native mobile keyboard is dismissed/cancelled without submitting text.
+        /// </summary>
+        public event EventHandler MobileKeyboardDismissed;
+
         private async Task PromptMobileKeyboardAsync(MobileKeyboardRequest request)
         {
             string result = await ShowMobileKeyboardAsync(request).ConfigureAwait(false);
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] TextFieldControl.PromptMobileKeyboardAsync: completed result={(result == null ? "null" : $"len={result.Length}")}");
             if (result == null)
+            {
+                MuGame.ScheduleOnMainThread(() =>
+                {
+                    if (Status != GameControlStatus.Disposed)
+                        MobileKeyboardDismissed?.Invoke(this, EventArgs.Empty);
+                });
                 return;
+            }
 
             result = result.Normalize(NormalizationForm.FormC);
             if (MaxLength > 0 && result.Length > MaxLength)

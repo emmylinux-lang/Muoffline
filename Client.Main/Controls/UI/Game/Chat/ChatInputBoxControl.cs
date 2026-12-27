@@ -151,6 +151,13 @@ namespace Client.Main.Controls.UI
             _chatInput.Label = "Chat";
             _chatInput.Placeholder = "Enter message";
             _chatInput.SubmitOnKeyboardConfirm = true;
+            _chatInput.MobileKeyboardDismissed += (_, _) =>
+            {
+                if (Visible && Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
+                {
+                    Hide();
+                }
+            };
 
             _whisperIdInput = TextFieldControl.Create();
             _whisperIdInput.X = 5;
@@ -698,7 +705,7 @@ namespace Client.Main.Controls.UI
         private static Texture2D _mobilePanelTex;
         private static Texture2D _mobileBtnTex;
         private static GraphicsDevice _mobileTexDevice;
-        private static readonly string[] s_mobileBtnGlyphs = { "N", "P", "G", "Gn", "W", "S", "C", "F", "Sz", "A" };
+        private static readonly string[] s_mobileBtnGlyphs = { "Chung", "Nhóm", "Guild", "Gens", "Mật", "HT", "Chat", "Khung", "Cỡ", "Mờ" };
 
         private static void EnsureMobileTextures(GraphicsDevice gd)
         {
@@ -773,8 +780,15 @@ namespace Client.Main.Controls.UI
                 if (font != null && (uint)idx < (uint)s_mobileBtnGlyphs.Length)
                 {
                     string glyph = s_mobileBtnGlyphs[idx];
-                    float scale = 0.40f;
-                    Vector2 sz = font.MeasureString(glyph) * scale;
+                    Vector2 raw = font.MeasureString(glyph);
+                    float maxW = MathF.Max(6f, inset.Width - 4f);
+                    float maxH = MathF.Max(6f, inset.Height - 4f);
+                    float scale = 0.36f;
+                    if (raw.X * scale > maxW && raw.X > 0f)
+                        scale *= maxW / (raw.X * scale);
+                    if (raw.Y * scale > maxH && raw.Y > 0f)
+                        scale *= maxH / (raw.Y * scale);
+                    Vector2 sz = raw * scale;
                     Vector2 pos = new(inset.X + (inset.Width - sz.X) * 0.5f, inset.Y + (inset.Height - sz.Y) * 0.5f);
                     sb.DrawString(font, glyph, pos, fg, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
                 }
