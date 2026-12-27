@@ -276,10 +276,16 @@ namespace Client.Main.Core
                 c.LevelUpPoints += 5;
                 c.ExperienceForNextLevel = (ulong)(c.Level * c.Level * 100 + 2000);
 
-                c.MaximumHealth = (uint)(110 + (c.Level - 1) * 2 + (c.Vitality - 25) * 3);
-                c.MaximumMana = (uint)(20 + (c.Level - 1) / 2 + (c.Energy - 10));
+                var cls = OfflineSaveService.ParseClass(c.Class);
+                c.MaximumHealth = Utilities.CharacterStatCalculator.CalculateMaxHealth(cls, c.Level, c.Vitality);
+                c.MaximumMana = Utilities.CharacterStatCalculator.CalculateMaxMana(cls, c.Level, c.Energy);
+                c.MaximumAbility = Utilities.CharacterStatCalculator.CalculateMaxAbility(cls, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership);
+                int def = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, c.Agility);
+                c.MaximumShield = Utilities.CharacterStatCalculator.CalculateMaxShield(c.Level, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership, def);
                 c.CurrentHealth = c.MaximumHealth;
                 c.CurrentMana = c.MaximumMana;
+                c.CurrentShield = c.MaximumShield;
+                c.CurrentAbility = c.MaximumAbility;
 
                 _logger?.LogInformation("Character {Name} leveled up to Level {Level}!", c.Name, c.Level);
                 EmitSystemMessage($"Lên cấp {c.Level}! (+5 điểm tiềm năng)");

@@ -1240,6 +1240,20 @@ namespace Client.Main.Core.Client
             Leadership = leadership;
             _logger.LogInformation("📊 Stats: Str={Str}, Agi={Agi}, Vit={Vit}, Ene={Ene}, Cmd={Cmd}",
                 Strength, Agility, Vitality, Energy, Leadership);
+
+            if (AttackSpeed == 0 && MagicSpeed == 0)
+            {
+                RecalculateAttackSpeeds();
+            }
+        }
+
+        /// <summary>
+        /// Forces recalculation of attack and magic speeds from current class, stats, and equipment.
+        /// Fires <see cref="AttackSpeedsChanged"/> if either speed changes.
+        /// </summary>
+        public void RecalculateAttackSpeeds()
+        {
+            RecalculateAttackSpeedsFromEquipment();
         }
 
         /// <summary>
@@ -1281,46 +1295,18 @@ namespace Client.Main.Core.Client
         /// </summary>
         private ushort CalculateAttackSpeed()
         {
-            var agi = TotalAgility;
-
-            // Base attack speed from agility and class
-            int baseSpeed = Class switch
-            {
-                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
-                    agi / 15,
-                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
-                    agi / 10,
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    agi / 50,
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    agi / 15,
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    agi / 10,
-                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster =>
-                    agi / 20,
-                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster =>
-                    agi / 9,
-                _ => 0
-            };
-
-            // Add equipment bonuses (weapon speed, excellent options, Wizard's Ring)
             int equipmentBonus = CalculateEquipmentAttackSpeedBonus();
-            int totalSpeed = baseSpeed + equipmentBonus;
-
-            return (ushort)Math.Max(0, totalSpeed);
+            return CharacterStatCalculator.CalculateAttackSpeed(Class, TotalAgility, equipmentBonus);
         }
 
         /// <summary>
         /// Calculates magic speed based on agility and character class.
         /// Used as fallback when server doesn't provide magic speed.
-        /// For most classes, magic speed equals attack speed.
         /// </summary>
         private ushort CalculateMagicSpeed()
         {
-            // For wizard/summoner classes, magic speed might differ
-            // For now, use the same formula as attack speed
-            // This can be adjusted if different formulas are needed
-            return CalculateAttackSpeed();
+            int equipmentBonus = CalculateEquipmentAttackSpeedBonus();
+            return CharacterStatCalculator.CalculateMagicSpeed(Class, TotalAgility, equipmentBonus);
         }
 
         /// <summary>
@@ -1404,12 +1390,12 @@ namespace Client.Main.Core.Client
                 }
             }
 
-            // Also check pendant slot (some servers allow Wizard's Ring in pendant slot)
-            if (_inventoryItems.TryGetValue(SLOT_PENDANT, out byte[] pendantData) && pendantData.Length >= 6)
+            // Also check pendant slot using unified parser (supports both extended S6 and legacy bytes)
+            if (_inventoryItems.TryGetValue(SLOT_PENDANT, out byte[] pendantData))
             {
-                byte group = (byte)(pendantData[5] >> 4);
-                short id = pendantData[0];
-                if (group == WIZARD_RING_GROUP && id == WIZARD_RING_ID)
+                if (Core.Utilities.ItemDatabase.TryGetItemGroupAndNumber(pendantData, out var group, out var id)
+                    && group == WIZARD_RING_GROUP
+                    && id == WIZARD_RING_ID)
                 {
                     totalBonus += 10;
                 }
@@ -1430,6 +1416,7 @@ namespace Client.Main.Core.Client
                     break;
                 case CharacterStatAttribute.Agility:
                     Agility += amount;
+                    RecalculateAttackSpeedsFromEquipment();
                     break;
                 case CharacterStatAttribute.Vitality:
                     Vitality += amount;

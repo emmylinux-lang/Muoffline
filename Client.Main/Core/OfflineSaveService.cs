@@ -156,11 +156,14 @@ namespace Client.Main.Core
 
         public static OfflineSaveData CreateDefaultSave()
         {
-            const ushort str = 28, agi = 20, vit = 25, ene = 10, cmd = 0;
-            uint maxHp = (uint)(110 + (DefaultLevel - 1) * 2 + (vit - 25) * 3);
-            uint maxMp = (uint)(20 + (DefaultLevel - 1) / 2 + (ene - 10));
-            uint maxAg = (uint)Math.Max(1, (int)(str * 0.15f + agi * 0.2f + vit * 0.3f + ene * 1.0f));
-            const uint maxSd = 100;
+            const CharacterClassNumber defaultClass = CharacterClassNumber.DarkKnight;
+            var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(defaultClass);
+            ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
+            var derived = Utilities.CharacterStatCalculator.CalculateAll(defaultClass, DefaultLevel, str, agi, vit, ene, cmd);
+            uint maxHp = derived.MaxHealth;
+            uint maxMp = derived.MaxMana;
+            uint maxAg = derived.MaxAbility;
+            uint maxSd = derived.MaxShield;
 
             return new OfflineSaveData
             {
@@ -478,6 +481,23 @@ namespace Client.Main.Core
             if (data.Character.MasterExperienceForNextLevel == 0) data.Character.MasterExperienceForNextLevel = 1;
             if (data.Character.MaximumHealth == 0) data.Character.MaximumHealth = 1;
             if (data.Character.MaximumMana == 0) data.Character.MaximumMana = 1;
+
+            var cls = ParseClass(data.Character.Class);
+            int baseDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, data.Character.Agility);
+            uint computedSd = Utilities.CharacterStatCalculator.CalculateMaxShield(
+                data.Character.Level,
+                data.Character.Strength,
+                data.Character.Agility,
+                data.Character.Vitality,
+                data.Character.Energy,
+                data.Character.Leadership,
+                baseDef);
+            if (data.Character.MaximumShield == 0 || (data.Character.MaximumShield == 100 && computedSd > 100))
+            {
+                bool wasFull = data.Character.CurrentShield >= data.Character.MaximumShield;
+                data.Character.MaximumShield = computedSd;
+                data.Character.CurrentShield = wasFull ? computedSd : Math.Min(data.Character.CurrentShield, computedSd);
+            }
         }
 
         private static List<OfflineSkillData> CreateStarterSkills(CharacterClassNumber characterClass)

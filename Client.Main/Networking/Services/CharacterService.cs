@@ -1097,29 +1097,8 @@ namespace Client.Main.Networking.Services
             if (MuGame.AppSettings?.OfflineMode == true)
             {
                 var state = MuGame.Network?.GetCharacterState();
-                if (state != null && state.LevelUpPoints > 0)
+                if (state != null && Core.Utilities.CharacterStatCalculator.TryApplyStatDelta(state, attribute, 1, out _))
                 {
-                    state.LevelUpPoints--;
-                    switch (attribute)
-                    {
-                        case CharacterStatAttribute.Strength:
-                            state.Strength++;
-                            break;
-                        case CharacterStatAttribute.Agility:
-                            state.Agility++;
-                            break;
-                        case CharacterStatAttribute.Vitality:
-                            state.Vitality++;
-                            state.UpdateMaximumHealthShield(state.MaximumHealth + 3, state.MaximumShield);
-                            break;
-                        case CharacterStatAttribute.Energy:
-                            state.Energy++;
-                            state.UpdateMaximumManaAbility(state.MaximumMana + 2, state.MaximumAbility + 1);
-                            break;
-                        case CharacterStatAttribute.Leadership:
-                            state.Leadership++;
-                            break;
-                    }
                     MuGame.OfflineSaveService?.RequestAutoSave(state);
                 }
                 return;

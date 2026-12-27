@@ -1303,150 +1303,24 @@ namespace Client.Main.Controls.UI.Game.Character
         }
 
         internal static (int min, int max) GetPhysicalDamage(CharacterState state)
-        {
-            if (state == null) return (0, 0);
-
-            var str = state.TotalStrength;
-            var agi = state.TotalAgility;
-            var ene = state.TotalEnergy;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
-                    (str / 6, str / 4),
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    ((str + agi * 2) / 14, (str + agi * 2) / 8),
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    ((str * 2 + ene) / 12, (str * 2 + ene) / 8),
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    ((str * 2 + ene) / 14, (str * 2 + ene) / 10),
-                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster =>
-                    (str / 6 + state.TotalVitality / 10, str / 4 + state.TotalVitality / 8),
-                _ => (0, 0)
-            };
-        }
+            => CharacterStatCalculator.GetPhysicalDamage(state);
 
         internal static (int min, int max) GetMagicalDamage(CharacterState state)
-        {
-            if (state == null) return (0, 0);
-
-            var ene = state.TotalEnergy;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
-                    (ene / 9, ene / 4),
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    (ene / 9, ene / 4),
-                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster =>
-                    (ene / 5, ene / 2),
-                _ => (0, 0)
-            };
-        }
+            => CharacterStatCalculator.GetMagicalDamage(state);
 
         internal static int GetDefense(CharacterState state)
-        {
-            if (state == null) return 0;
-
-            var agi = state.TotalAgility;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
-                    agi / 3,
-                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
-                    agi / 4,
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    agi / 10,
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    agi / 5,
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    agi / 7,
-                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster =>
-                    agi / 4,
-                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster =>
-                    agi / 7,
-                _ => 0
-            };
-        }
+            => CharacterStatCalculator.GetDefense(state);
 
         internal static int GetPvPAttackRate(CharacterState state)
-        {
-            if (state == null) return 0;
-
-            var lvl = state.Level;
-            var agi = state.TotalAgility;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
-                    lvl * 3 + (int)(agi * 4.5f),
-                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
-                    lvl * 3 + agi * 4,
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    (int)(lvl * 3 + agi * 0.6f),
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    (int)(lvl * 3 + agi * 3.5f),
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    lvl * 3 + agi * 4,
-                _ => 0
-            };
-        }
+            => CharacterStatCalculator.GetPvPAttackRate(state);
 
         internal static int GetPvPDefenseRate(CharacterState state)
-        {
-            if (state == null) return 0;
-
-            var lvl = state.Level;
-            var agi = state.TotalAgility;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
-                    lvl * 2 + agi / 2,
-                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
-                    lvl * 2 + agi / 4,
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    lvl * 2 + agi / 10,
-                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
-                    lvl * 2 + agi / 4,
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    lvl * 2 + agi / 2,
-                _ => 0
-            };
-        }
+            => CharacterStatCalculator.GetPvPDefenseRate(state);
 
         internal static int GetPvMAttackRate(CharacterState state)
-        {
-            if (state == null) return 0;
-
-            var lvl = state.Level;
-            var agi = state.TotalAgility;
-            var str = state.TotalStrength;
-            var cmd = state.TotalLeadership;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    (int)((lvl * 2 + agi) * 2.5f + str / 6 + cmd / 10),
-                _ => (int)(lvl * 5 + agi * 1.5f + str / 4)
-            };
-        }
+            => CharacterStatCalculator.GetPvMAttackRate(state);
 
         internal static int GetPvMDefenseRate(CharacterState state)
-        {
-            if (state == null) return 0;
-
-            var agi = state.TotalAgility;
-
-            return state.Class switch
-            {
-                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
-                    agi / 4,
-                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
-                    agi / 7,
-                _ => agi / 3
-            };
-        }
+            => CharacterStatCalculator.GetPvMDefenseRate(state);
     }
 }
