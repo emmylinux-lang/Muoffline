@@ -46,6 +46,7 @@ namespace Client.Main.Networking
         private readonly ScopeManager _scopeManager;
         private readonly Dictionary<byte, byte> _serverDirectionMap;
         private string _selectedCharacterNameForLogin = string.Empty;
+        private bool _offlineEnterInProgress;
         private readonly Ping _pingSender = new Ping();
 
         private ClientConnectionState _currentState = ClientConnectionState.Initial;
@@ -220,6 +221,7 @@ namespace Client.Main.Networking
             if (_settings.OfflineMode)
             {
                 _logger.LogInformation("OfflineMode is true. Bypassing network connection and initializing offline state.");
+                _offlineEnterInProgress = false;
                 // Offline mode starts in character selection, not in-game: keep the state selectable so
                 // character selection is not rejected before the player clicks ENTER GAME.
                 UpdateState(ClientConnectionState.ConnectedToGameServer);
@@ -382,10 +384,26 @@ namespace Client.Main.Networking
         {
             if (_settings.OfflineMode)
             {
+                // Offline: handle before any network-state check so InGame/Initial/etc. never blocks entering the game.
+                if (_offlineEnterInProgress)
+                {
+                    _logger.LogWarning("OfflineMode: duplicate select character request for '{CharacterName}' ignored (already entering game).", characterName);
+                    return;
+                }
+                _offlineEnterInProgress = true;
+                _logger.LogInformation("OfflineMode: bypassing state check (CurrentState={State}) and entering game as '{CharacterName}'.", _currentState, characterName);
                 _selectedCharacterNameForLogin = characterName;
                 _characterState.Name = characterName;
                 UpdateState(ClientConnectionState.InGame);
-                EnteredGame?.Invoke(this, EventArgs.Empty);
+                try
+                {
+                    EnteredGame?.Invoke(this, EventArgs.Empty);
+                }
+                catch
+                {
+                    _offlineEnterInProgress = false;
+                    throw;
+                }
                 return;
             }
             if (_currentState != ClientConnectionState.ConnectedToGameServer)
@@ -515,6 +533,7 @@ namespace Client.Main.Networking
                 UpdateState(ClientConnectionState.ConnectedToGameServer);
             }
             // Cache the last received list for potential fallback usage
+            _offlineEnterInProgress = false;
             try { _lastCharacterList = characters?.Select(c => (c.Name, c.Class, c.Level, c.Appearance?.ToArray() ?? Array.Empty<byte>())).ToList() ?? new(); }
             catch { _lastCharacterList = characters ?? new(); }
             _logger.LogInformation(">>> ProcessCharacterList: Received list with {Count} characters. Raising event on UI thread...", characters?.Count ?? 0);
