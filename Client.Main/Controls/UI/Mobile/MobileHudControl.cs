@@ -121,6 +121,7 @@ using Client.Main.Helpers;
             get => _chatActive;
             set => _chatActive = value;
         }
+        public bool CombatClusterVisible { get; set; } = true;
 
         public void SetTargetLockActive(bool active)
         {
@@ -408,12 +409,12 @@ using Client.Main.Helpers;
 
             TestPointerHits(vPos, in layout, ref atkHit, skillHits, ref swordHit, ref pageHit, ref lockHit, ref chatHit, quickHits);
 
-            if (atkHit || swordHit || pageHit || lockHit || chatHit)
+            if (CombatClusterVisible && (atkHit || swordHit || pageHit || lockHit || chatHit))
                 return true;
 
             for (int i = 0; i < 4; i++)
             {
-                if (skillHits[i] || quickHits[i])
+                if ((CombatClusterVisible && skillHits[i]) || quickHits[i])
                     return true;
             }
 
@@ -628,7 +629,7 @@ using Client.Main.Helpers;
             HudLayout layout = ComputeLayout(viewSize);
             Rectangle chatRect = layout.Chat.GetBounds();
 
-            bool shouldBlock = TextFieldControl.ShouldBlockGameTouch;
+            bool shouldBlock = TextFieldControl.ShouldBlockGameTouch || MobileInputGuard.IsFrameConsumed;
             bool inputBlocked = InputBlocked?.Invoke() == true;
 
             TouchCollection rawTouches = MuGame.Instance != null ? MuGame.Instance.RawTouch : default;
@@ -715,6 +716,8 @@ using Client.Main.Helpers;
                     TouchLocation touch = touches[t];
                     if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
                         continue;
+                    if (MobileInputGuard.IsTouchBlocked(touch.Id))
+                        continue;
 
                     // Ignore the finger currently owning the virtual joystick so dragging it never triggers buttons.
                     if (joystickTouchId.HasValue && touch.Id == joystickTouchId.Value)
@@ -742,7 +745,7 @@ using Client.Main.Helpers;
                         quickPressed);
                 }
             }
-            else if (mouseLeft)
+            else if (mouseLeft && !MobileInputGuard.IsMouseBlocked)
             {
                 bool mouseJustPressed = !_prevMouseLeftDown;
                 Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
@@ -764,6 +767,23 @@ using Client.Main.Helpers;
                     ref chatPressed,
                     skillPressed,
                     quickPressed);
+            }
+
+            if (!CombatClusterVisible)
+            {
+                atkHeld = false;
+                swordHeld = false;
+                pageHeld = false;
+                lockHeld = false;
+                chatHeld = false;
+                pagePressed = false;
+                lockPressed = false;
+                chatPressed = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    skillHeld[i] = false;
+                    skillPressed[i] = false;
+                }
             }
 
             _prevMouseLeftDown = mouseLeft;
@@ -1519,6 +1539,9 @@ using Client.Main.Helpers;
                     }
                 }
             }
+
+            if (!CombatClusterVisible)
+                return;
 
             // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;

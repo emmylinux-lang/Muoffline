@@ -154,6 +154,7 @@ namespace Client.Main.Controls.UI.Mobile
             get => _topToggleOn;
             set => _topToggleOn = value;
         }
+        public bool RightMenuVisible { get; set; } = true;
 
         public MobileTopMenuControl()
         {
@@ -321,7 +322,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             base.Update(gameTime);
 
-            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true)
+            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true || MobileInputGuard.IsFrameConsumed)
             {
                 for (int i = 0; i < TotalHitCount; i++)
                     _wasPressed[i] = false;
@@ -332,17 +333,21 @@ namespace Client.Main.Controls.UI.Mobile
             Span<bool> hitNow = stackalloc bool[TotalHitCount];
 
             TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
-            for (int t = 0; t < touches.Count; t++)
+            if (touches.Count > 0)
             {
-                TouchLocation touch = touches[t];
-                if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                    continue;
+                for (int t = 0; t < touches.Count; t++)
+                {
+                    TouchLocation touch = touches[t];
+                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
+                        continue;
+                    if (MobileInputGuard.IsTouchBlocked(touch.Id))
+                        continue;
 
-                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                MarkHits(vPos, in layout, hitNow);
+                    Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touch.Position);
+                    MarkHits(vPos, in layout, hitNow);
+                }
             }
-
-            if (touches.Count == 0)
+            else if (!MobileInputGuard.IsMouseBlocked)
             {
                 MouseState mouse = Mouse.GetState();
                 if (mouse.LeftButton == ButtonState.Pressed)
@@ -352,29 +357,36 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
+            // Trigger on release for buttons that started pressed, consuming the frame so nothing underneath fires.
             for (int i = 0; i < TotalHitCount; i++)
             {
                 if (hitNow[i] && !_wasPressed[i])
                 {
                     _wasPressed[i] = true;
-                    InvokeControl(i);
                 }
-                else if (!hitNow[i])
+                else if (!hitNow[i] && _wasPressed[i])
                 {
                     _wasPressed[i] = false;
+                    InvokeControl(i);
+                    MobileInputGuard.ConsumeFrame(Scene);
                 }
             }
         }
 
-        private static void MarkHits(Vector2 vPos, in MenuLayout layout, Span<bool> hitNow)
+        private void MarkHits(Vector2 vPos, in MenuLayout layout, Span<bool> hitNow)
         {
             int px = (int)MathF.Round(vPos.X);
             int py = (int)MathF.Round(vPos.Y);
 
-            for (int i = 0; i < MenuButtonCount; i++)
+            if (RightMenuVisible)
             {
-                if (layout.GetMenuButton(i).Contains(px, py))
-                    hitNow[i] = true;
+                for (int i = 0; i < MenuButtonCount; i++)
+                {
+                    if (layout.GetMenuButton(i).Contains(px, py))
+                        hitNow[i] = true;
+                }
+                if (layout.Toggle.Contains(px, py))
+                    hitNow[IndexToggle] = true;
             }
 
             if (layout.Battery.Contains(vPos))
@@ -387,8 +399,6 @@ namespace Client.Main.Controls.UI.Mobile
                 hitNow[IndexHelper] = true;
             if (layout.HelperWrench.Contains(px, py))
                 hitNow[IndexHelperSettings] = true;
-            if (layout.Toggle.Contains(px, py))
-                hitNow[IndexToggle] = true;
         }
 
         private void InvokeControl(int index)
@@ -462,9 +472,12 @@ namespace Client.Main.Controls.UI.Mobile
 
             DrawHelperBox(sb, pixel, font, in layout, y2x);
 
-            DrawMenuButtons(sb, pixel, font, in layout, y2x);
+            if (RightMenuVisible)
+            {
+                DrawMenuButtons(sb, pixel, font, in layout, y2x);
 
-            DrawVerticalToggle(sb, pixel, layout.Toggle);
+                DrawVerticalToggle(sb, pixel, layout.Toggle);
+            }
         }
 
         private static void DrawUtilityCircle(
