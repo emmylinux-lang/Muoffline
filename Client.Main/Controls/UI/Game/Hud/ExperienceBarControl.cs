@@ -17,21 +17,22 @@ namespace Client.Main.Controls.UI.Game.Hud
     /// </summary>
     public class ExperienceBarControl : UIControl
     {
-        public const int BAR_HEIGHT = 10;
+        public const int BAR_HEIGHT = 24;
         private const int DESKTOP_STRIP_HEIGHT = 16;
         private const int STATUS_ICON_SIZE = 96;
         private const float LERP_SPEED = 6f;
         private const float LABEL_SCALE = 0.42f;
         private const int EDGE_PAD_X = 8;
+        private const float MIN_VISIBLE_FILL_ACTUAL_PX = 6f;
 
-        // Dark EXP bar palette (10 equal segments).
-        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 10, 14, 240);
+        // Dark EXP bar palette (10 equal segments) with bright blue fill for clear visibility.
+        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 12, 20, 240);
         private static readonly Color TopBorderColor = Color.FromNonPremultiplied(0, 0, 0, 245);
-        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(90, 96, 110, 110);
-        private static readonly Color FillTopColor = Color.FromNonPremultiplied(198, 158, 62, 245);
-        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(128, 96, 26, 245);
-        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(240, 212, 130, 145);
-        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(255, 232, 165, 210);
+        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(100, 140, 195, 145);
+        private static readonly Color FillTopColor = Color.FromNonPremultiplied(72, 184, 255, 255);
+        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(24, 110, 232, 255);
+        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(178, 230, 255, 195);
+        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(220, 245, 255, 240);
         private static readonly Color TickDark = Color.FromNonPremultiplied(0, 0, 0, 225);
         private static readonly Color TickLight = Color.FromNonPremultiplied(255, 255, 255, 42);
 
@@ -39,6 +40,7 @@ namespace Client.Main.Controls.UI.Game.Hud
         private static Color TextGold => MobileHudTheme.GoldText;
         private static Color TextMuted => MobileHudTheme.MutedGray;
         private static readonly Color TextShadow = Color.FromNonPremultiplied(0, 0, 0, 225);
+        private static readonly Color FpsGoodColor = Color.Yellow;
         private static Color GoodColor => MobileHudTheme.StatusGood;
         private static Color WarnColor => MobileHudTheme.StatusWarn;
         private static Color BadColor => MobileHudTheme.StatusBad;
@@ -109,12 +111,21 @@ namespace Client.Main.Controls.UI.Game.Hud
         }
 
         /// <summary>
-        /// Single source of truth for the EXP bar height in virtual UI pixels (10px on 2778x1284 mobile reference).
+        /// Single source of truth for the EXP bar height in virtual UI pixels (26px on 2778x1284 mobile reference).
         /// </summary>
         public static int GetBarHeight(Vector2 viewSize)
         {
             if (VirtualJoystickControl.IsSupportedPlatform)
-                return Math.Max(4, (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ExpBarRefHeight)));
+            {
+                if (UiScaler.IsConfigured && UiScaler.ScaleY > 0.01f && UiScaler.ActualSize.Y > 0)
+                {
+                    float targetActualH = MobileHudMetrics.ExpBarRefHeight * (UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
+                    int virtualH = (int)MathF.Round(targetActualH / UiScaler.ScaleY);
+                    return Math.Max(10, virtualH);
+                }
+
+                return Math.Max(10, (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ExpBarRefHeight)));
+            }
 
             return BAR_HEIGHT;
         }
@@ -170,9 +181,9 @@ namespace Client.Main.Controls.UI.Game.Hud
                 return;
             }
 
-            float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
-            float t = MathHelper.Clamp(LERP_SPEED * dt, 0f, 1f);
-            _displayRatio = MathF.Abs(_displayRatio - _targetRatio) < 0.0005f
+            float dt = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+            float t = dt > 0f ? 1f - MathF.Exp(-LERP_SPEED * dt) : 0f;
+            _displayRatio = MathF.Abs(_displayRatio - _targetRatio) < 0.0001f
                 ? _targetRatio
                 : MathHelper.Lerp(_displayRatio, _targetRatio, t);
         }
@@ -390,7 +401,14 @@ namespace Client.Main.Controls.UI.Game.Hud
 
                 int innerY = barRect.Y + (barRect.Height > 2 ? 2 : 1);
                 int innerH = Math.Max(1, barRect.Bottom - innerY);
-                int fillW = (int)MathF.Round(barRect.Width * MathHelper.Clamp(_displayRatio, 0f, 1f));
+                float clampedRatio = MathHelper.Clamp(_displayRatio, 0f, 1f);
+                int fillW = (int)MathF.Round(barRect.Width * clampedRatio);
+                if (clampedRatio > 0f)
+                {
+                    float scaleX = UiScaler.IsConfigured ? MathF.Max(UiScaler.ScaleX, 0.25f) : 1f;
+                    int minFillW = Math.Max(3, (int)MathF.Ceiling(MIN_VISIBLE_FILL_ACTUAL_PX / scaleX));
+                    fillW = Math.Clamp(Math.Max(fillW, minFillW), 1, barRect.Width);
+                }
 
                 if (fillW > 0)
                 {
@@ -487,7 +505,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                             float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
                             float fpsX = MathF.Round(MathF.Max(expPos.X + expSize.X + chatGap, pChat.X - chatGap - fpsTotalW));
                             float fpsY = MathF.Round(pStripTop + (pStripH - fpsSize.Y) * 0.5f);
-                            Color fpsColor = _lastFps >= 50 ? GoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                            Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
                             DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
                             DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + 0.65f, fpsY), fpsColor, pScale, Alpha);
                             DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
@@ -576,7 +594,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                         float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
                         float fpsX = MathF.Max(expPos.X + expSize.X + 10f, viewSize.X * 0.25f - fpsTotalW * 0.5f);
                         float fpsY = stripTop + (stripH - fpsSize.Y) * 0.5f;
-                        Color fpsColor = _lastFps >= 50 ? GoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                        Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
                         DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
                         DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
                         DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);

@@ -17,6 +17,7 @@ namespace Client.Main.Controls.UI.Mobile
     public sealed class VirtualJoystickControl : GameControl
     {
         private const float DeadZone = 0.13f;
+        private const float ReleaseDeadZone = 0.08f;
         private const float KnobSizeRatio = MobileHudMetrics.JoystickKnobRefDiameter / MobileHudMetrics.JoystickRefDiameter;
 
         private const int BaseTextureSize = 460;
@@ -331,13 +332,14 @@ namespace Client.Main.Controls.UI.Mobile
 
             _knobOffset = new Vector2(normX * rx, normY * ry);
 
-            if (normalizedDist < DeadZone)
+            float effectiveDeadZone = Direction.LengthSquared() > 0.0001f ? ReleaseDeadZone : DeadZone;
+            if (normalizedDist < effectiveDeadZone)
             {
                 Direction = Vector2.Zero;
                 return;
             }
 
-            float rescaled = (normalizedDist - DeadZone) / (1f - DeadZone);
+            float rescaled = (normalizedDist - effectiveDeadZone) / (1f - effectiveDeadZone);
             Vector2 dir = new Vector2(normX / normalizedDist, normY / normalizedDist);
             Direction = dir * Math.Clamp(rescaled, 0f, 1f);
         }

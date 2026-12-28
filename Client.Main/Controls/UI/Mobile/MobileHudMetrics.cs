@@ -133,8 +133,8 @@ namespace Client.Main.Controls.UI.Mobile
         public const float ChatBtnRefCenterY = 569f;
         public const float ChatBtnRefDiameter = 110f;
 
-        // Bottom EXP bar height (10px) and info strip height (28px) on 2778x1284.
-        public const float ExpBarRefHeight = 10f;
+        // Bottom EXP bar height (26px) and info strip height (28px) on 2778x1284.
+        public const float ExpBarRefHeight = 26f;
         public const float BottomInfoStripRefHeight = 28f;
 
         // Character / Inventory modal window (x=326..2452, y=47..1234 on 2778x1284).

@@ -89,10 +89,11 @@ namespace Client.Main.Objects.Player
 
         // Movement speed/run state (mirrors SourceMain 5.2 behavior)
         private const float BaseAnimationSpeed = 25f;
-        private const float JoystickRunEnableThreshold = 0.75f;
-        private const float JoystickRunDisableThreshold = 0.65f;
+        private const float JoystickRunEnableThreshold = 0.62f;
+        private const float JoystickRunDisableThreshold = 0.50f;
         private bool _isJoystickRunEligible;
         private float _runFrames;
+        private int _lastSpeedUpdateFrame = -1;
         private const float RunActivationFrames = 40f;
         private const float FenrirRunDelayFrames = 20f;
         private const float BaseWalkSpeedUnits = 12f;
@@ -1167,7 +1168,7 @@ namespace Client.Main.Objects.Player
         {
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
             float speedRatio = Constants.MOVE_SPEED > 0.001f
-                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.25f, 2.0f)
+                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.55f, 2.0f)
                 : 1f;
 
             AnimationSpeed = BaseAnimationSpeed * speedRatio;
@@ -1857,6 +1858,8 @@ namespace Client.Main.Objects.Player
 
             float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
             const float ReferenceFps = 25f;
+            bool shouldAdvanceRunFrames = _lastSpeedUpdateFrame != MuGame.FrameIndex;
+            _lastSpeedUpdateFrame = MuGame.FrameIndex;
 
             if (!isAboutToMove || isInSafeZone)
             {
@@ -1870,20 +1873,23 @@ namespace Client.Main.Objects.Player
                 else if (_isJoystickRunEligible && ActiveMoveSpeedMultiplier <= JoystickRunDisableThreshold)
                     _isJoystickRunEligible = false;
 
-                if (_isJoystickRunEligible && canRun)
+                if (shouldAdvanceRunFrames)
                 {
-                    if (_runFrames < RunActivationFrames)
-                        _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps, RunActivationFrames);
-                }
-                else if (_runFrames > 0f)
-                {
-                    _runFrames = MathF.Max(0f, _runFrames - dtClamped * ReferenceFps * 4f);
+                    if (_isJoystickRunEligible && canRun)
+                    {
+                        if (_runFrames < RunActivationFrames)
+                            _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps * 4f, RunActivationFrames);
+                    }
+                    else if (_runFrames > 0f)
+                    {
+                        _runFrames = MathF.Max(0f, _runFrames - dtClamped * ReferenceFps * 2f);
+                    }
                 }
             }
             else
             {
                 _isJoystickRunEligible = false;
-                if (_runFrames < RunActivationFrames && canRun)
+                if (shouldAdvanceRunFrames && _runFrames < RunActivationFrames && canRun)
                 {
                     _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps, RunActivationFrames);
                 }
@@ -1948,6 +1954,15 @@ namespace Client.Main.Objects.Player
             MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
 
             return _runFrames >= RunActivationFrames;
+        }
+
+        protected override void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
+        {
+            if (!IsMainWalker || world is not WalkableWorldControl walkableWorld)
+                return;
+
+            var flags = walkableWorld.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y);
+            UpdateMovementSpeedAndRunState(walkableWorld, flags, isAboutToMove: true, deltaSeconds);
         }
 
         private static bool IsTwoHandedWeaponKind(WeaponKind kind) =>

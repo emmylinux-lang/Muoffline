@@ -1185,7 +1185,7 @@ namespace Client.Main
                 (int)MathF.Ceiling(_fpsOverlayTextSize.Y) + padY * 2);
 
             Color textColor = fps >= 50
-                ? Color.LightGreen
+                ? Color.Yellow
                 : fps >= 30
                     ? Color.Yellow
                     : Color.OrangeRed;

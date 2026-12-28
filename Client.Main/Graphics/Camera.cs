@@ -1,4 +1,4 @@
-﻿using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework;
 using System;
 using System.Diagnostics;
 
@@ -20,7 +20,7 @@ namespace Client.Main.Graphics
 
         // Throttle CameraMoved events to avoid flooding subscribers during rapid camera updates
         private long _lastCameraMovedTimeMs = 0;
-        private const int CAMERA_MOVED_COOLDOWN_MS = 300; // milliseconds
+        private const int CAMERA_MOVED_COOLDOWN_MS = 100; // milliseconds
         private readonly object _cameraMovedLock = new object();
 
         // Screen shake state

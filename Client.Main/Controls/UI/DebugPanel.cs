@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using Client.Main.Controllers;
 using Client.Main.Content;
 using Client.Main.Models;
@@ -37,7 +37,7 @@ namespace Client.Main.Controls.UI
             var posY = Padding.Top;
             var labelHeight = 20;
 
-            Controls.Add(_fpsLabel = new LabelControl { Text = "FPS: {0}", TextColor = Color.LightGreen, X = posX, Y = posY });
+            Controls.Add(_fpsLabel = new LabelControl { Text = "FPS: {0}", TextColor = Color.Yellow, X = posX, Y = posY });
             Controls.Add(_mousePosLabel = new LabelControl { Text = "Mouse Position - X: {0}, Y:{1}", TextColor = Color.LightBlue, X = posX, Y = posY += labelHeight });
             Controls.Add(_playerCordsLabel = new LabelControl { Text = "Player Cords - X: {0}, Y:{1}", TextColor = Color.LightCoral, X = posX, Y = posY += labelHeight });
             Controls.Add(_mapTileLabel = new LabelControl { Text = "MAP Tile - X: {0}, Y:{1}", TextColor = Color.LightYellow, X = posX, Y = posY += labelHeight });

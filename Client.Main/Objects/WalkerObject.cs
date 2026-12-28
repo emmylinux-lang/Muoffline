@@ -2,6 +2,7 @@ using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
 using Client.Main.Graphics;
+using Client.Main.Helpers;
 using Client.Main.Models;
 using Client.Main.Objects.Monsters;
 using Client.Main.Objects.Player;
@@ -156,6 +157,7 @@ namespace Client.Main.Objects
             _isJoystickControlled = false;
             _joystickSpeedMultiplier = 0f;
             ActiveMoveSpeedMultiplier = 1f;
+            _cameraFollowInitialized = false;
 
             // Reset animation state to clear any stuck death animations
             _animationController?.Reset();
@@ -194,10 +196,15 @@ namespace Client.Main.Objects
             _targetAngle = Angle;
         }
 
-        private const float JoystickSpeedLerpSeconds = 0.15f;
-        private const float JoystickInitialSpeedFloor = 0.35f;
-        private const float JoystickInitialSpeedRatio = 0.45f;
+        private const float JoystickSpeedLerpSeconds = 0.08f;
+        private const float JoystickInitialSpeedFloor = 0.55f;
+        private const float JoystickInitialSpeedRatio = 0.65f;
         private const float JoystickEntityBlockRadius = 52f;
+        private const float CameraFollowSharpness = 24f;
+        private const float CameraSnapDistance = 300f;
+        private const float HeightLerpSharpness = 25f;
+        private Vector3 _smoothedCameraTarget;
+        private bool _cameraFollowInitialized;
         private static readonly float[] SlideDeflectionAnglesRad =
         {
             MathHelper.ToRadians(30f),
@@ -263,6 +270,8 @@ namespace Client.Main.Objects
             _isJoystickControlled = true;
             ActiveMoveSpeedMultiplier = _joystickSpeedMultiplier;
 
+            PrepareSpeedForMovement(world, deltaTime);
+
             if (this is PlayerObject player)
                 player.OnPlayerMoved();
 
@@ -283,7 +292,7 @@ namespace Client.Main.Objects
                 return;
 
             float terrainZ = world.Terrain.RequestTerrainHeight(nextX, nextY);
-            UpdateCameraPosition(new Vector3(nextX, nextY, terrainZ));
+            MoveTargetPosition = new Vector3(nextX, nextY, terrainZ);
 
             int maxTile = Constants.TERRAIN_SIZE - 1;
             int prevTileX = Math.Clamp((int)_location.X, 0, maxTile);
@@ -716,7 +725,7 @@ namespace Client.Main.Objects
             if (distTiles > 6f || MoveTargetPosition == Vector3.Zero)
             {
                 Vector3 snapped = TargetPosition;
-                UpdateCameraPosition(snapped);
+                UpdateCameraPosition(snapped, snapCamera: true);
                 Position = snapped;
                 _movementIntent = false;
             }
@@ -760,10 +769,11 @@ namespace Client.Main.Objects
 
             float worldExtraHeight = walkableWorld.ExtraHeight;
             float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+            float zoomAlpha = deltaTime > 0f ? 1f - MathF.Exp(-_zoomSpeed * deltaTime) : 0f;
             _currentCameraDistance = MathHelper.Lerp(
                 _currentCameraDistance,
                 _targetCameraDistance,
-                MathHelper.Clamp(_zoomSpeed * deltaTime, 0f, 1f));
+                zoomAlpha);
             _currentCameraDistance = MathHelper.Clamp(
                 _currentCameraDistance,
                 _minCameraDistance,
@@ -785,10 +795,28 @@ namespace Client.Main.Objects
             float desiredHeightOffset = heightScaleFactor * terrainHeightAtMoveTarget;
             float targetHeight = terrainHeightAtMoveTarget + desiredHeightOffset;
 
-            float interpolationFactor = MathHelper.Clamp(25f * deltaTime, 0f, 1f);
-            float newZ = MathHelper.Lerp(Position.Z, targetHeight, interpolationFactor);
+            float zAlpha = deltaTime > 0f ? 1f - MathF.Exp(-HeightLerpSharpness * deltaTime) : 0f;
+            float newZ = MathHelper.Lerp(Position.Z, targetHeight, zAlpha);
 
             Position = new Vector3(MoveTargetPosition.X, MoveTargetPosition.Y, newZ);
+
+            if (IsMainWalker)
+            {
+                UpdateCameraFollow(deltaTime, snap: false);
+                if (MovementDiagnostics.Enabled)
+                {
+                    MovementDiagnostics.RecordFrame(
+                        MuGame.FrameIndex,
+                        (float)gameTime.ElapsedGameTime.TotalSeconds,
+                        Position,
+                        Camera.Instance.Target,
+                        MoveSpeed,
+                        AnimationSpeed,
+                        ActiveMoveSpeedMultiplier,
+                        _isJoystickControlled ? ActiveMoveSpeedMultiplier : 0f,
+                        CurrentAction);
+                }
+            }
         }
 
 
@@ -804,7 +832,7 @@ namespace Client.Main.Objects
             {
                 _holdPosition = false;
                 MoveTargetPosition = TargetPosition;
-                UpdateCameraPosition(MoveTargetPosition);
+                UpdateCameraPosition(MoveTargetPosition, snapCamera: true);
                 return;
             }
 
@@ -828,7 +856,6 @@ namespace Client.Main.Objects
 
                     if (!_isPathPending)
                         _movementIntent = false;
-                    UpdateCameraPosition(MoveTargetPosition);
                     return;
                 }
 
@@ -845,40 +872,54 @@ namespace Client.Main.Objects
                     {
                         MoveTowards(_currentPath.Dequeue(), time);
                         if (remainingDistance <= 0.0001f)
-                        {
-                            UpdateCameraPosition(MoveTargetPosition);
                             return;
-                        }
                         continue;
                     }
 
                     if (!_isPathPending)
                         _movementIntent = false;
-                    UpdateCameraPosition(MoveTargetPosition);
                     return;
                 }
 
-                UpdateCameraPosition(MoveTargetPosition + direction * remainingDistance);
+                MoveTargetPosition += direction * remainingDistance;
                 return;
             }
-
-            UpdateCameraPosition(MoveTargetPosition);
         }
 
-        private void UpdateCameraPosition(Vector3 position)
+        private void UpdateCameraPosition(Vector3 position, bool snapCamera = false)
         {
             MoveTargetPosition = position;
             if (!IsMainWalker) return;
 
-            float x = _currentCameraDistance * (float)Math.Cos(_cameraPitch) * (float)Math.Sin(_cameraYaw);
-            float y = _currentCameraDistance * (float)Math.Cos(_cameraPitch) * (float)Math.Cos(_cameraYaw);
-            float z = _currentCameraDistance * (float)Math.Sin(_cameraPitch);
+            UpdateCameraFollow(0f, snap: snapCamera);
+        }
+
+        private void UpdateCameraFollow(float deltaTime, bool snap)
+        {
+            if (!IsMainWalker) return;
+
+            Vector3 desiredTarget = MoveTargetPosition;
+            if (snap || !_cameraFollowInitialized || Vector3.DistanceSquared(_smoothedCameraTarget, desiredTarget) > CameraSnapDistance * CameraSnapDistance)
+            {
+                _smoothedCameraTarget = desiredTarget;
+                _cameraFollowInitialized = true;
+            }
+            else if (deltaTime > 0f)
+            {
+                float alpha = 1f - MathF.Exp(-CameraFollowSharpness * deltaTime);
+                Vector3.Lerp(ref _smoothedCameraTarget, ref desiredTarget, alpha, out _smoothedCameraTarget);
+                if (Vector3.DistanceSquared(_smoothedCameraTarget, desiredTarget) < 0.0025f)
+                    _smoothedCameraTarget = desiredTarget;
+            }
+
+            float x = _currentCameraDistance * MathF.Cos(_cameraPitch) * MathF.Sin(_cameraYaw);
+            float y = _currentCameraDistance * MathF.Cos(_cameraPitch) * MathF.Cos(_cameraYaw);
+            float z = _currentCameraDistance * MathF.Sin(_cameraPitch);
             var cameraOffset = new Vector3(x, y, z);
-            var cameraPosition = position + cameraOffset;
 
             Camera.Instance.FOV = 35 * Constants.FOV_SCALE;
-            Camera.Instance.Position = cameraPosition;
-            Camera.Instance.Target = position;
+            Camera.Instance.Position = _smoothedCameraTarget + cameraOffset;
+            Camera.Instance.Target = _smoothedCameraTarget;
         }
 
         private void MoveTowards(Vector2 target, GameTime gameTime)
@@ -968,6 +1009,13 @@ namespace Client.Main.Objects
         }
 
         /// <summary>
+        /// Hook for derived walkers to refresh MoveSpeed before stepping continuous movement on the same frame.
+        /// </summary>
+        protected virtual void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
+        {
+        }
+
+        /// <summary>
         /// Sets a continuous facing angle (Z, in radians) without changing <see cref="Direction"/>.
         /// Useful for MU-like stand rotation behaviors which are not limited to 8 directions.
         /// </summary>
@@ -1007,7 +1055,7 @@ namespace Client.Main.Objects
         protected override void OnWorldChanged(WorldControl newWorld, WorldControl prevWorld)
         {
             base.OnWorldChanged(newWorld, prevWorld);
-            UpdateCameraPosition(Position);
+            UpdateCameraPosition(Position, snapCamera: true);
             UpdatePosition(new GameTime());
         }
     }
