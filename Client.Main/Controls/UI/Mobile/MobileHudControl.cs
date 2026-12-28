@@ -31,9 +31,11 @@ using Client.Main.Helpers;
         private static readonly Vector2 PageToggleFromBottomRight = new(0.25f, 0.08f);
         private static readonly Vector2 TargetLockFromBottomRight = new(0.11f, 0.13f);
 
-        private const int CircleTextureSize = 128;
-        private const int IconTextureSize = 64;
+        private const int CircleTextureSize = 256;
+        private const int IconTextureSize = 128;
         private const int ChatIconTextureSize = 128;
+        private const int ClusterArcTextureSize = 512;
+        private const float ClusterArcRefRadius = 220f;
 
         // Precomputed theme colors from shared MobileHudTheme.
         private static Color BtnFillNormal => MobileHudTheme.ActionBtnBg;
@@ -64,6 +66,7 @@ using Client.Main.Helpers;
         private static Texture2D _cachedCircleTexture;
         private static Texture2D _cachedThickRingTexture;
         private static Texture2D _cachedThinRingTexture;
+        private static Texture2D _cachedClusterArcTexture;
         private static Texture2D _cachedSwordTexture;
         private static Texture2D _cachedCrosshairTexture;
         private static Texture2D _cachedChatIconTexture;
@@ -893,6 +896,7 @@ using Client.Main.Helpers;
                 _cachedCircleTexture != null && !_cachedCircleTexture.IsDisposed &&
                 _cachedThickRingTexture != null && !_cachedThickRingTexture.IsDisposed &&
                 _cachedThinRingTexture != null && !_cachedThinRingTexture.IsDisposed &&
+                _cachedClusterArcTexture != null && !_cachedClusterArcTexture.IsDisposed &&
                 _cachedSwordTexture != null && !_cachedSwordTexture.IsDisposed &&
                 _cachedCrosshairTexture != null && !_cachedCrosshairTexture.IsDisposed &&
                 _cachedChatIconTexture != null && !_cachedChatIconTexture.IsDisposed &&
@@ -909,6 +913,7 @@ using Client.Main.Helpers;
             _cachedCircleTexture?.Dispose();
             _cachedThickRingTexture?.Dispose();
             _cachedThinRingTexture?.Dispose();
+            _cachedClusterArcTexture?.Dispose();
             _cachedSwordTexture?.Dispose();
             _cachedCrosshairTexture?.Dispose();
             _cachedChatIconTexture?.Dispose();
@@ -920,10 +925,10 @@ using Client.Main.Helpers;
             _cachedSlotFillTexture = CreateRoundedSlotFillTexture(device);
             _cachedSlotBorderTexture = CreateRoundedSlotBorderTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
-            // At 2778x1284: large buttons (ATK/Skill) are ~128.4px -> 2.0 texels ~= 2px physical border;
-            // small buttons (Sword/Page/TargetLock) are ~90px -> 2.84 texels ~= 2px physical border.
-            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.0f);
-            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 2.84f);
+            // Brighter, thicker rings (256px mipmapped): ~4.5px physical on large ATK/Skill buttons, ~3.8px on small buttons.
+            _cachedThickRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 9.0f);
+            _cachedThinRingTexture = CreateCircleRingTexture(device, CircleTextureSize, 10.5f);
+            _cachedClusterArcTexture = CreateClusterArcTexture(device, ClusterArcTextureSize);
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
             _cachedChatIconTexture = CreateChatIconTexture(device, ChatIconTextureSize);
@@ -961,7 +966,6 @@ using Client.Main.Helpers;
             bool isSlimVial,
             bool drawCross)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.65f;
@@ -1064,13 +1068,11 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateTownPortalScrollTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.65f;
@@ -1142,13 +1144,11 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateChatIconTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.85f;
@@ -1207,18 +1207,16 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateRoundedSlotFillTexture(GraphicsDevice device)
         {
-            const int size = 96;
-            const float radius = 16f;
+            const int size = 128;
+            const float radius = 21f;
             float half = (size - 1) * 0.5f;
             float innerHalf = half - radius;
 
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             for (int y = 0; y < size; y++)
             {
@@ -1240,19 +1238,17 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateRoundedSlotBorderTexture(GraphicsDevice device)
         {
-            const int size = 96;
-            const float radius = 16f;
-            const float borderWidth = 5f;
+            const int size = 128;
+            const float radius = 21f;
+            const float borderWidth = 7f;
             float half = (size - 1) * 0.5f;
             float innerHalf = half - radius;
 
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             for (int y = 0; y < size; y++)
             {
@@ -1275,16 +1271,14 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateCircleFillTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float radius = size * 0.5f - 2f;
+            float radius = size * 0.5f - 2.5f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1297,16 +1291,14 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateCircleRingTexture(GraphicsDevice device, int size, float thickness)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float outerR = size * 0.5f - 1.5f;
+            float outerR = size * 0.5f - 2f;
             float innerR = outerR - thickness;
 
             for (int y = 0; y < size; y++)
@@ -1314,16 +1306,42 @@ using Client.Main.Helpers;
                 for (int x = 0; x < size; x++)
                 {
                     float dist = MathF.Sqrt((x - half) * (x - half) + (y - half) * (y - half));
-                    float outerAlpha = Math.Clamp(outerR - dist + 0.75f, 0f, 1f);
-                    float innerAlpha = Math.Clamp(dist - innerR + 0.75f, 0f, 1f);
+                    float outerAlpha = Math.Clamp(outerR - dist + 0.85f, 0f, 1f);
+                    float innerAlpha = Math.Clamp(dist - innerR + 0.85f, 0f, 1f);
                     float alpha = outerAlpha * innerAlpha;
                     byte v = (byte)(alpha * 255f);
                     pixels[y * size + x] = new Color(v, v, v, v);
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
+        }
+
+        private static Texture2D CreateClusterArcTexture(GraphicsDevice device, int size)
+        {
+            // Subtle connecting ring drawn behind the action cluster buttons orbiting ATK.
+            var pixels = new Color[size * size];
+            float half = (size - 1) * 0.5f;
+            float ringR = size * 0.455f;
+            float coreHalf = size * 0.008f;
+            float haloHalf = size * 0.032f;
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dist = MathF.Sqrt((x - half) * (x - half) + (y - half) * (y - half));
+                    float dRing = MathF.Abs(dist - ringR);
+                    float core = Math.Clamp(coreHalf - dRing + 1.0f, 0f, 1f);
+                    float halo = Math.Clamp(1f - dRing / haloHalf, 0f, 1f);
+                    halo = halo * halo * 0.34f;
+                    float alpha = Math.Clamp(MathF.Max(core, halo), 0f, 1f);
+                    byte v = (byte)MathF.Round(alpha * 255f);
+                    pixels[y * size + x] = new Color(v, v, v, v);
+                }
+            }
+
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static float SdBox(float px, float py, float halfW, float halfH)
@@ -1337,7 +1355,6 @@ using Client.Main.Helpers;
 
         private static Texture2D CreateSwordIconTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             const float invSqrt2 = 0.70710678f;
@@ -1354,38 +1371,38 @@ using Client.Main.Helpers;
                     float u = (nx - ny) * invSqrt2;
                     float v = (nx + ny) * invSqrt2;
 
-                    // Blade body + tapered tip (bolder silhouette matching reference HUD).
+                    // Bold thick blade body + crisp tapered tip.
                     float bladeDist = float.MaxValue;
-                    if (v >= -0.10f && v <= 0.86f)
+                    if (v >= -0.10f && v <= 0.90f)
                     {
                         float halfW = v <= 0.50f
-                            ? 0.145f
-                            : 0.145f * Math.Clamp((0.84f - v) / 0.34f, 0f, 1f);
-                        bladeDist = MathF.Max(MathF.Abs(u) - halfW, MathF.Max(-0.08f - v, v - 0.84f));
+                            ? 0.21f
+                            : 0.21f * Math.Clamp((0.88f - v) / 0.38f, 0f, 1f);
+                        bladeDist = MathF.Max(MathF.Abs(u) - halfW, MathF.Max(-0.08f - v, v - 0.88f));
                     }
 
-                    // Crossguard.
-                    float guardDist = SdBox(u, v + 0.14f, 0.40f, 0.08f);
+                    // Bold crossguard.
+                    float guardDist = SdBox(u, v + 0.14f, 0.47f, 0.115f);
 
-                    // Grip / hilt.
-                    float gripDist = SdBox(u, v + 0.40f, 0.085f, 0.21f);
+                    // Thick grip / hilt.
+                    float gripDist = SdBox(u, v + 0.42f, 0.12f, 0.23f);
 
-                    // Pommel.
-                    float pommelDist = MathF.Sqrt(u * u + (v + 0.65f) * (v + 0.65f)) - 0.135f;
+                    // Prominent pommel.
+                    float pommelDist = MathF.Sqrt(u * u + (v + 0.68f) * (v + 0.68f)) - 0.165f;
 
                     float dist = MathF.Min(MathF.Min(bladeDist, guardDist), MathF.Min(gripDist, pommelDist));
-                    float alpha = Math.Clamp(0.5f - dist * (half * 0.68f), 0f, 1f);
+                    float alpha = Math.Clamp(0.5f - dist * (half * 0.74f), 0f, 1f);
                     if (alpha <= 0f)
                     {
                         pixels[y * size + x] = Color.Transparent;
                         continue;
                     }
 
-                    // Subtle steel ridge shading along the blade for clarity.
+                    // Crisp metallic ridge shading along the blade centerline.
                     float shade = 1f;
                     if (bladeDist <= guardDist && bladeDist <= gripDist && bladeDist <= pommelDist)
                     {
-                        shade = u >= 0f ? 1f : 0.84f;
+                        shade = u >= 0f ? 1f : 0.78f;
                     }
 
                     byte rgb = (byte)(alpha * shade * 255f);
@@ -1394,13 +1411,11 @@ using Client.Main.Helpers;
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateCrosshairIconTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
 
@@ -1412,22 +1427,29 @@ using Client.Main.Helpers;
                     float ny = (y - half) / half;
                     float r = MathF.Sqrt(nx * nx + ny * ny);
 
-                    // Two concentric rings + 4 cardinal ticks matching reference HUD.
-                    float outerRing = MathF.Abs(r - 0.62f) - 0.055f;
-                    float innerRing = MathF.Abs(r - 0.30f) - 0.050f;
+                    // Bold concentric rings + 4 cardinal ticks matching reference HUD (no dark disc behind it).
+                    float outerRing = MathF.Abs(r - 0.64f) - 0.072f;
+                    float innerRing = MathF.Abs(r - 0.31f) - 0.064f;
 
-                    float tickH = SdBox(MathF.Abs(nx) - 0.64f, ny, 0.22f, 0.050f);
-                    float tickV = SdBox(nx, MathF.Abs(ny) - 0.64f, 0.050f, 0.22f);
+                    float tickH = SdBox(MathF.Abs(nx) - 0.66f, ny, 0.24f, 0.064f);
+                    float tickV = SdBox(nx, MathF.Abs(ny) - 0.66f, 0.064f, 0.24f);
 
                     float dist = MathF.Min(MathF.Min(outerRing, innerRing), MathF.Min(tickH, tickV));
-                    float alpha = Math.Clamp(0.5f - dist * (half * 0.72f), 0f, 1f);
+                    float alpha = Math.Clamp(0.5f - dist * (half * 0.78f), 0f, 1f);
                     byte v = (byte)(alpha * 255f);
                     pixels[y * size + x] = new Color(v, v, v, v);
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
+        }
+
+        private static CircleButton ToActualCircle(in CircleButton btn)
+        {
+            Vector2 center = UiScaler.ToActual(btn.Center);
+            Vector2 size = UiScaler.ToActual(new Vector2(btn.RadiusX * 2f, btn.RadiusY * 2f)) - UiScaler.Offset;
+            float r = MathF.Max(8f, MathF.Min(size.X, size.Y) * 0.5f);
+            return new CircleButton(center, r, r);
         }
 
         private static void DrawRoundButton(
@@ -1490,23 +1512,28 @@ using Client.Main.Helpers;
                 MathF.Min(maxWidth / MathF.Max(rawSize.X, 1f), maxHeight / MathF.Max(rawSize.Y, 1f)));
             Vector2 scaledSize = rawSize * scale;
             Vector2 pos = new Vector2(
-                btn.Center.X - scaledSize.X * 0.5f,
-                btn.Center.Y - scaledSize.Y * 0.5f + yOffset);
+                MathF.Round(btn.Center.X - scaledSize.X * 0.5f),
+                MathF.Round(btn.Center.Y - scaledSize.Y * 0.5f + yOffset));
+            sb.DrawString(font, label, pos + new Vector2(1f, 1f), Color.Black * 0.65f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             sb.DrawString(font, label, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
-        private static void DrawCenteredIcon(SpriteBatch sb, Texture2D icon, in CircleButton btn, float sizeRatio, Color color)
+        private static void DrawCenteredIcon(SpriteBatch sb, Texture2D icon, in CircleButton btn, float sizeRatio, Color color, bool drawShadow = false, float scaleRef = 1f)
         {
             if (icon == null)
                 return;
 
-            int szW = (int)MathF.Round(btn.RadiusX * 2f * sizeRatio);
-            int szH = (int)MathF.Round(btn.RadiusY * 2f * sizeRatio);
+            int sz = Math.Max(12, (int)MathF.Round(btn.RadiusX * 2f * sizeRatio));
             var rect = new Rectangle(
-                (int)MathF.Round(btn.Center.X - szW * 0.5f),
-                (int)MathF.Round(btn.Center.Y - szH * 0.5f),
-                szW,
-                szH);
+                (int)MathF.Round(btn.Center.X - sz * 0.5f),
+                (int)MathF.Round(btn.Center.Y - sz * 0.5f),
+                sz,
+                sz);
+            if (drawShadow)
+            {
+                int off = Math.Max(1, (int)MathF.Round(2f * scaleRef));
+                sb.Draw(icon, new Rectangle(rect.X + off, rect.Y + off, rect.Width, rect.Height), Color.Black * 0.72f);
+            }
             sb.Draw(icon, rect, color);
         }
 
@@ -1520,24 +1547,35 @@ using Client.Main.Helpers;
             GraphicsDevice device = GraphicsManager.Instance.GraphicsDevice;
             EnsureTextures(device);
 
+            // Render in native back-buffer pixels (LinearClamp + mipmaps) so rings, icons, and labels
+            // stay razor-sharp with zero non-integer virtual->actual stretching.
             using var scope = new SpriteBatchScope(
                 GraphicsManager.Instance.Sprite,
                 SpriteSortMode.Deferred,
                 BlendState.AlphaBlend,
                 SamplerState.LinearClamp,
                 DepthStencilState.None,
-                transform: UiScaler.SpriteTransform);
+                RasterizerState.CullNone,
+                null,
+                Matrix.Identity);
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             SpriteFont font = GraphicsManager.Instance.Font;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
 
             Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
             HudLayout layout = ComputeLayout(viewSize);
+            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
 
             // Left quick-slot bar
             for (int i = 0; i < 4; i++)
             {
-                Rectangle rect = layout.GetQuickSlot(i);
+                Rectangle rawRect = UiScaler.ToActual(layout.GetQuickSlot(i));
+                int side = Math.Max(24, Math.Min(rawRect.Width, rawRect.Height));
+                var rect = new Rectangle(
+                    rawRect.X + (rawRect.Width - side) / 2,
+                    rawRect.Y + (rawRect.Height - side) / 2,
+                    side,
+                    side);
                 bool quickPressed = _activeQuickTouchIds[i] != null;
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
@@ -1556,31 +1594,29 @@ using Client.Main.Helpers;
                 else if (pixel != null)
                 {
                     sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
-                    UiDrawHelper.DrawBorder(sb, rect, borderColor, 5);
+                    UiDrawHelper.DrawBorder(sb, rect, borderColor, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
                 }
 
                 if (itemIcon != null && count > 0)
                 {
-                    int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
-                    int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
+                    int iconSize = Math.Max(16, (int)MathF.Round(rect.Width * 0.74f));
                     var iconRect = new Rectangle(
-                        rect.X + (rect.Width - iconSizeW) / 2,
-                        rect.Y + (rect.Height - iconSizeH) / 2 - 1,
-                        iconSizeW,
-                        iconSizeH);
+                        rect.X + (rect.Width - iconSize) / 2,
+                        rect.Y + (rect.Height - iconSize) / 2 - (int)MathF.Round(1f * scaleRef),
+                        iconSize,
+                        iconSize);
                     sb.Draw(itemIcon, iconRect, Color.White);
 
                     if (font != null)
                     {
                         string countText = _quickSlotCountTexts[i];
-                        float slotScale = rect.Height / 44f;
-                        float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
+                        float countScale = Math.Clamp((rect.Height * 0.28f) / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.15f);
                         Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
-                        float padX = MathF.Max(6f, rect.Width * 0.09f);
-                        float padY = MathF.Max(5f, rect.Height * 0.07f);
+                        float padX = MathF.Max(6f, rect.Width * 0.10f);
+                        float padY = MathF.Max(5f, rect.Height * 0.08f);
                         Vector2 countPos = new Vector2(
-                            rect.Right - countSize.X - padX,
-                            rect.Bottom - countSize.Y - padY);
+                            MathF.Round(rect.Right - countSize.X - padX),
+                            MathF.Round(rect.Bottom - countSize.Y - padY));
                         sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                         sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                     }
@@ -1588,29 +1624,29 @@ using Client.Main.Helpers;
                 else if (font != null)
                 {
                     string qLabel = _quickSlotLabels[i];
-                    float slotScale = rect.Height / 44f;
                     if (string.IsNullOrEmpty(qLabel))
                     {
                         const string plusLabel = "+";
-                        float plusScale = 0.5f * slotScale;
+                        float plusScale = Math.Clamp((rect.Height * 0.42f) / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.5f);
                         Vector2 textSize = MeasureLabelCached(font, plusLabel) * plusScale;
                         Vector2 textPos = new Vector2(
-                            rect.X + (rect.Width - textSize.X) * 0.5f,
-                            rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f);
+                            MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
+                            MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f * scaleRef));
                         sb.DrawString(font, plusLabel, textPos, PlusLabelColor, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
                     }
                     else
                     {
                         Vector2 rawSize = MeasureLabelCached(font, qLabel);
-                        float maxW = rect.Width - 6f;
-                        float maxH = rect.Height - 6f;
+                        float maxW = rect.Width - 10f * scaleRef;
+                        float maxH = rect.Height - 10f * scaleRef;
+                        float pref = Math.Clamp((rect.Height * 0.30f) / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.15f);
                         float labelScale = MathF.Min(
-                            0.42f * slotScale,
+                            pref,
                             MathF.Min(maxW / MathF.Max(rawSize.X, 1f), maxH / MathF.Max(rawSize.Y, 1f)));
                         Vector2 textSize = rawSize * labelScale;
                         Vector2 textPos = new Vector2(
-                            rect.X + (rect.Width - textSize.X) * 0.5f,
-                            rect.Y + (rect.Height - textSize.Y) * 0.5f);
+                            MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
+                            MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f));
                         sb.DrawString(font, qLabel, textPos, IconColorNormal, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
                     }
                 }
@@ -1619,55 +1655,78 @@ using Client.Main.Helpers;
             if (!CombatClusterVisible)
                 return;
 
+            CircleButton atkBtn = ToActualCircle(in layout.Atk);
+            CircleButton swordBtn = ToActualCircle(in layout.Sword);
+            CircleButton pageBtn = ToActualCircle(in layout.PageToggle);
+            CircleButton lockBtn = ToActualCircle(in layout.TargetLock);
+            CircleButton chatBtn = ToActualCircle(in layout.Chat);
+
+            // Subtle connecting circular arc linking all outer combat buttons around ATK (drawn behind buttons).
+            if (_cachedClusterArcTexture != null)
+            {
+                float arcRadius = ClusterArcRefRadius * scaleRef;
+                float texRadiusRatio = 0.455f;
+                int arcDiameter = Math.Max(40, (int)MathF.Round(arcRadius / texRadiusRatio));
+                var arcRect = new Rectangle(
+                    (int)MathF.Round(atkBtn.Center.X - arcDiameter * 0.5f),
+                    (int)MathF.Round(atkBtn.Center.Y - arcDiameter * 0.5f),
+                    arcDiameter,
+                    arcDiameter);
+                sb.Draw(_cachedClusterArcTexture, arcRect, MobileHudTheme.ActionClusterArc);
+            }
+
             // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
-            float atkLabelScale = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.AtkLabelRefHeight) / atkRawHeight;
-            DrawRoundButton(sb, in layout.Atk, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
-            DrawCenteredLabel(sb, font, in layout.Atk, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
+            float atkLabelScale = (MobileHudMetrics.AtkLabelRefHeight * scaleRef) / atkRawHeight;
+            DrawRoundButton(sb, in atkBtn, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
+            DrawCenteredLabel(sb, font, in atkBtn, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
 
             // 4 Skill buttons (d128 on 2778x1284) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
             {
-                CircleButton skBtn = layout.GetSkill(i);
+                CircleButton skBtn = ToActualCircle(layout.GetSkill(i));
                 bool activeSkill = _activeSkillTouchIds[i] != null;
-                float skScale = skBtn.RadiusY / 25f;
+                float lineH = font != null ? MathF.Max(font.LineSpacing, 1f) : 20f;
                 DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, activeSkill ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
                 string sLabel = _skillSlotLabels[i];
                 if (string.IsNullOrEmpty(sLabel))
-                    DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, 0.52f * skScale, -1f);
+                    DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, (skBtn.RadiusY * 0.96f) / lineH, -1f * scaleRef);
                 else
-                    DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, 0.36f * skScale);
+                    DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, (skBtn.RadiusY * 0.58f) / lineH);
             }
 
-            // Sword button (d91 at 2699,938 on 2778x1284) to the right of ATK
+            // Sword button (d91 at 2699,938 on 2778x1284) to the right of ATK — bolder thick sword icon
             bool swordActive = _activeSwordTouchId != null;
-            DrawRoundButton(sb, in layout.Sword, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedSwordTexture, in layout.Sword, 0.72f, swordActive ? IconColorPressed : IconColorNormal);
+            DrawRoundButton(sb, in swordBtn, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
+            DrawCenteredIcon(sb, _cachedSwordTexture, in swordBtn, 0.76f, swordActive ? IconColorPressed : IconColorNormal);
 
             // Page toggle button (d90 at 2456,1183 on 2778x1284, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
-            float pageScale = layout.PageToggle.RadiusY / 22f;
-            DrawRoundButton(sb, in layout.PageToggle, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
-            DrawCenteredLabel(sb, font, in layout.PageToggle, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, 0.34f * pageScale);
+            float pageLineH = font != null ? MathF.Max(font.LineSpacing, 1f) : 20f;
+            DrawRoundButton(sb, in pageBtn, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
+            DrawCenteredLabel(sb, font, in pageBtn, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, (pageBtn.RadiusY * 0.62f) / pageLineH);
 
-            // Target lock button (d91 at 2638,1119 on 2778x1284, same size as Sword, gold 2-ring crosshair)
-            Color lockFill = _targetLockActive ? BtnFillLockActive : BtnFillNormal;
-            Color lockBorder = _targetLockActive ? BtnBorderLockActive : BtnBorderGray;
-            DrawRoundButton(sb, in layout.TargetLock, lockFill, lockBorder, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedCrosshairTexture, in layout.TargetLock, 0.84f, _targetLockActive ? CrosshairGoldActive : CrosshairGold);
+            // Target lock button (d91 at 2638,1119 on 2778x1284): NO dark disc behind crosshair icon.
+            // Subtle drop shadow keeps it crisp over bright terrain; active state shows a glowing ring only.
+            if (_targetLockActive && _cachedThinRingTexture != null)
+            {
+                sb.Draw(_cachedThinRingTexture, lockBtn.GetBounds(), BtnBorderLockActive);
+            }
+            DrawCenteredIcon(sb, _cachedCrosshairTexture, in lockBtn, 0.88f, _targetLockActive ? CrosshairGoldActive : CrosshairGold, drawShadow: true, scaleRef: scaleRef);
 
             // Borderless floating chat icon (2 white speech bubbles, d110 at 2606,569 on 2778x1284)
             bool chatPressedOrActive = _activeChatTouchId != null || _chatActive;
             if (_cachedChatIconTexture != null)
             {
-                int szW = (int)MathF.Round(layout.Chat.RadiusX * 2f * 0.88f);
-                int szH = (int)MathF.Round(layout.Chat.RadiusY * 2f * 0.88f);
+                int sz = Math.Max(16, (int)MathF.Round(chatBtn.RadiusX * 2f * 0.88f));
                 var iconRect = new Rectangle(
-                    (int)MathF.Round(layout.Chat.Center.X - szW * 0.5f),
-                    (int)MathF.Round(layout.Chat.Center.Y - szH * 0.5f),
-                    szW,
-                    szH);
-                var shadowRect = new Rectangle(iconRect.X + 1, iconRect.Y + 2, iconRect.Width, iconRect.Height);
+                    (int)MathF.Round(chatBtn.Center.X - sz * 0.5f),
+                    (int)MathF.Round(chatBtn.Center.Y - sz * 0.5f),
+                    sz,
+                    sz);
+                int shOffX = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
+                int shOffY = Math.Max(2, (int)MathF.Round(2.5f * scaleRef));
+                var shadowRect = new Rectangle(iconRect.X + shOffX, iconRect.Y + shOffY, iconRect.Width, iconRect.Height);
                 sb.Draw(_cachedChatIconTexture, shadowRect, ChatBubbleShadow);
                 sb.Draw(_cachedChatIconTexture, iconRect, chatPressedOrActive ? Color.White * 0.78f : Color.White);
             }

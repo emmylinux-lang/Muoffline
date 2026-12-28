@@ -3,6 +3,7 @@ using Client.Main.Controllers;
 using Client.Main.Models;
 using Client.Main.Objects.Player;
 using Client.Main.Controls.UI.Common;
+using Client.Main.Helpers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -18,8 +19,8 @@ namespace Client.Main.Controls.UI.Mobile
     {
         private const float KnobSizeRatio = MobileHudMetrics.JoystickKnobRefDiameter / MobileHudMetrics.JoystickRefDiameter;
 
-        private const int BaseTextureSize = 460;
-        private const int KnobTextureSize = 155;
+        private const int BaseTextureSize = 512;
+        private const int KnobTextureSize = 256;
 
         public readonly struct JoystickLayout
         {
@@ -374,24 +375,44 @@ namespace Client.Main.Controls.UI.Mobile
 
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             JoystickLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
-            Vector2 center = layout.Center;
+            Vector2 centerActual = UiScaler.ToActual(layout.Center);
+            Vector2 baseActual = UiScaler.ToActual(new Vector2(layout.RadiusX * 2f, layout.RadiusY * 2f)) - UiScaler.Offset;
+            float baseDiameter = MathF.Max(16f, MathF.Min(baseActual.X, baseActual.Y));
+            float baseHalf = baseDiameter * 0.5f;
+
+            Vector2 knobCenterActual = UiScaler.ToActual(layout.Center + _knobOffset);
+            Vector2 knobActual = UiScaler.ToActual(new Vector2(layout.KnobRadiusX * 2f, layout.KnobRadiusY * 2f)) - UiScaler.Offset;
+            float knobDiameter = MathF.Max(12f, MathF.Min(knobActual.X, knobActual.Y));
+            float knobHalf = knobDiameter * 0.5f;
+
+            var baseRect = new Rectangle(
+                (int)MathF.Round(centerActual.X - baseHalf),
+                (int)MathF.Round(centerActual.Y - baseHalf),
+                Math.Max(1, (int)MathF.Round(baseDiameter)),
+                Math.Max(1, (int)MathF.Round(baseDiameter)));
+
+            var knobRect = new Rectangle(
+                (int)MathF.Round(knobCenterActual.X - knobHalf),
+                (int)MathF.Round(knobCenterActual.Y - knobHalf),
+                Math.Max(1, (int)MathF.Round(knobDiameter)),
+                Math.Max(1, (int)MathF.Round(knobDiameter)));
 
             bool active = IsActive;
-            var baseRect = new Rectangle(
-                (int)MathF.Round(center.X - layout.RadiusX),
-                (int)MathF.Round(center.Y - layout.RadiusY),
-                (int)MathF.Round(layout.RadiusX * 2f),
-                (int)MathF.Round(layout.RadiusY * 2f));
 
-            Vector2 knobCenter = center + _knobOffset;
-            var knobRect = new Rectangle(
-                (int)MathF.Round(knobCenter.X - layout.KnobRadiusX),
-                (int)MathF.Round(knobCenter.Y - layout.KnobRadiusY),
-                (int)MathF.Round(layout.KnobRadiusX * 2f),
-                (int)MathF.Round(layout.KnobRadiusY * 2f));
-
-            sb.Draw(_cachedBaseTexture, baseRect, Color.White);
-            sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.90f));
+            // Always draw joystick with LinearClamp + mipmaps in native actual pixels so rings and chevrons stay razor-sharp.
+            using (new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                null,
+                Matrix.Identity))
+            {
+                sb.Draw(_cachedBaseTexture, baseRect, Color.White);
+                sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.96f));
+            }
         }
 
         private static void EnsureTextures(GraphicsDevice device)
@@ -426,13 +447,11 @@ namespace Client.Main.Controls.UI.Mobile
             return MathF.Sqrt(dx * dx + dy * dy);
         }
 
-        private static float GetChevronAlpha(float nx, float ny, float outerR)
+        private static float GetChevronDistance(float nx, float ny)
         {
-            const float apex = 0.84f;
-            const float wingPos = 0.72f;
-            const float halfWidth = 0.12f;
-            const float strokeHalf = 0.017f;
-            float aa = MathF.Max(1.0f / MathF.Max(outerR, 1f), 0.004f);
+            const float apex = 0.855f;
+            const float wingPos = 0.705f;
+            const float halfWidth = 0.145f;
 
             // Up (^)
             float dUp = MathF.Min(
@@ -451,27 +470,36 @@ namespace Client.Main.Controls.UI.Mobile
                 DistanceToSegment(nx, ny, wingPos, -halfWidth, apex, 0f),
                 DistanceToSegment(nx, ny, apex, 0f, wingPos, halfWidth));
 
-            float d = MathF.Min(MathF.Min(dUp, dDown), MathF.Min(dLeft, dRight));
-            return Math.Clamp((strokeHalf + aa * 0.5f - d) / aa, 0f, 1f);
+            return MathF.Min(MathF.Min(dUp, dDown), MathF.Min(dLeft, dRight));
         }
 
         private static Texture2D CreateBaseTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
 
             float half = (size - 1) * 0.5f;
-            float outerR = half - 1.5f;
-            const float ringThickness = 2.0f;
+            float outerR = half - 2.0f;
+            float ringThickness = size * 0.013f;   // Soft pale-orange outer ring
+            float glowBand = size * 0.055f;        // Subtle pale-orange inner fade
 
-            // Subtle dark translucent base fill, thin muted ring, crisp 4-way muted-gold chevrons.
-            const float baseFillAlpha = 0.10f;
-            const float ringGray = 212f;
-            const float ringTargetA = 0.30f;
-            const float arrowR = 214f;
-            const float arrowG = 178f;
-            const float arrowB = 104f;
-            const float arrowTargetA = 0.78f;
+            // Pale warm-orange translucent disc + ring + bold orange-gold 4-way chevrons.
+            const float baseFillR = 224f;
+            const float baseFillG = 148f;
+            const float baseFillB = 56f;
+            const float baseFillAlpha = 0.08f;
+
+            const float ringR = 248f;
+            const float ringG = 178f;
+            const float ringB = 82f;
+            const float ringTargetA = 0.50f;
+
+            const float arrowStrokeHalf = 0.042f;
+            const float arrowShadowExtra = 0.018f;
+            const float arrowR = 250f;
+            const float arrowG = 180f;
+            const float arrowB = 64f;
+            const float arrowTargetA = 0.94f;
+            float aa = MathF.Max(1.1f / MathF.Max(outerR, 1f), 0.003f);
 
             for (int y = 0; y < size; y++)
             {
@@ -481,35 +509,58 @@ namespace Client.Main.Controls.UI.Mobile
                     float dy = y - half;
                     float dist = MathF.Sqrt(dx * dx + dy * dy);
 
-                    if (dist > outerR + 1.5f)
+                    if (dist > outerR + 2.0f)
                     {
                         pixels[y * size + x] = Color.Transparent;
                         continue;
                     }
 
-                    float edgeAlpha = Math.Clamp(outerR + 0.75f - dist, 0f, 1f);
+                    float edgeAlpha = Math.Clamp(outerR + 0.8f - dist, 0f, 1f);
                     float outA = baseFillAlpha * edgeAlpha;
-                    float outR = 0f;
-                    float outG = 0f;
-                    float outB = 0f;
+                    float outR = baseFillR * outA;
+                    float outG = baseFillG * outA;
+                    float outB = baseFillB * outA;
 
-                    // Very faint thin outer ring
+                    // Soft pale-orange inner rim glow fading inward from outer ring.
                     float innerRingR = outerR - ringThickness;
-                    float ringMask = Math.Clamp(dist - innerRingR + 0.5f, 0f, 1f) * edgeAlpha;
+                    if (dist < innerRingR && dist > innerRingR - glowBand)
+                    {
+                        float t = (dist - (innerRingR - glowBand)) / glowBand;
+                        float glowA = t * t * 0.14f * edgeAlpha;
+                        outR = ringR * glowA + outR * (1f - glowA);
+                        outG = ringG * glowA + outG * (1f - glowA);
+                        outB = ringB * glowA + outB * (1f - glowA);
+                        outA = glowA + outA * (1f - glowA);
+                    }
+
+                    // Pale warm-orange outer ring border.
+                    float ringMask = Math.Clamp(dist - innerRingR + 0.6f, 0f, 1f) * edgeAlpha;
                     if (ringMask > 0f)
                     {
                         float srcA = ringTargetA * ringMask;
-                        float srcRgb = ringGray * srcA;
-                        outR = srcRgb + outR * (1f - srcA);
-                        outG = srcRgb + outG * (1f - srcA);
-                        outB = srcRgb + outB * (1f - srcA);
+                        outR = ringR * srcA + outR * (1f - srcA);
+                        outG = ringG * srcA + outG * (1f - srcA);
+                        outB = ringB * srcA + outB * (1f - srcA);
                         outA = srcA + outA * (1f - srcA);
                     }
                     else
                     {
+                        // Bold thick 4-way orange-gold chevrons around the outer ring only (never over center knob).
                         float normX = dx / outerR;
                         float normY = dy / outerR;
-                        float chevMask = GetChevronAlpha(normX, normY, outerR);
+                        float dChev = GetChevronDistance(normX, normY);
+
+                        float shadowMask = Math.Clamp((arrowStrokeHalf + arrowShadowExtra + aa * 0.5f - dChev) / aa, 0f, 1f);
+                        if (shadowMask > 0f)
+                        {
+                            float sA = 0.42f * shadowMask * edgeAlpha;
+                            outR = outR * (1f - sA);
+                            outG = outG * (1f - sA);
+                            outB = outB * (1f - sA);
+                            outA = sA + outA * (1f - sA);
+                        }
+
+                        float chevMask = Math.Clamp((arrowStrokeHalf + aa * 0.5f - dChev) / aa, 0f, 1f);
                         if (chevMask > 0f)
                         {
                             float srcA = arrowTargetA * chevMask * edgeAlpha;
@@ -528,18 +579,20 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateKnobTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
 
             float half = (size - 1) * 0.5f;
-            float radius = half - 1.5f;
-            const float border = 2.6f;
+            float radius = half - 2.0f;
+            // Thick black outer border + one crisp thin bright inner ring, NO arrow/chevron on knob.
+            float blackBorderWidth = radius * 0.13f;
+            float brightRingWidth = radius * 0.032f;
+            float brightOuterR = radius - blackBorderWidth;
+            float brightInnerR = brightOuterR - brightRingWidth;
 
             for (int y = 0; y < size; y++)
             {
@@ -549,37 +602,60 @@ namespace Client.Main.Controls.UI.Mobile
                     float dy = y - half;
                     float dist = MathF.Sqrt(dx * dx + dy * dy);
 
-                    if (dist > radius + 1.5f)
+                    if (dist > radius + 2.0f)
                     {
                         pixels[y * size + x] = Color.Transparent;
                         continue;
                     }
 
-                    float edgeAlpha = Math.Clamp(radius + 0.75f - dist, 0f, 1f);
-                    float radial = Math.Clamp(dist / radius, 0f, 1f);
+                    float edgeAlpha = Math.Clamp(radius + 0.8f - dist, 0f, 1f);
+                    float radial = Math.Clamp(dist / MathF.Max(brightInnerR, 1f), 0f, 1f);
 
-                    float innerBorderR = radius - border;
-                    float borderAlpha = Math.Clamp(dist - innerBorderR + 0.5f, 0f, 1f);
+                    // Dark opaque charcoal center so base chevrons never show through faintly.
+                    float shade = 1f - radial * 0.42f;
+                    float outA = 0.96f;
+                    float outR = 38f * shade * outA;
+                    float outG = 36f * shade * outA;
+                    float outB = 34f * shade * outA;
 
-                    // Dark raised charcoal inner disc
-                    float shade = 1f - radial * 0.45f;
-                    const float fillA = 0.80f;
-                    float fillRgb = 48f * shade * fillA;
+                    // Crisp thin bright inner ring right inside the thick black outer border.
+                    float brightOuterMask = Math.Clamp(brightOuterR + 0.6f - dist, 0f, 1f);
+                    float brightInnerMask = Math.Clamp(dist - brightInnerR + 0.6f, 0f, 1f);
+                    float brightMask = brightOuterMask * brightInnerMask;
+                    if (brightMask > 0f)
+                    {
+                        float sA = 0.90f * brightMask;
+                        outR = 238f * sA + outR * (1f - sA);
+                        outG = 232f * sA + outG * (1f - sA);
+                        outB = 220f * sA + outB * (1f - sA);
+                        outA = sA + outA * (1f - sA);
+                    }
 
-                    // Crisp neutral gray knob rim
-                    float rimA = 0.78f * borderAlpha;
-                    float rimRgb = 152f * rimA;
+                    // Thick solid black outer border.
+                    float blackMask = Math.Clamp(dist - brightOuterR + 0.6f, 0f, 1f);
+                    if (blackMask > 0f)
+                    {
+                        float sA = 0.96f * blackMask;
+                        outR = 8f * sA + outR * (1f - sA);
+                        outG = 8f * sA + outG * (1f - sA);
+                        outB = 8f * sA + outB * (1f - sA);
+                        outA = sA + outA * (1f - sA);
+                    }
 
-                    float outA = (rimA + fillA * (1f - borderAlpha)) * edgeAlpha;
-                    float outRgb = (rimRgb + fillRgb * (1f - borderAlpha)) * edgeAlpha;
-                    byte rgb = (byte)Math.Clamp(MathF.Round(outRgb), 0f, 255f);
-                    byte a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
-                    pixels[y * size + x] = new Color(rgb, rgb, rgb, a);
+                    outR *= edgeAlpha;
+                    outG *= edgeAlpha;
+                    outB *= edgeAlpha;
+                    outA *= edgeAlpha;
+
+                    pixels[y * size + x] = new Color(
+                        (byte)Math.Clamp(MathF.Round(outR), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outG), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outB), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f));
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         public static void DrawCircle(SpriteBatch sb, Vector2 center, float radius, Color color)
