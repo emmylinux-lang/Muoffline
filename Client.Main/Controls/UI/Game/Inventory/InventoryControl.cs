@@ -2896,6 +2896,59 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
         }
 
+        /// <summary>
+        /// Returns a cached item texture (2D or pre-rendered BMD preview) without switching render targets.
+        /// Kicks off async asset preparation if not yet loaded. Safe to call during Draw on DiscardContents targets.
+        /// </summary>
+        public Texture2D TryGetCachedItemTextureForUi(InventoryItem item, int width, int height, GameTime gameTime = null, bool isHovered = false)
+        {
+            if (gameTime != null)
+            {
+                _currentGameTime = gameTime;
+            }
+
+            if (item == null)
+                return null;
+
+            string texturePath = item.Definition?.TexturePath;
+            if (string.IsNullOrEmpty(texturePath))
+                return null;
+
+            if (!texturePath.EndsWith(".bmd", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_itemTextureCache.TryGetValue(texturePath, out var cachedTexture) && cachedTexture != null && !cachedTexture.IsDisposed)
+                    return cachedTexture;
+
+                var texture = TextureLoader.Instance.GetTexture2D(texturePath);
+                if (texture != null)
+                {
+                    _itemTextureCache[texturePath] = texture;
+                }
+                else
+                {
+                    _ = TextureLoader.Instance.Prepare(texturePath);
+                }
+                return texture;
+            }
+
+            int w = Math.Max(1, width);
+            int h = Math.Max(1, height);
+            var cacheKey = (item, w, h, false);
+            if (_bmdPreviewCache.TryGetValue(cacheKey, out var cachedBmd) && cachedBmd != null && !cachedBmd.IsDisposed)
+            {
+                return cachedBmd;
+            }
+
+            var preview = BmdPreviewRenderer.TryGetCachedPreview(item, w, h);
+            if (preview != null && !preview.IsDisposed)
+            {
+                return preview;
+            }
+
+            _ = BMDLoader.Instance.Prepare(texturePath);
+            return null;
+        }
+
         public static void BuildInventoryPageGrid(
             IReadOnlyDictionary<byte, byte[]> allItems,
             int pageOffset,

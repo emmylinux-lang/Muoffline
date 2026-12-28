@@ -2255,6 +2255,14 @@ namespace Client.Main.Scenes
         }
 
         // ─────────────────────────── Draw Loop ───────────────────────────
+        public override void PrepareFrameRenderTargets(GameTime gameTime)
+        {
+            if (_mapController?.IsChangingWorld == true || World == null || World.Status != GameControlStatus.Ready)
+                return;
+
+            _mobileCharacterWindow?.PrepareFrameTargets(gameTime);
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (_mapController?.IsChangingWorld == true || World == null || World.Status != GameControlStatus.Ready)

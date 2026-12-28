@@ -297,6 +297,7 @@ namespace Client.Main.Controls.UI.Mobile
 
         // Cached MU equipment slot icons (loaded lazily from local Data/Interface/)
         private readonly Dictionary<byte, Texture2D?> _equipSlotTextures = new();
+        private readonly Dictionary<byte, Rectangle> _equipSlotSourceRects = new();
         private bool _equipSlotTexturesRequested;
 
         private Texture2D? _portraitTexture;
@@ -304,9 +305,10 @@ namespace Client.Main.Controls.UI.Mobile
         private CharacterClassNumber _lastPortraitClass;
         private bool _hasPortrait;
 
-        // 3D live hero preview surface
+        // 3D live hero preview surface (rendered in PrepareFrameTargets before MainRenderTarget is bound)
         private RenderTarget2D? _charPreviewTarget;
         private Point _charPreviewSize;
+        private bool _has3DPreview;
         private float _previewYawOffset = 0.25f;
         private float _previewTargetYaw = 0.25f;
         private bool _draggingModel;
@@ -522,6 +524,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             _statKeypad.Close();
             Visible = false;
+            _has3DPreview = false;
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
@@ -728,9 +731,9 @@ namespace Client.Main.Controls.UI.Mobile
                 layout.Body.Height);
 
             // Left column equipment slots (6 square slots: x=380, 127x127, start y=262, step=151)
-            int equipSlotW = RefW(MobileHudMetrics.CharWinEquipSlotSize);
+            int rawEquipSlotW = RefW(MobileHudMetrics.CharWinEquipSlotSize);
             int equipLeftX = RefToWinX(MobileHudMetrics.CharWinEquipLeftX);
-            int equipRightX = Math.Min(layout.OverviewLeft.Right - padX / 2 - equipSlotW, RefToWinX(MobileHudMetrics.CharWinEquipRightX));
+            int rightColAnchor = Math.Min(layout.OverviewLeft.Right - padX / 2, RefToWinX(MobileHudMetrics.CharWinEquipRightX) + rawEquipSlotW);
             int slotSqH = RefH(MobileHudMetrics.CharWinEquipSlotSize);
 
             // Reserve compact room at bottom of left panel for Zen + KỸ NĂNG without overlapping slots
@@ -738,25 +741,10 @@ namespace Client.Main.Controls.UI.Mobile
             int bottomBarY = layout.OverviewLeft.Bottom - bottomRowH - Math.Clamp(RefH(10f), 4, 8);
             int maxSlotBottom = bottomBarY - Math.Clamp(RefH(10f), 4, 8);
 
-            // Compute left column slots
             int leftStartY = RefToWinY(MobileHudMetrics.CharWinEquipStartY);
             int leftStepY = RefH(MobileHudMetrics.CharWinEquipStepY);
-            if (leftStartY + 5 * leftStepY + slotSqH > maxSlotBottom)
-            {
-                float compress = MathF.Max(0.55f, (maxSlotBottom - leftStartY) / (float)Math.Max(1, 5 * leftStepY + slotSqH));
-                leftStepY = Math.Max(18, (int)MathF.Round(leftStepY * compress));
-                slotSqH = Math.Max(16, (int)MathF.Round(slotSqH * compress));
-            }
-            layout.LeftSlot0 = new Rectangle(equipLeftX, leftStartY + leftStepY * 0, equipSlotW, slotSqH);
-            layout.LeftSlot1 = new Rectangle(equipLeftX, leftStartY + leftStepY * 1, equipSlotW, slotSqH);
-            layout.LeftSlot2 = new Rectangle(equipLeftX, leftStartY + leftStepY * 2, equipSlotW, slotSqH);
-            layout.LeftSlot3 = new Rectangle(equipLeftX, leftStartY + leftStepY * 3, equipSlotW, slotSqH);
-            layout.LeftSlot4 = new Rectangle(equipLeftX, leftStartY + leftStepY * 4, equipSlotW, slotSqH);
-            layout.LeftSlot5 = new Rectangle(equipLeftX, leftStartY + leftStepY * 5, equipSlotW, slotSqH);
-
-            // Right column slots: Pet (127x127), Weapon (127x178), Shield (127x178), Pendant + 2 Rings (127x95)
-            int rightPetY = RefToWinY(MobileHudMetrics.CharWinEquipStartY);
-            int rightPetH = RefH(MobileHudMetrics.CharWinEquipSlotSize);
+            int rightPetY = leftStartY;
+            int rightPetH = slotSqH;
             int weaponY = RefToWinY(MobileHudMetrics.CharWinWeaponTopY);
             int weaponH = RefH(MobileHudMetrics.CharWinWeaponHeight);
             int shieldY = RefToWinY(MobileHudMetrics.CharWinShieldTopY);
@@ -766,10 +754,21 @@ namespace Client.Main.Controls.UI.Mobile
             int ring2Y = RefToWinY(MobileHudMetrics.CharWinRing2Y);
             int accH = RefH(MobileHudMetrics.CharWinAccessoryHeight);
 
-            if (ring2Y + accH > maxSlotBottom)
+            float maxSlotSpan = MathF.Max(1f, maxSlotBottom - leftStartY);
+            float leftSpan = MathF.Max(1f, 5f * leftStepY + slotSqH);
+            float rightSpan = MathF.Max(1f, ring2Y + accH - rightPetY);
+            float compress = MathF.Min(1f, MathF.Min(maxSlotSpan / leftSpan, maxSlotSpan / rightSpan));
+            compress = MathF.Max(0.55f, compress);
+
+            // Scale slot width and heights uniformly when compressing vertically so square slots stay square.
+            int equipSlotW = Math.Max(16, (int)MathF.Round(rawEquipSlotW * compress));
+            int equipRightX = rightColAnchor - equipSlotW;
+
+            if (compress < 0.999f)
             {
-                float compress = MathF.Max(0.55f, (maxSlotBottom - rightPetY) / (float)Math.Max(1, ring2Y + accH - rightPetY));
                 int MapC(int y) => rightPetY + (int)MathF.Round((y - rightPetY) * compress);
+                leftStepY = Math.Max(18, (int)MathF.Round(leftStepY * compress));
+                slotSqH = Math.Max(16, (int)MathF.Round(slotSqH * compress));
                 rightPetH = Math.Max(16, (int)MathF.Round(rightPetH * compress));
                 weaponY = MapC(weaponY);
                 weaponH = Math.Max(22, (int)MathF.Round(weaponH * compress));
@@ -780,6 +779,15 @@ namespace Client.Main.Controls.UI.Mobile
                 ring2Y = MapC(ring2Y);
                 accH = Math.Max(14, (int)MathF.Round(accH * compress));
             }
+
+            layout.LeftSlot0 = new Rectangle(equipLeftX, leftStartY + leftStepY * 0, equipSlotW, slotSqH);
+            layout.LeftSlot1 = new Rectangle(equipLeftX, leftStartY + leftStepY * 1, equipSlotW, slotSqH);
+            layout.LeftSlot2 = new Rectangle(equipLeftX, leftStartY + leftStepY * 2, equipSlotW, slotSqH);
+            layout.LeftSlot3 = new Rectangle(equipLeftX, leftStartY + leftStepY * 3, equipSlotW, slotSqH);
+            layout.LeftSlot4 = new Rectangle(equipLeftX, leftStartY + leftStepY * 4, equipSlotW, slotSqH);
+            layout.LeftSlot5 = new Rectangle(equipLeftX, leftStartY + leftStepY * 5, equipSlotW, slotSqH);
+
+            // Right column slots: Pet (127x127), Weapon (127x178), Shield (127x178), Pendant + 2 Rings (127x95)
             layout.RightSlot0 = new Rectangle(equipRightX, rightPetY, equipSlotW, rightPetH);
             layout.RightSlot1 = new Rectangle(equipRightX, weaponY, equipSlotW, weaponH);
             layout.RightSlot2 = new Rectangle(equipRightX, shieldY, equipSlotW, shieldH);
@@ -1723,12 +1731,15 @@ namespace Client.Main.Controls.UI.Mobile
                 gd.Clear(Color.Transparent);
 
                 sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None);
-                DrawStaticShell(gd, sb, pixel, win, pWin, scaleX, scaleY, in style);
+                DrawStaticShell(gd, sb, pixel, win, pWin, scaleX, scaleY, in style, useLocalOrigin: true);
                 sb.End();
             }
             finally
             {
-                gd.SetRenderTargets(previousTargets);
+                if (previousTargets != null && previousTargets.Length > 0)
+                    gd.SetRenderTargets(previousTargets);
+                else
+                    gd.SetRenderTarget(null);
                 if (wasInBatch)
                 {
                     sb.Begin(
@@ -1790,7 +1801,14 @@ namespace Client.Main.Controls.UI.Mobile
                 var tex = await tl.PrepareAndGetTexture(path).ConfigureAwait(false);
                 if (tex != null && !tex.IsDisposed)
                 {
-                    MuGame.ScheduleOnMainThread(() => _equipSlotTextures[slotId] = tex);
+                    MuGame.ScheduleOnMainThread(() =>
+                    {
+                        if (tex.IsDisposed)
+                            return;
+
+                        _equipSlotTextures[slotId] = tex;
+                        _equipSlotSourceRects[slotId] = MuClassicSkin.ComputeOpaqueBounds(tex);
+                    });
                 }
             }
             catch
@@ -1807,30 +1825,33 @@ namespace Client.Main.Controls.UI.Mobile
             Rectangle pWin,
             float scaleX,
             float scaleY,
-            in FrameStyle style)
+            in FrameStyle style,
+            bool useLocalOrigin)
         {
             WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
-            var localWin = new Rectangle(0, 0, pWin.Width, pWin.Height);
+            Rectangle targetWin = useLocalOrigin ? new Rectangle(0, 0, pWin.Width, pWin.Height) : pWin;
+            int originX = useLocalOrigin ? pWin.X : 0;
+            int originY = useLocalOrigin ? pWin.Y : 0;
 
             // Flat rounded gradient window body (#1A222E -> #0A0E14) + crisp 1-2px outer border.
             MobileHudTheme.DrawRoundedVerticalGradient(
-                sb, gd, pixel, localWin, style.WindowRadius, _windowGradTex, Theme.WindowGradTop, Theme.WindowGradBottom);
+                sb, gd, pixel, targetWin, style.WindowRadius, _windowGradTex, Theme.WindowGradTop, Theme.WindowGradBottom);
             MobileHudTheme.DrawRoundedRectBorder(
-                sb, gd, pixel, localWin, style.WindowRadius, style.OuterBorder, Theme.BorderOuter);
+                sb, gd, pixel, targetWin, style.WindowRadius, style.OuterBorder, Theme.BorderOuter);
 
             if (_activeTab == CharacterTab.Stats)
             {
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Survival, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Attributes, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col2Attack, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Defense, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Pvp, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Survival, originX, originY, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Attributes, originX, originY, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col2Attack, originX, originY, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Defense, originX, originY, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Pvp, originX, originY, scaleX, scaleY), in style, includeHeaderBand: true);
             }
             else
             {
                 // Clean #0A0A0A flat rounded panels with 1px #2E3236 border (no header band/title/divider)
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewLeft, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: false);
-                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewRight, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: false);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewLeft, originX, originY, scaleX, scaleY), in style, includeHeaderBand: false);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewRight, originX, originY, scaleX, scaleY), in style, includeHeaderBand: false);
             }
         }
 
@@ -1862,6 +1883,89 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
+        /// <summary>
+        /// Builds/refreshes offscreen render targets (static window shell, live 3D hero preview,
+        /// fallback portrait, and uncached BMD item icons) BEFORE MainRenderTarget (DiscardContents)
+        /// is bound. Prevents iOS Metal/GLES from discarding the game scene behind Tab NHÂN VẬT.
+        /// </summary>
+        public void PrepareFrameTargets(GameTime gameTime)
+        {
+            if (!Visible)
+                return;
+
+            _lastGameTime = gameTime;
+            SyncBounds();
+
+            var gm = GraphicsManager.Instance;
+            var gd = gm?.GraphicsDevice;
+            if (gd == null || gd.IsDisposed)
+                return;
+
+            EnsureRoundedTextures(gd);
+            EnsureEquipSlotTexturesRequested();
+
+            float scaleX = UiScaler.IsConfigured && UiScaler.ScaleX > 0.001f ? UiScaler.ScaleX : 1f;
+            float scaleY = UiScaler.IsConfigured && UiScaler.ScaleY > 0.001f ? UiScaler.ScaleY : 1f;
+
+            Rectangle win = DisplayRectangle;
+            Rectangle pWin = ToPhys(win, scaleX, scaleY);
+            var style = new FrameStyle(pWin, scaleX, scaleY);
+            WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
+
+            EnsureStaticSurface(gd, win, pWin, scaleX, scaleY, in style);
+
+            if (_activeTab == CharacterTab.Character)
+            {
+                if (_inventoryDirty)
+                {
+                    RefreshInventoryCache();
+                }
+
+                _has3DPreview = RenderCharacterPreview(gd, in layout);
+                if (!_has3DPreview)
+                {
+                    EnsurePortrait(gd);
+                }
+
+                PrewarmVisibleItemPreviews(in layout, scaleX, scaleY, gameTime);
+            }
+            else
+            {
+                _has3DPreview = false;
+            }
+        }
+
+        private void PrewarmVisibleItemPreviews(in WindowLayout layout, float scaleX, float scaleY, GameTime gameTime)
+        {
+            var inv = _inventoryControl ?? InventoryControl.Instance;
+            if (inv == null)
+                return;
+
+            for (int i = 0; i < 6; i++)
+            {
+                PrewarmEquipSlotPreview(inv, LeftEquipSlotIds[i], ToPhys(layout.GetEquipSlotRect(false, i), scaleX, scaleY), gameTime);
+                PrewarmEquipSlotPreview(inv, RightEquipSlotIds[i], ToPhys(layout.GetEquipSlotRect(true, i), scaleX, scaleY), gameTime);
+            }
+
+            Rectangle gridRect = layout.BagGridRect;
+            for (int i = 0; i < _bagItems.Count; i++)
+            {
+                var item = _bagItems[i];
+                Rectangle itemRect = ComputeBagItemPhysRect(item, gridRect, layout.BagCellW, layout.BagCellH, layout.BagStepX, layout.BagStepY, scaleX, scaleY);
+                Rectangle iconRect = ComputeSlotIconRect(itemRect);
+                inv.ResolveItemTextureForUi(item, iconRect.Width, iconRect.Height, gameTime);
+            }
+        }
+
+        private void PrewarmEquipSlotPreview(InventoryControl inv, byte slotId, Rectangle slotRect, GameTime gameTime)
+        {
+            if (_equippedItems.TryGetValue(slotId, out var item) && item != null)
+            {
+                Rectangle iconRect = ComputeSlotIconRect(slotRect);
+                inv.ResolveItemTextureForUi(item, iconRect.Width, iconRect.Height, gameTime);
+            }
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (!Visible)
@@ -1886,21 +1990,22 @@ namespace Client.Main.Controls.UI.Mobile
             var style = new FrameStyle(pWin, scaleX, scaleY);
             WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
 
-            bool has3DPreview = false;
-            if (_activeTab == CharacterTab.Character)
-            {
-                has3DPreview = RenderCharacterPreview(gd, in layout);
-                if (!has3DPreview)
-                {
-                    EnsurePortrait(gd);
-                }
-            }
+            bool has3DPreview = _activeTab == CharacterTab.Character &&
+                                _has3DPreview &&
+                                _charPreviewTarget != null &&
+                                !_charPreviewTarget.IsDisposed;
 
-            // Build/refresh cached static shell in native physical pixels before beginning the modal draw sequence.
-            EnsureStaticSurface(gd, win, pWin, scaleX, scaleY, in style);
+            bool staticSurfaceReady = !_staticSurfaceDirty &&
+                                      _staticSurface != null &&
+                                      !_staticSurface.IsDisposed &&
+                                      _staticSurfaceSize.X == pWin.Width &&
+                                      _staticSurfaceSize.Y == pWin.Height &&
+                                      _staticSurfaceTab == _activeTab &&
+                                      _staticSurfaceDarkLord == _isDarkLordFamily;
 
             // Always open a dedicated LinearClamp native-pixel batch so we never inherit BaseScene's PointClamp
             // or Stretch-mode non-uniform scaling on borders, rounded corners, and text.
+            // Never switch RenderTarget inside Draw so DiscardContents MainRenderTarget stays intact on iOS.
             using var scope = new SpriteBatchScope(
                 sb,
                 SpriteSortMode.Deferred,
@@ -1911,7 +2016,7 @@ namespace Client.Main.Controls.UI.Mobile
                 effect: null,
                 transform: Matrix.Identity);
 
-            // Soft dim so game world remains clearly visible behind window
+            // Soft dim so game world remains clearly visible behind window (identical for both tabs)
             Rectangle pScreen = new(0, 0, Math.Max(1, gd.Viewport.Width), Math.Max(1, gd.Viewport.Height));
             sb.Draw(pixel, pScreen, Theme.BackdropDim * Alpha);
 
@@ -1921,16 +2026,14 @@ namespace Client.Main.Controls.UI.Mobile
             var shadowRect = new Rectangle(pWin.X + shX, pWin.Y + shY, pWin.Width, pWin.Height);
             MobileHudTheme.DrawRoundedRect(sb, gd, pixel, shadowRect, style.WindowRadius, MobileHudTheme.PanelShadow * Alpha);
 
-            // Draw cached static shell 1:1 in physical pixels (fallback directly if surface unavailable)
-            if (_staticSurface != null && !_staticSurface.IsDisposed)
+            // Draw cached static shell 1:1 in physical pixels (or draw directly at pWin with zero RT switch if not ready yet)
+            if (staticSurfaceReady)
             {
-                sb.Draw(_staticSurface, pWin, Color.White * Alpha);
+                sb.Draw(_staticSurface!, pWin, Color.White * Alpha);
             }
             else
             {
-                var pLocal = new Rectangle(0, 0, pWin.Width, pWin.Height);
-                MobileHudTheme.DrawRoundedVerticalGradient(sb, gd, pixel, pLocal, style.WindowRadius, _windowGradTex, Theme.WindowGradTop, Theme.WindowGradBottom, Alpha);
-                MobileHudTheme.DrawRoundedRectBorder(sb, gd, pixel, pLocal, style.WindowRadius, style.OuterBorder, Theme.BorderOuter * Alpha);
+                DrawStaticShell(gd, sb, pixel, win, pWin, scaleX, scaleY, in style, useLocalOrigin: false);
             }
 
             DrawHeader(gd, sb, pixel, font, in layout, scaleX, scaleY, in style);
@@ -2357,7 +2460,10 @@ namespace Client.Main.Controls.UI.Mobile
                     basicEffect.Projection = prevBasicP;
                 }
 
-                gd.SetRenderTargets(prevTargets);
+                if (prevTargets != null && prevTargets.Length > 0)
+                    gd.SetRenderTargets(prevTargets);
+                else
+                    gd.SetRenderTarget(null);
                 gd.BlendState = prevBlend;
                 gd.DepthStencilState = prevDepth;
                 gd.RasterizerState = prevRaster;
@@ -2513,30 +2619,19 @@ namespace Client.Main.Controls.UI.Mobile
             for (int i = 0; i < _bagItems.Count; i++)
             {
                 var item = _bagItems[i];
-                int iw = Math.Max(1, item.Definition.Width);
-                int ih = Math.Max(1, item.Definition.Height);
-                var itemRect = ToPhys(new Rectangle(
-                    gridRect.X + item.GridPosition.X * stepX,
-                    gridRect.Y + item.GridPosition.Y * stepY,
-                    (iw - 1) * stepX + cellW,
-                    (ih - 1) * stepY + cellH), scaleX, scaleY);
+                Rectangle itemRect = ComputeBagItemPhysRect(item, gridRect, cellW, cellH, stepX, stepY, scaleX, scaleY);
 
                 MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, itemRect, slotR, style.ThinBorder, Theme.SlotFilledBg * Alpha, Theme.BorderInner * (0.65f * Alpha));
 
-                int iconPad = Math.Max(2, Math.Min(itemRect.Width, itemRect.Height) / 14);
-                var iconRect = new Rectangle(
-                    itemRect.X + iconPad,
-                    itemRect.Y + iconPad,
-                    Math.Max(4, itemRect.Width - iconPad * 2),
-                    Math.Max(4, itemRect.Height - iconPad * 2));
-
-                Texture2D? itemTex = inv?.ResolveItemTextureForUi(item, iconRect.Width, iconRect.Height, _lastGameTime);
+                Rectangle iconRect = ComputeSlotIconRect(itemRect);
+                Texture2D? itemTex = inv?.TryGetCachedItemTextureForUi(item, iconRect.Width, iconRect.Height, _lastGameTime);
                 if (itemTex != null && !itemTex.IsDisposed)
                 {
-                    sb.Draw(itemTex, iconRect, Color.White * Alpha);
+                    Rectangle fittedRect = ComputeFittedRect(itemTex.Width, itemTex.Height, iconRect);
+                    sb.Draw(itemTex, fittedRect, Color.White * Alpha);
                     if (JewelShineOverlay.ShouldShine(item))
                     {
-                        _jewelShineScratch.Add((item, iconRect));
+                        _jewelShineScratch.Add((item, fittedRect));
                     }
                 }
                 else
@@ -2601,12 +2696,17 @@ namespace Client.Main.Controls.UI.Mobile
             Color borderColor = hasItem ? Theme.TabActiveBg : Theme.BorderInner;
             MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, Math.Min(style.ElementRadius, 5), style.ThinBorder, bgColor * Alpha, borderColor * Alpha);
 
-            // Standard MU carved-stone silver equipment slot icon from local Data/Interface/ when available
+            // Standard MU carved-stone silver equipment slot icon cropped to its opaque bounds and fit-centered
             if (_equipSlotTextures.TryGetValue(slotId, out var iconTex) && iconTex != null && !iconTex.IsDisposed)
             {
-                int inset = Math.Max(2, style.ThinBorder + 1);
-                var bgIconRect = new Rectangle(rect.X + inset, rect.Y + inset, Math.Max(4, rect.Width - inset * 2), Math.Max(4, rect.Height - inset * 2));
-                sb.Draw(iconTex, bgIconRect, Color.White * (hasItem ? 0.40f * Alpha : 0.92f * Alpha));
+                int bgPad = Math.Max(3, Math.Min(rect.Width, rect.Height) / 12);
+                var bgIconRect = new Rectangle(
+                    rect.X + bgPad,
+                    rect.Y + bgPad,
+                    Math.Max(4, rect.Width - bgPad * 2),
+                    Math.Max(4, rect.Height - bgPad * 2));
+                Rectangle? src = _equipSlotSourceRects.TryGetValue(slotId, out var trimmed) ? trimmed : null;
+                DrawTextureFitCentered(sb, iconTex, src, bgIconRect, Color.White * (hasItem ? 0.40f * Alpha : 0.92f * Alpha));
             }
             else if (!hasItem)
             {
@@ -2615,12 +2715,11 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (hasItem && item != null)
             {
-                int pad = Math.Max(2, Math.Min(rect.Width, rect.Height) / 14);
-                var itemRect = new Rectangle(rect.X + pad, rect.Y + pad, Math.Max(4, rect.Width - pad * 2), Math.Max(4, rect.Height - pad * 2));
-                Texture2D? tex = inv?.ResolveItemTextureForUi(item, itemRect.Width, itemRect.Height, _lastGameTime);
+                Rectangle itemRect = ComputeSlotIconRect(rect);
+                Texture2D? tex = inv?.TryGetCachedItemTextureForUi(item, itemRect.Width, itemRect.Height, _lastGameTime);
                 if (tex != null && !tex.IsDisposed)
                 {
-                    sb.Draw(tex, itemRect, Color.White * Alpha);
+                    DrawTextureFitCentered(sb, tex, null, itemRect, Color.White * Alpha);
                 }
                 else
                 {
@@ -2635,6 +2734,61 @@ namespace Client.Main.Controls.UI.Mobile
                         new Color(0, 0, 0, 185));
                 }
             }
+        }
+
+        private static Rectangle ComputeBagItemPhysRect(
+            InventoryItem item,
+            Rectangle gridRect,
+            int cellW,
+            int cellH,
+            int stepX,
+            int stepY,
+            float scaleX,
+            float scaleY)
+        {
+            int iw = Math.Max(1, item.Definition.Width);
+            int ih = Math.Max(1, item.Definition.Height);
+            return ToPhys(new Rectangle(
+                gridRect.X + item.GridPosition.X * stepX,
+                gridRect.Y + item.GridPosition.Y * stepY,
+                (iw - 1) * stepX + cellW,
+                (ih - 1) * stepY + cellH), scaleX, scaleY);
+        }
+
+        private static Rectangle ComputeSlotIconRect(Rectangle slotRect)
+        {
+            int pad = Math.Max(2, Math.Min(slotRect.Width, slotRect.Height) / 14);
+            return new Rectangle(
+                slotRect.X + pad,
+                slotRect.Y + pad,
+                Math.Max(4, slotRect.Width - pad * 2),
+                Math.Max(4, slotRect.Height - pad * 2));
+        }
+
+        private static Rectangle ComputeFittedRect(int srcW, int srcH, Rectangle destBounds)
+        {
+            if (srcW <= 0 || srcH <= 0 || destBounds.Width <= 0 || destBounds.Height <= 0)
+                return destBounds;
+
+            float fit = MathF.Min((float)destBounds.Width / srcW, (float)destBounds.Height / srcH);
+            int dw = Math.Max(1, (int)MathF.Round(srcW * fit));
+            int dh = Math.Max(1, (int)MathF.Round(srcH * fit));
+            return new Rectangle(
+                destBounds.X + (destBounds.Width - dw) / 2,
+                destBounds.Y + (destBounds.Height - dh) / 2,
+                dw,
+                dh);
+        }
+
+        private static void DrawTextureFitCentered(SpriteBatch sb, Texture2D tex, Rectangle? sourceRect, Rectangle destBounds, Color tint)
+        {
+            int sw = sourceRect?.Width ?? tex.Width;
+            int sh = sourceRect?.Height ?? tex.Height;
+            if (sw <= 0 || sh <= 0 || destBounds.Width <= 0 || destBounds.Height <= 0)
+                return;
+
+            Rectangle fitted = ComputeFittedRect(sw, sh, destBounds);
+            sb.Draw(tex, fitted, sourceRect, tint);
         }
 
         private static Rectangle GetCardContentRect(Rectangle card, float scaleY)
@@ -2809,8 +2963,10 @@ namespace Client.Main.Controls.UI.Mobile
             _statKeypad.Dispose();
             DisposeRoundedTextures();
             _equipSlotTextures.Clear();
+            _equipSlotSourceRects.Clear();
             _charPreviewTarget?.Dispose();
             _charPreviewTarget = null;
+            _has3DPreview = false;
             _staticSurface?.Dispose();
             _staticSurface = null;
             _portraitTexture = null;

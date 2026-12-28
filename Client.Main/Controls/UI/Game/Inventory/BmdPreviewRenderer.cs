@@ -470,7 +470,28 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 BoundingBox rotatedBounds = new BoundingBox(rotatedMin, rotatedMax);
                 Vector3 rotatedSize = rotatedBounds.Max - rotatedBounds.Min;
 
-                float scale = 15f / Math.Max(rotatedSize.X, Math.Max(rotatedSize.Y, rotatedSize.Z));
+                const float camDist = 40f;
+                const float fillFactor = 0.80f;
+                float fovY = MathHelper.ToRadians(30f);
+                float aspect = MathF.Max(0.1f, (float)width / Math.Max(1, height));
+                float tanHalfY = MathF.Tan(fovY * 0.5f);
+                float tanHalfX = tanHalfY * aspect;
+
+                float halfX = MathF.Max(rotatedSize.X * 0.5f, 1e-4f);
+                float halfY = MathF.Max(rotatedSize.Y * 0.5f, 1e-4f);
+                float halfZ = MathF.Max(rotatedSize.Z * 0.5f, 0f);
+
+                float scaleY = (fillFactor * camDist * tanHalfY) / (halfY + fillFactor * halfZ * tanHalfY);
+                float scaleX = (fillFactor * camDist * tanHalfX) / (halfX + fillFactor * halfZ * tanHalfX);
+                float scale = MathF.Min(scaleX, scaleY);
+                if (halfZ > 1e-4f && scale * halfZ > camDist - 2f)
+                {
+                    scale = (camDist - 2f) / halfZ;
+                }
+                if (!float.IsFinite(scale) || scale <= 0f)
+                {
+                    scale = 15f / MathF.Max(rotatedSize.X, MathF.Max(rotatedSize.Y, MathF.Max(rotatedSize.Z, 1e-4f)));
+                }
 
                 Vector3 originalCenter = (originalBounds.Min + originalBounds.Max) * 0.5f;
 

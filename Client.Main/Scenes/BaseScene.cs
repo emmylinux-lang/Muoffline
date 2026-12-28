@@ -315,6 +315,14 @@ namespace Client.Main.Scenes
             IsKeyboardEscapeConsumedThisFrame = true;
         }
 
+        /// <summary>
+        /// Renders offscreen UI/preview render targets before the scene's DiscardContents
+        /// main render target is bound. Override in subclasses that maintain live previews.
+        /// </summary>
+        public virtual void PrepareFrameRenderTargets(GameTime gameTime)
+        {
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (World == null)

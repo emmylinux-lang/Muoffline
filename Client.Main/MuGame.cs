@@ -684,6 +684,7 @@ namespace Client.Main
                 TextureLoader.Instance.BeginFrame();
 
                 FPSCounter.Instance.CalcFPS(gameTime);
+                ActiveScene?.PrepareFrameRenderTargets(gameTime);
                 DrawSceneToMainRenderTarget(gameTime);
                 ApplyPostProcessingEffects();
                 base.Draw(gameTime);
