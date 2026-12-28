@@ -77,6 +77,24 @@ namespace Client.Main.Controls.UI
             }
         }
 
+        /// <summary>
+        /// Marks an external native mobile overlay (such as the full iOS chat panel) as active or closed
+        /// so game world and HUD touches remain blocked without leaking through.
+        /// </summary>
+        public static void SetExternalMobileKeyboardOpen(bool open)
+        {
+            if (open)
+            {
+                Volatile.Write(ref _suppressTouchUntilRelease, true);
+                Volatile.Write(ref _isMobileKeyboardOpen, 1);
+            }
+            else
+            {
+                Volatile.Write(ref _suppressTouchUntilRelease, true);
+                Volatile.Write(ref _isMobileKeyboardOpen, 0);
+            }
+        }
+
         public static async Task<string> ShowMobileKeyboardAsync(MobileKeyboardRequest request)
         {
             bool isIos = OperatingSystem.IsIOS();

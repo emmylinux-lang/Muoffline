@@ -49,6 +49,31 @@ namespace Client.Main.Models
                     }
                     break;
 
+                case MessageType.Party:
+                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Nhóm] " : $"[Nhóm] {SenderID}: ";
+                    DisplayText = $"{PrefixText}{Text}";
+                    break;
+
+                case MessageType.Guild:
+                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Guild] " : $"[Guild] {SenderID}: ";
+                    DisplayText = $"{PrefixText}{Text}";
+                    break;
+
+                case MessageType.Union:
+                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Liên minh] " : $"[Liên minh] {SenderID}: ";
+                    DisplayText = $"{PrefixText}{Text}";
+                    break;
+
+                case MessageType.Gens:
+                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Gens] " : $"[Gens] {SenderID}: ";
+                    DisplayText = $"{PrefixText}{Text}";
+                    break;
+
+                case MessageType.GlobalPost:
+                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[GPost] " : $"[GPost] {SenderID}: ";
+                    DisplayText = $"{PrefixText}{Text}";
+                    break;
+
                 default:
                     if (!string.IsNullOrEmpty(SenderID))
                     {

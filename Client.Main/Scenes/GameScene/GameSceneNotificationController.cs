@@ -79,6 +79,14 @@ namespace Client.Main.Scenes
                 {
                     _chatLog?.AddMessage(string.Empty, pending.Message, MessageType.System);
                 }
+                else if (pending.Type == ServerMessage.MessageType.GuildNotice)
+                {
+                    _chatLog?.AddMessage(string.Empty, pending.Message, MessageType.Guild);
+                }
+                else if (pending.Type == ServerMessage.MessageType.GoldenCenter)
+                {
+                    _chatLog?.AddMessage(string.Empty, pending.Message, MessageType.Info);
+                }
             }
         }
     }

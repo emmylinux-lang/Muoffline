@@ -85,13 +85,25 @@ namespace Client.Main.Scenes
 
             if (MuGame.AppSettings?.OfflineMode == true)
             {
+                string selfName = MuGame.Network?.GetCharacterState()?.Name ?? "Hero";
                 if (e.MessageType == MessageType.Whisper && !string.IsNullOrWhiteSpace(e.Receiver))
                 {
                     _chatLog?.AddMessage(e.Receiver, e.Message, MessageType.Whisper, isOutgoing: true);
                 }
+                else if (e.MessageType == MessageType.GlobalPost)
+                {
+                    _chatLog?.AddMessage("System", "Global Post (GPost) cần kết nối máy chủ trực tuyến.", MessageType.System);
+                }
                 else
                 {
-                    _chatLog?.AddMessage(MuGame.Network?.GetCharacterState()?.Name ?? "Hero", e.Message, MessageType.Chat);
+                    string displayMsg = StripChannelPrefix(e.Message, e.MessageType);
+                    if (!string.IsNullOrWhiteSpace(displayMsg))
+                    {
+                        MessageType localType = e.MessageType is MessageType.Party or MessageType.Guild or MessageType.Union or MessageType.Gens
+                            ? e.MessageType
+                            : MessageType.Chat;
+                        _chatLog?.AddMessage(selfName, displayMsg, localType);
+                    }
                 }
                 return;
             }
@@ -109,14 +121,23 @@ namespace Client.Main.Scenes
             {
                 string receiver = e.Receiver;
                 string message = e.Message;
+                if (string.IsNullOrWhiteSpace(receiver) || string.IsNullOrWhiteSpace(message))
+                {
+                    _chatLog?.AddMessage("System", "Vui lòng nhập tên người nhận và nội dung thì thầm.", MessageType.Error);
+                    return;
+                }
+
                 Task.Run(async () =>
                 {
                     try
                     {
-                        await MuGame.Network.SendWhisperMessageAsync(receiver, message);
+                        bool sent = await MuGame.Network.SendWhisperMessageResultAsync(receiver, message);
                         MuGame.ScheduleOnMainThread(() =>
                         {
-                            _chatLog?.AddMessage(receiver, message, MessageType.Whisper, isOutgoing: true);
+                            if (sent)
+                                _chatLog?.AddMessage(receiver, message, MessageType.Whisper, isOutgoing: true);
+                            else
+                                _chatLog?.AddMessage("System", "Không thể gửi tin nhắn thì thầm.", MessageType.Error);
                         });
                     }
                     catch (Exception ex)
@@ -147,6 +168,22 @@ namespace Client.Main.Scenes
                     }
                 });
             }
+        }
+
+        private static string StripChannelPrefix(string message, MessageType type)
+        {
+            if (string.IsNullOrEmpty(message))
+                return string.Empty;
+
+            return type switch
+            {
+                MessageType.Union when message.StartsWith("@@", StringComparison.Ordinal) => message[2..].TrimStart(),
+                MessageType.Party when message.StartsWith("~", StringComparison.Ordinal) => message[1..].TrimStart(),
+                MessageType.Guild when message.StartsWith("@", StringComparison.Ordinal) => message[1..].TrimStart(),
+                MessageType.Gens when message.StartsWith("$", StringComparison.Ordinal) => message[1..].TrimStart(),
+                MessageType.GlobalPost when message.StartsWith("/post ", StringComparison.OrdinalIgnoreCase) => message[6..].TrimStart(),
+                _ => message
+            };
         }
     }
 }

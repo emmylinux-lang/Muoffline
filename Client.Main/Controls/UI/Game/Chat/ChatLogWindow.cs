@@ -60,6 +60,7 @@ namespace Client.Main.Controls.UI
 
         // --- State ---
         private readonly Dictionary<MessageType, List<ChatMessage>> _messages;
+        private readonly List<ChatMessage> _rawMessages = new(MAX_TOTAL_MESSAGES);
         // private readonly List<string> _filters; // Omitted filters for now
         private SpriteFont _font;
         private SpriteFont _fontBold;
@@ -94,9 +95,12 @@ namespace Client.Main.Controls.UI
         public int NumberOfShowingLines => _showingLines;
         public bool MobileLayoutEnabled => _mobileLayoutEnabled;
         public bool IsCollapsed => _isCollapsed;
+        public bool SuppressVisualsForOverlay { get; set; }
         public Func<bool> InputBlocked { get; set; }
         public event Action ChatBodyPressed;
         public event Action<string> WhisperTargetRequested;
+        public event Action<ChatMessage> MessageAdded;
+        public event Action<MessageType> ViewTypeChanged;
         private bool _showFrame; // Internal state for frame visibility
         private bool _isSysMsgVisible = true; // Internal state for system messages
         private bool _isChatLogVisible = true; // Internal state for chat log messages
@@ -185,9 +189,21 @@ namespace Client.Main.Controls.UI
             }
 
 
+            // Store unsplit real message once for native full chat overlay rendering.
+            var rawMsg = new ChatMessage(senderId, text, type, isOutgoing);
+            _rawMessages.Add(rawMsg);
+            if (_rawMessages.Count > MAX_TOTAL_MESSAGES)
+            {
+                _rawMessages.RemoveRange(0, _rawMessages.Count - MAX_TOTAL_MESSAGES);
+            }
+
             // Split text into lines if too long
             List<ChatMessage> splitLines = SplitText(senderId, text, type, isOutgoing);
-            if (splitLines.Count == 0) return; // Nothing to add
+            if (splitLines.Count == 0)
+            {
+                MessageAdded?.Invoke(rawMsg);
+                return;
+            }
 
             // Add to specific list (if not 'All')
             if (type != MessageType.All)
@@ -204,12 +220,7 @@ namespace Client.Main.Controls.UI
             // Always add to 'All'
             AddSplitLinesInternal(_messages[MessageType.All], splitLines, MAX_TOTAL_MESSAGES);
             // Update scroll if 'All' is active
-            if (_currentViewType == MessageType.All && type != MessageType.All)
-            {
-                if (_scrollOffset == 0) ScrollToBottom();
-                UpdateScrollbar();
-            }
-            else if (_currentViewType == MessageType.All && type == MessageType.All)
+            if (_currentViewType == MessageType.All)
             {
                 if (_scrollOffset == 0) ScrollToBottom();
                 UpdateScrollbar();
@@ -219,6 +230,39 @@ namespace Client.Main.Controls.UI
             {
                 _hasUnreadWhileCollapsed = true;
             }
+
+            MessageAdded?.Invoke(rawMsg);
+        }
+
+        /// <summary>
+        /// Returns true if a message of <paramref name="messageType"/> belongs to the given channel tab.
+        /// </summary>
+        public static bool MatchesChannelFilter(MessageType channel, MessageType messageType)
+        {
+            return channel switch
+            {
+                MessageType.All => true,
+                MessageType.System => messageType is MessageType.System or MessageType.Error or MessageType.Info or MessageType.GM,
+                _ => messageType == channel
+            };
+        }
+
+        /// <summary>
+        /// Returns a snapshot of unsplit real messages belonging to the given channel tab.
+        /// Does not drop or modify stored history.
+        /// </summary>
+        public List<ChatMessage> GetMessagesForChannel(MessageType channel)
+        {
+            var result = new List<ChatMessage>(_rawMessages.Count);
+            for (int i = 0; i < _rawMessages.Count; i++)
+            {
+                var msg = _rawMessages[i];
+                if (MatchesChannelFilter(channel, msg.Type))
+                {
+                    result.Add(msg);
+                }
+            }
+            return result;
         }
 
         /// <summary>
@@ -307,7 +351,7 @@ namespace Client.Main.Controls.UI
         /// </summary>
         public bool ContainsScreenPoint(Vector2 screenPoint)
         {
-            if (!Visible || Status != GameControlStatus.Ready)
+            if (!Visible || Status != GameControlStatus.Ready || SuppressVisualsForOverlay)
                 return false;
 
             Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
@@ -345,6 +389,7 @@ namespace Client.Main.Controls.UI
                 _currentViewType = newType;
                 ScrollToBottom(); // Reset scroll when changing type
                 UpdateScrollbar();
+                ViewTypeChanged?.Invoke(newType);
             }
         }
 
@@ -438,6 +483,10 @@ namespace Client.Main.Controls.UI
             if (_messages.ContainsKey(type))
             {
                 _messages[type].Clear();
+                if (type == MessageType.All)
+                    _rawMessages.Clear();
+                else
+                    _rawMessages.RemoveAll(m => m.Type == type);
                 if (type == _currentViewType)
                 {
                     _scrollOffset = 0;
@@ -455,6 +504,7 @@ namespace Client.Main.Controls.UI
             {
                 list.Clear();
             }
+            _rawMessages.Clear();
             _scrollOffset = 0;
             UpdateScrollbar();
         }
@@ -463,7 +513,7 @@ namespace Client.Main.Controls.UI
 
         public override void Update(GameTime gameTime)
         {
-            if (Status != GameControlStatus.Ready || !Visible || _font == null) return;
+            if (Status != GameControlStatus.Ready || !Visible || _font == null || SuppressVisualsForOverlay) return;
 
             base.Update(gameTime); // Updates IsMouseOver among other things
 
@@ -527,10 +577,9 @@ namespace Client.Main.Controls.UI
                         {
                             ChatMessage msg = msgList[_hoveredMessageGlobalIndex];
                             // Check if whisper can be sent to this message type
-                            if (!string.IsNullOrEmpty(msg.SenderID) && msg.Type != MessageType.System && msg.Type != MessageType.Error && msg.Type != MessageType.Unknown)
+                            if (!string.IsNullOrEmpty(msg.SenderID) && msg.Type != MessageType.System && msg.Type != MessageType.Error && msg.Type != MessageType.Info && msg.Type != MessageType.Unknown)
                             {
-                                // TODO: Invoke method in ChatInputBox to set whisper target
-                                Console.WriteLine($"[ChatLog] PLACEHOLDER: Set Whisper Target -> {msg.SenderID}");
+                                WhisperTargetRequested?.Invoke(msg.SenderID);
                             }
                         }
                     }
@@ -772,7 +821,7 @@ namespace Client.Main.Controls.UI
 
         public override void Draw(GameTime gameTime)
         {
-            if (Status != GameControlStatus.Ready || !Visible || _font == null)
+            if (Status != GameControlStatus.Ready || !Visible || _font == null || SuppressVisualsForOverlay)
                 return;
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
@@ -1245,6 +1294,7 @@ namespace Client.Main.Controls.UI
                     MessageType.Gens => new Color(168, 232, 128),
                     MessageType.GM => MobileHudTheme.GoldTextActive,
                     MessageType.Info => MobileHudTheme.ChatTextPrivate,          // Gold #EBC25D
+                    MessageType.GlobalPost => new Color(255, 209, 102),          // Warm amber #FFD166
                     _ => Color.White
                 };
             }
@@ -1262,6 +1312,7 @@ namespace Client.Main.Controls.UI
                 case MessageType.Gens: return Color.Black;
                 case MessageType.GM: return new Color(250, 200, 50);
                 case MessageType.Info: return Color.Goldenrod; // For GoldenCenter etc.
+                case MessageType.GlobalPost: return new Color(255, 209, 102);
                 default: return Color.White;
             }
         }
@@ -1281,6 +1332,7 @@ namespace Client.Main.Controls.UI
                 case MessageType.Union: return new Color(200, 200, 0, 200);
                 case MessageType.Gens: return new Color(150, 200, 100, 200);
                 case MessageType.GM: return new Color(30, 30, 30, 200);
+                case MessageType.GlobalPost: return new Color(40, 30, 10, 180);
                 case MessageType.Info: return Color.Transparent; // Info usually has no background
                 default: return Color.Transparent;
             }

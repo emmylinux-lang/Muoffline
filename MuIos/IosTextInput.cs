@@ -420,7 +420,7 @@ namespace MuIos
             return score;
         }
 
-        private static string DescribeWindow(UIWindow w)
+        internal static string DescribeWindow(UIWindow w)
         {
             if (w == null)
                 return "null";
@@ -429,7 +429,7 @@ namespace MuIos
                    $"frame={w.Frame}, bounds={w.Bounds}, rootVC={w.RootViewController?.GetType().Name ?? "null"}";
         }
 
-        private static UIWindow FindActiveWindow()
+        internal static UIWindow FindActiveWindow()
         {
             UIWindow best = null;
             int bestScore = -1;

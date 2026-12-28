@@ -1650,7 +1650,8 @@ namespace Client.Main.Scenes
 #if DEBUG
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] OnMobileChatPressed: chatInputNull={_chatInput == null}, " +
-                $"visible={_chatInput?.Visible}, " +
+                $"visible={_chatInput?.Visible}, overlayOpen={_chatInput?.IsChatOverlayOpen}, " +
+                $"overlayHandlerSet={ChatInputBoxControl.PlatformChatOverlayHandler != null}, " +
                 $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
                 $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
                 $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
@@ -1658,6 +1659,20 @@ namespace Client.Main.Scenes
 
             if (_chatInput == null)
                 return;
+
+            if (ChatInputBoxControl.PlatformChatOverlayHandler != null)
+            {
+                if (_chatInput.IsChatOverlayOpen)
+                {
+                    _chatInput.CloseMobileChatOverlay();
+                }
+                else
+                {
+                    _chatInput.TryOpenMobileChatOverlay();
+                }
+                UpdateMobileChatPositions();
+                return;
+            }
 
             if (_chatInput.Visible)
             {
@@ -1686,7 +1701,8 @@ namespace Client.Main.Scenes
 #if DEBUG
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] OnMobileChatBodyPressed: chatInputNull={_chatInput == null}, " +
-                $"visible={_chatInput?.Visible}, " +
+                $"visible={_chatInput?.Visible}, overlayOpen={_chatInput?.IsChatOverlayOpen}, " +
+                $"overlayHandlerSet={ChatInputBoxControl.PlatformChatOverlayHandler != null}, " +
                 $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
                 $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
                 $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
@@ -1694,6 +1710,13 @@ namespace Client.Main.Scenes
 
             if (_chatInput == null)
                 return;
+
+            if (ChatInputBoxControl.PlatformChatOverlayHandler != null)
+            {
+                _chatInput.TryOpenMobileChatOverlay();
+                UpdateMobileChatPositions();
+                return;
+            }
 
             if (!_chatInput.Visible)
             {
@@ -2013,7 +2036,7 @@ namespace Client.Main.Scenes
             if (_activeBuffsPanel != null) _activeBuffsPanel.Visible = hudVisible;
             if (_partyPanel != null) _partyPanel.Visible = hudVisible;
             if (_chatLog != null) _chatLog.Visible = hudVisible;
-            if (!hudVisible && _chatInput?.Visible == true)
+            if (!hudVisible && _chatInput != null && (_chatInput.Visible || _chatInput.IsChatOverlayOpen))
             {
                 _chatInput.Hide();
             }
@@ -2710,8 +2733,10 @@ namespace Client.Main.Scenes
                 return;
 
             var layout = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
+            bool overlayOpen = _chatInput?.IsChatOverlayOpen == true;
             bool inputVisible = _chatInput?.Visible == true;
-            _mobileHud.ChatActive = inputVisible;
+            _mobileHud.ChatActive = inputVisible || overlayOpen;
+            _chatLog.SuppressVisualsForOverlay = overlayOpen;
 
             if (_chatInput != null)
             {
@@ -3066,6 +3091,7 @@ namespace Client.Main.Scenes
                 _chatLog.ChatBodyPressed -= OnMobileChatBodyPressed;
                 _chatLog.WhisperTargetRequested -= StartWhisperToPlayer;
             }
+            _chatInput?.CloseMobileChatOverlay();
             base.Dispose();
         }
     }

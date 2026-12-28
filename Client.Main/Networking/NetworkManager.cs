@@ -160,11 +160,22 @@ namespace Client.Main.Networking
         /// <param name="message">The message content.</param>
         public async Task SendWhisperMessageAsync(string receiver, string message)
         {
+            _ = await SendWhisperMessageResultAsync(receiver, message);
+        }
+
+        /// <summary>
+        /// Sends a whisper message to the specified receiver and returns true if the packet was queued on the connection.
+        /// </summary>
+        public async Task<bool> SendWhisperMessageResultAsync(string receiver, string message)
+        {
             if (!IsConnected || _currentState < ClientConnectionState.InGame)
             {
                 _logger.LogWarning("Cannot send whisper message, not connected or not in game. State: {State}", _currentState);
-                return;
+                return false;
             }
+
+            if (string.IsNullOrWhiteSpace(receiver) || string.IsNullOrWhiteSpace(message))
+                return false;
 
             _logger.LogInformation("Sending Whisper to '{Receiver}': '{Message}'", receiver, message);
             try
@@ -172,11 +183,13 @@ namespace Client.Main.Networking
                 await _connectionManager.Connection.SendAsync(() =>
                    PacketBuilder.BuildWhisperMessagePacket(_connectionManager.Connection.Output, receiver, message)
                );
+                return true;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "💥 Error sending whisper message to {Receiver}.", receiver);
                 OnErrorOccurred($"Error sending whisper to {receiver}.");
+                return false;
             }
         }
 

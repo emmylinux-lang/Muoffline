@@ -216,7 +216,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             }
 
             var type = dispatch.Type;
-            var rawText = dispatch.RawText;
+            var rawText = dispatch.RawText ?? string.Empty;
 
             Models.MessageType uiType;
             string display = rawText;
@@ -224,23 +224,37 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             if (type == ChatMessage.ChatMessageType.Whisper)
             {
                 uiType = Models.MessageType.Whisper;
-                // Play whisper sound when receiving a whisper message
-                Controllers.SoundController.Instance.PlayBuffer("Sound/iWhisper.wav");
+                // Whisper sound is played centrally by ChatLogWindow.AddMessage when !isOutgoing.
             }
-            else if (rawText.StartsWith("~"))
+            else if (rawText.StartsWith("@@", StringComparison.Ordinal))
+            {
+                uiType = Models.MessageType.Union;
+                display = rawText[2..].TrimStart();
+            }
+            else if (rawText.StartsWith("~", StringComparison.Ordinal))
             {
                 uiType = Models.MessageType.Party;
                 display = rawText[1..].TrimStart();
             }
-            else if (rawText.StartsWith("@"))
+            else if (rawText.StartsWith("@", StringComparison.Ordinal))
             {
                 uiType = Models.MessageType.Guild;
                 display = rawText[1..].TrimStart();
             }
-            else if (rawText.StartsWith("$"))
+            else if (rawText.StartsWith("$", StringComparison.Ordinal))
             {
                 uiType = Models.MessageType.Gens;
                 display = rawText[1..].TrimStart();
+            }
+            else if (rawText.StartsWith("[POST]", StringComparison.OrdinalIgnoreCase))
+            {
+                uiType = Models.MessageType.GlobalPost;
+                display = rawText[6..].TrimStart();
+            }
+            else if (rawText.StartsWith("[GPOST]", StringComparison.OrdinalIgnoreCase))
+            {
+                uiType = Models.MessageType.GlobalPost;
+                display = rawText[7..].TrimStart();
             }
             else
             {
