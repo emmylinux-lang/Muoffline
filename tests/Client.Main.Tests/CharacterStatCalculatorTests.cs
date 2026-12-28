@@ -22,6 +22,7 @@ internal static class Program
         InventoryGridTests.RunAll(Run, True);
         EquipmentAttributeTests.RunAll(Run, True);
         MovementSimulationTests.RunAll(Run, True);
+        SkillAssignmentTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

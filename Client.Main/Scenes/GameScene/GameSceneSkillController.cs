@@ -162,25 +162,81 @@ namespace Client.Main.Scenes
             _scene.SetMouseInputConsumed();
         }
 
-        public bool TryCastSkillForMobile(Core.Client.SkillEntryState skill, MonsterObject preferredTarget)
+        public float GetRemainingCooldownSeconds(ushort skillId)
         {
-            if (skill == null)
+            if (skillId == 0 || !_nextSkillAllowedMs.TryGetValue(skillId, out double nextAllowed))
+                return 0f;
+
+            double remainMs = nextAllowed - GetNowMs();
+            return remainMs > 0 ? (float)(remainMs / 1000.0) : 0f;
+        }
+
+        public float GetTotalCooldownSeconds(ushort skillId)
+        {
+            int delayMs = SkillDatabase.GetSkillCooldown(skillId);
+            return delayMs > 0 ? delayMs / 1000f : 0f;
+        }
+
+        public bool IsSkillOnCooldown(ushort skillId)
+            => GetRemainingCooldownSeconds(skillId) > 0f;
+
+        public bool TryCastSkillForMobile(Core.Client.SkillEntryState skill, MonsterObject preferredTarget)
+            => TryCastSkillForMobile(skill, preferredTarget, out _);
+
+        public bool TryCastSkillForMobile(
+            Core.Client.SkillEntryState skill,
+            MonsterObject preferredTarget,
+            out SkillEligibilityResult failureReason)
+        {
+            failureReason = SkillEligibilityResult.NotLearned;
+            if (skill == null || skill.SkillId == 0)
+            {
                 return false;
+            }
 
             var hero = _scene.Hero;
-            if (hero == null || hero.IsDead || _scene.World is not WalkableWorldControl walkableForSkills)
-                return false;
-
-            var terrainFlags = walkableForSkills.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
-            if (terrainFlags.HasFlag(TWFlags.SafeZone))
+            if (hero == null || hero.IsDead)
             {
-                _logger?.LogDebug("Cannot use skill in SafeZone");
+                failureReason = SkillEligibilityResult.Dead;
+                return false;
+            }
+
+            if (_scene.World is not WalkableWorldControl walkableForSkills)
+            {
+                failureReason = SkillEligibilityResult.Busy;
+                return false;
+            }
+
+            var characterState = MuGame.Network?.GetCharacterState();
+            var terrainFlags = walkableForSkills.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
+            bool isInSafeZone = terrainFlags.HasFlag(TWFlags.SafeZone);
+            bool hasParty = MuGame.Network?.GetPartyManager()?.IsPartyActive() == true;
+
+            var check = SkillEligibilityService.CanUseSkillNow(
+                characterState,
+                skill.SkillId,
+                isInSafeZone: isInSafeZone,
+                isHeroDead: hero.IsDead,
+                isOnCooldown: IsSkillOnCooldown(skill.SkillId),
+                hasParty: hasParty,
+                checkResources: true);
+            if (check != SkillEligibilityResult.Ok)
+            {
+                failureReason = check;
+                _logger?.LogDebug("Mobile skill {SkillId} blocked: {Reason}", skill.SkillId, check);
                 return false;
             }
 
             if (skill.SkillId == TeleportSkillId)
             {
+                failureReason = SkillEligibilityResult.TeleportUnsupported;
                 _logger?.LogDebug("Teleport skill requires a tile target and is not supported from mobile skill slot.");
+                return false;
+            }
+
+            if (hero.IsAttackOrSkillAnimationPlaying())
+            {
+                failureReason = SkillEligibilityResult.Busy;
                 return false;
             }
 
@@ -192,39 +248,66 @@ namespace Client.Main.Scenes
             {
                 if (skill.SkillId == HellFireSkillId || skill.SkillId == InfernoSkillId || skill.SkillId == EvilSpiritSkillId)
                 {
-                    return UseAreaSkill(skill);
+                    bool castOk = UseAreaSkill(skill);
+                    failureReason = castOk ? SkillEligibilityResult.Ok : SkillEligibilityResult.Busy;
+                    return castOk;
                 }
 
                 if (preferredTarget != null && !preferredTarget.IsDead && preferredTarget.World == _scene.World)
                 {
                     if (IsInSkillRange(preferredTarget.Location, allowedRange))
-                        return UseAreaSkill(skill, preferredTarget.NetworkId);
+                    {
+                        bool castOk = UseAreaSkill(skill, preferredTarget.NetworkId);
+                        failureReason = castOk ? SkillEligibilityResult.Ok : SkillEligibilityResult.Busy;
+                        return castOk;
+                    }
 
                     QueueSkillCast(skill, preferredTarget, allowedRange, isAreaSkill: true);
+                    failureReason = SkillEligibilityResult.Ok;
                     return true;
                 }
 
-                return UseAreaSkill(skill, 0, hero.Location);
+                bool areaOk = UseAreaSkill(skill, 0, hero.Location);
+                failureReason = areaOk ? SkillEligibilityResult.Ok : SkillEligibilityResult.Busy;
+                return areaOk;
             }
 
             if (preferredTarget != null && !preferredTarget.IsDead && preferredTarget.World == _scene.World)
             {
                 if (IsInSkillRange(preferredTarget.Location, allowedRange))
-                    return UseSkillOnTarget(skill, preferredTarget);
+                {
+                    bool castOk = UseSkillOnTarget(skill, preferredTarget);
+                    failureReason = castOk ? SkillEligibilityResult.Ok : SkillEligibilityResult.Busy;
+                    return castOk;
+                }
 
                 QueueSkillCast(skill, preferredTarget, allowedRange, isAreaSkill: false);
+                failureReason = SkillEligibilityResult.Ok;
                 return true;
             }
 
             if (SkillDatabase.GetSkillType(skill.SkillId) == Client.Data.BMD.SkillType.Self)
             {
                 if (!TryBeginSkillCast(skill, hero))
+                {
+                    failureReason = SkillEligibilityResult.Busy;
                     return false;
+                }
 
-                _ = MuGame.Network?.GetCharacterService()?.SendSkillRequestAsync(skill.SkillId, hero.NetworkId);
+                if (MuGame.AppSettings?.OfflineMode == true)
+                {
+                    PlayOfflineSkillFeedback(skill.SkillId, hero, hero.Location);
+                }
+                else
+                {
+                    _ = MuGame.Network?.GetCharacterService()?.SendSkillRequestAsync(skill.SkillId, hero.NetworkId);
+                }
+
+                failureReason = SkillEligibilityResult.Ok;
                 return true;
             }
 
+            failureReason = SkillEligibilityResult.NoTarget;
             return false;
         }
 
@@ -437,9 +520,16 @@ namespace Client.Main.Scenes
             _logger?.LogInformation("Using targeted skill {SkillId} (Level {Level}) on target {TargetId}",
                 skill.SkillId, skill.SkillLevel, target.NetworkId);
 
-            _ = MuGame.Network.GetCharacterService().SendSkillRequestAsync(
-                skill.SkillId,
-                target.NetworkId);
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                PlayOfflineSkillFeedback(skill.SkillId, hero, target.Location, target.NetworkId);
+            }
+            else
+            {
+                _ = MuGame.Network.GetCharacterService().SendSkillRequestAsync(
+                    skill.SkillId,
+                    target.NetworkId);
+            }
 
             return true;
         }
@@ -566,15 +656,51 @@ namespace Client.Main.Scenes
             }
             byte rotation = (byte)(angleZ / MathHelper.TwoPi * 256f);
 
-            _ = MuGame.Network.GetCharacterService().SendAreaSkillRequestAsync(
-                skill.SkillId,
-                requestTargetX,
-                requestTargetY,
-                rotation,
-                extraTargetId: extraTargetId,
-                animationCounter: animationCounter);
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                PlayOfflineSkillFeedback(skill.SkillId, hero, new Vector2(requestTargetX, requestTargetY), extraTargetId);
+            }
+            else
+            {
+                _ = MuGame.Network.GetCharacterService().SendAreaSkillRequestAsync(
+                    skill.SkillId,
+                    requestTargetX,
+                    requestTargetY,
+                    rotation,
+                    extraTargetId: extraTargetId,
+                    animationCounter: animationCounter);
+            }
 
             return true;
+        }
+
+        private void PlayOfflineSkillFeedback(ushort skillId, PlayerObject hero, Vector2 targetLocation, ushort targetId = 0)
+        {
+            string soundPath = Client.Data.BMD.SkillDefinitions.GetSkillSound(skillId);
+            if (!string.IsNullOrEmpty(soundPath))
+            {
+                Controllers.SoundController.Instance?.PlayBuffer(soundPath);
+            }
+
+            if (_scene.World is WalkableWorldControl world)
+            {
+                float wx = (targetLocation.X + 0.5f) * Constants.TERRAIN_SCALE;
+                float wy = (targetLocation.Y + 0.5f) * Constants.TERRAIN_SCALE;
+                float wz = world.Terrain?.RequestTerrainHeight(wx, wy) ?? hero.Position.Z;
+                var ctx = new Objects.Effects.Skills.SkillEffectContext
+                {
+                    Caster = hero,
+                    TargetId = targetId,
+                    TargetPosition = new Vector3(wx, wy, wz),
+                    SkillId = skillId,
+                    World = world
+                };
+                if (Objects.Effects.Skills.SkillVisualEffectRegistry.TrySpawn(skillId, ctx, out var effect) && effect != null)
+                {
+                    world.Objects.Add(effect);
+                    _ = effect.Load();
+                }
+            }
         }
 
         private void QueueAreaSkillCast(Core.Client.SkillEntryState skill, Vector2 targetLocation, uint allowedRange)
@@ -599,16 +725,22 @@ namespace Client.Main.Scenes
             if (hero.IsAttackOrSkillAnimationPlaying())
                 return false;
 
-            if (!TryConsumeSkillDelay(skill.SkillId))
+            if (IsSkillOnCooldown(skill.SkillId))
                 return false;
 
-            // Check if player has enough mana and AG to use the skill
+            bool isInSafeZone = false;
+            if (_scene.World is WalkableWorldControl walkableWorld)
+            {
+                var flags = walkableWorld.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
+                isInSafeZone = flags.HasFlag(TWFlags.SafeZone);
+            }
+
+            // Check resources & eligibility BEFORE consuming cooldown so failed casts never lock the skill.
             var characterState = MuGame.Network?.GetCharacterState();
+            ushort manaCost = SkillDatabase.GetSkillManaCost(skill.SkillId);
+            ushort agCost = SkillDatabase.GetSkillAGCost(skill.SkillId);
             if (characterState != null)
             {
-                ushort manaCost = SkillDatabase.GetSkillManaCost(skill.SkillId);
-                ushort agCost = SkillDatabase.GetSkillAGCost(skill.SkillId);
-
                 if (characterState.CurrentMana < manaCost)
                 {
                     _logger?.LogDebug("Not enough mana to use skill {SkillId}. Required: {Required}, Current: {Current}",
@@ -624,11 +756,16 @@ namespace Client.Main.Scenes
                 }
             }
 
-            bool isInSafeZone = false;
-            if (_scene.World is WalkableWorldControl walkableWorld)
+            if (!TryConsumeSkillDelay(skill.SkillId))
+                return false;
+
+            // Deduct Mana/AG in offline mode (server owns resource updates in online mode).
+            if (MuGame.AppSettings?.OfflineMode == true && characterState != null && (manaCost > 0 || agCost > 0))
             {
-                var flags = walkableWorld.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
-                isInSafeZone = flags.HasFlag(TWFlags.SafeZone);
+                uint newMana = characterState.CurrentMana > manaCost ? characterState.CurrentMana - manaCost : 0u;
+                uint newAg = characterState.CurrentAbility > agCost ? characterState.CurrentAbility - agCost : 0u;
+                characterState.UpdateCurrentManaAbility(newMana, newAg);
+                MuGame.OfflineSaveService?.RequestAutoSave(characterState);
             }
 
             var action = hero.GetSkillAction(skill.SkillId, isInSafeZone);

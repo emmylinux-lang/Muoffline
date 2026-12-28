@@ -1616,6 +1616,8 @@ namespace Client.Main.Core.Client
 
         // --- Skill List Methods ---
 
+        public event Action SkillListChanged;
+
         /// <summary>
         /// Clears the character's skill list.
         /// </summary>
@@ -1623,6 +1625,7 @@ namespace Client.Main.Core.Client
         {
             _skillList.Clear();
             _logger.LogDebug("Skill list cleared.");
+            SkillListChanged?.Invoke();
         }
 
         /// <summary>
@@ -1630,8 +1633,12 @@ namespace Client.Main.Core.Client
         /// </summary>
         public void AddOrUpdateSkill(SkillEntryState skill)
         {
+            if (skill == null)
+                return;
+
             _skillList[skill.SkillId] = skill;
             _logger.LogDebug("Skill added/updated. Skill ID: {SkillId}, Level: {SkillLevel}", skill.SkillId, skill.SkillLevel);
+            SkillListChanged?.Invoke();
         }
 
         /// <summary>
@@ -1643,10 +1650,33 @@ namespace Client.Main.Core.Client
             if (removed)
             {
                 _logger.LogDebug("Skill removed. Skill ID: {SkillId}", skillId);
+                SkillListChanged?.Invoke();
             }
             else
             {
                 _logger.LogWarning("Attempted to remove skill with ID {SkillId}, but skill not found.", skillId);
+            }
+        }
+
+        /// <summary>
+        /// Returns true if the character has learned (or been granted by equipment) the given skill ID.
+        /// </summary>
+        public bool HasSkill(ushort skillId) => _skillList.ContainsKey(skillId);
+
+        /// <summary>
+        /// Gets the learned skill entry by ID, or null if not learned.
+        /// </summary>
+        public SkillEntryState GetSkill(ushort skillId)
+            => _skillList.TryGetValue(skillId, out var entry) ? entry : null;
+
+        /// <summary>
+        /// Returns true when the given skill ID is currently granted by an equipped weapon (offline mode).
+        /// </summary>
+        public bool IsWeaponGrantedSkill(ushort skillId)
+        {
+            lock (_equipmentBonusLock)
+            {
+                return _grantedWeaponSkillIds.Contains(skillId);
             }
         }
 
@@ -1838,6 +1868,12 @@ namespace Client.Main.Core.Client
             sb.AppendLine("-----------------------\n");
             return sb.ToString();
         }
+
+        /// <summary>
+        /// Zero-allocation lookup for a single inventory or equipment slot (safe for per-frame HUD checks).
+        /// </summary>
+        public bool TryGetInventoryItem(byte slot, out byte[] itemData)
+            => _inventoryItems.TryGetValue(slot, out itemData);
 
         /// <summary>
         /// Gets a read-only dictionary representation of the current inventory items.

@@ -83,6 +83,7 @@ using Client.Main.Helpers;
 
         public event Action AtkPressed;
         public event Action<int> SkillSlotPressed;
+        public event Action<int> SkillSlotEditRequested;
         public event Action SwordPressed;
         public event Action PageTogglePressed;
         public event Action TargetLockPressed;
@@ -90,6 +91,18 @@ using Client.Main.Helpers;
         public event Action<int> LeftQuickSlotPressed;
 
         private const int MouseFallbackTouchId = int.MinValue;
+        private const double SkillSlotLongPressSeconds = 0.45;
+
+        private struct SkillSlotDisplayState
+        {
+            public ushort SkillId;
+            public ushort MagicIcon;
+            public byte SkillUseType;
+            public bool IsUsable;
+            public float CooldownRemaining;
+            public float CooldownTotal;
+            public string FallbackLabel;
+        }
 
         private VirtualJoystickControl _joystick;
         private int _skillPageIndex;
@@ -99,6 +112,9 @@ using Client.Main.Helpers;
         private bool _prevMouseLeftDown;
         private int? _activeAtkTouchId;
         private readonly int?[] _activeSkillTouchIds = new int?[4];
+        private readonly double[] _skillHoldElapsed = new double[4];
+        private readonly bool[] _skillLongPressTriggered = new bool[4];
+        private readonly SkillSlotDisplayState[] _skillSlots = new SkillSlotDisplayState[4];
         private readonly string[] _skillSlotLabels = new string[4];
         private readonly string[] _quickSlotLabels = new string[4];
         private readonly QuickSlotIconType[] _quickSlotIcons = new QuickSlotIconType[4];
@@ -143,7 +159,36 @@ using Client.Main.Helpers;
         public void SetSkillSlotLabel(int slotIndex, string label)
         {
             if ((uint)slotIndex < 4)
+            {
                 _skillSlotLabels[slotIndex] = label;
+                _skillSlots[slotIndex].FallbackLabel = label;
+            }
+        }
+
+        public void SetSkillSlot(
+            int slotIndex,
+            ushort skillId,
+            ushort magicIcon,
+            byte skillUseType,
+            bool isUsable,
+            float cooldownRemaining,
+            float cooldownTotal,
+            string fallbackLabel = null)
+        {
+            if ((uint)slotIndex >= 4)
+                return;
+
+            _skillSlots[slotIndex] = new SkillSlotDisplayState
+            {
+                SkillId = skillId,
+                MagicIcon = magicIcon,
+                SkillUseType = skillUseType,
+                IsUsable = isUsable,
+                CooldownRemaining = MathF.Max(0f, cooldownRemaining),
+                CooldownTotal = MathF.Max(0f, cooldownTotal),
+                FallbackLabel = fallbackLabel
+            };
+            _skillSlotLabels[slotIndex] = fallbackLabel;
         }
 
         public void SetQuickSlotLabel(int slotIndex, string label)
@@ -737,6 +782,8 @@ using Client.Main.Helpers;
                 for (int i = 0; i < 4; i++)
                 {
                     _activeSkillTouchIds[i] = null;
+                    _skillHoldElapsed[i] = 0;
+                    _skillLongPressTriggered[i] = false;
                     _activeQuickTouchIds[i] = null;
                 }
                 _activeSwordTouchId = null;
@@ -854,12 +901,45 @@ using Client.Main.Helpers;
             if (atkHeld)
                 AtkPressed?.Invoke();
 
+            double dt = gameTime.ElapsedGameTime.TotalSeconds;
             for (int i = 0; i < 4; i++)
             {
-                if (!skillHeld[i])
-                    _activeSkillTouchIds[i] = null;
+                bool hasSkill = _skillSlots[i].SkillId != 0;
                 if (skillPressed[i])
-                    SkillSlotPressed?.Invoke(i);
+                {
+                    _skillHoldElapsed[i] = 0;
+                    _skillLongPressTriggered[i] = false;
+
+                    if (!hasSkill)
+                    {
+                        // Empty "+" slot opens Choose Skill dialog immediately on tap.
+                        SkillSlotEditRequested?.Invoke(i);
+                    }
+                }
+
+                if (skillHeld[i] && hasSkill && !_skillLongPressTriggered[i])
+                {
+                    _skillHoldElapsed[i] += dt;
+                    if (_skillHoldElapsed[i] >= SkillSlotLongPressSeconds)
+                    {
+                        _skillLongPressTriggered[i] = true;
+                        SkillSlotEditRequested?.Invoke(i);
+                    }
+                }
+
+                if (!skillHeld[i])
+                {
+                    // Short tap release on an assigned skill casts it (never opens dialog accidentally in combat).
+                    bool wasActive = _activeSkillTouchIds[i] != null;
+                    bool longPressed = _skillLongPressTriggered[i];
+                    _activeSkillTouchIds[i] = null;
+                    _skillHoldElapsed[i] = 0;
+                    _skillLongPressTriggered[i] = false;
+                    if (wasActive && hasSkill && !longPressed)
+                    {
+                        SkillSlotPressed?.Invoke(i);
+                    }
+                }
             }
 
             if (!swordHeld)
@@ -1714,12 +1794,64 @@ using Client.Main.Helpers;
                 CircleButton skBtn = ToActualCircle(layout.GetSkill(i));
                 bool activeSkill = _activeSkillTouchIds[i] != null;
                 float lineH = font != null ? MathF.Max(font.LineSpacing, 1f) : 20f;
-                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, activeSkill ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
-                string sLabel = _skillSlotLabels[i];
-                if (string.IsNullOrEmpty(sLabel))
+                ref readonly var slotState = ref _skillSlots[i];
+                bool hasSkill = slotState.SkillId != 0;
+                bool isOnCooldown = hasSkill && slotState.CooldownRemaining > 0.01f;
+                bool isUsable = hasSkill && slotState.IsUsable && !isOnCooldown;
+
+                Color ringColor = activeSkill
+                    ? BtnBorderPressed
+                    : (hasSkill && !isUsable ? new Color(130, 134, 142, 220) : BtnBorderGray);
+                if (hasSkill && activeSkill && _skillHoldElapsed[i] > 0.12)
+                {
+                    ringColor = MobileHudTheme.GoldTextActive;
+                }
+
+                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, ringColor, useThickRing: true);
+
+                if (!hasSkill)
+                {
                     DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, (skBtn.RadiusY * 0.96f) / lineH, -1f * scaleRef);
+                    continue;
+                }
+
+                var iconBounds = skBtn.GetBounds();
+                if (Client.Main.Controls.UI.Game.Skills.SkillIconAtlas.TryGetSkillIcon(
+                        device,
+                        slotState.SkillId,
+                        slotState.MagicIcon,
+                        slotState.SkillUseType,
+                        isUsable,
+                        out var sprite,
+                        out _))
+                {
+                    Rectangle fitRect = Client.Main.Controls.UI.Game.Skills.SkillIconAtlas.ComputeAspectFitRect(
+                        iconBounds,
+                        sprite.SourceRect.Width,
+                        sprite.SourceRect.Height,
+                        0.72f);
+                    Color tint = isUsable ? Color.White : new Color(150, 150, 160);
+                    sb.Draw(sprite.Texture, fitRect, sprite.SourceRect, tint);
+                }
                 else
-                    DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, (skBtn.RadiusY * 0.58f) / lineH);
+                {
+                    string fallback = string.IsNullOrEmpty(slotState.FallbackLabel) ? $"#{slotState.SkillId}" : slotState.FallbackLabel;
+                    DrawCenteredLabel(sb, font, in skBtn, fallback, isUsable ? IconColorNormal : MobileHudTheme.MutedGray, (skBtn.RadiusY * 0.50f) / lineH);
+                }
+
+                if (isOnCooldown)
+                {
+                    if (_cachedCircleTexture != null)
+                        sb.Draw(_cachedCircleTexture, iconBounds, Color.Black * 0.62f);
+
+                    if (font != null)
+                    {
+                        string cdText = slotState.CooldownRemaining >= 1f
+                            ? $"{slotState.CooldownRemaining:F1}s"
+                            : $"{slotState.CooldownRemaining:F1}";
+                        DrawCenteredLabel(sb, font, in skBtn, cdText, MobileHudTheme.GoldTextActive, (skBtn.RadiusY * 0.52f) / lineH);
+                    }
+                }
             }
 
             // Sword / Dagger mode button (d91 at 2699,938 on 2778x1284): Peace / PK / AutoPotion

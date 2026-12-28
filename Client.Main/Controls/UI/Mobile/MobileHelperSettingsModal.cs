@@ -1520,10 +1520,12 @@ namespace Client.Main.Controls.UI.Mobile
             if (row.SkillId != 0)
             {
                 var def = SkillDatabase.GetSkillDefinition(row.SkillId);
-                var type = SkillDatabase.GetSkillType(row.SkillId);
-                var tex = SkillSlotControl.GetSkillIcon(gd, row.SkillId, def?.MagicIcon ?? 0, type);
-                int pad = Math.Max(2, iconRect.Width / 12);
-                sb.Draw(tex, new Rectangle(iconRect.X + pad, iconRect.Y + pad, iconRect.Width - pad * 2, iconRect.Height - pad * 2), Color.White);
+                var innerIcon = new Rectangle(iconRect.X + 2, iconRect.Y + 2, Math.Max(4, iconRect.Width - 4), Math.Max(4, iconRect.Height - 4));
+                if (SkillSlotControl.TryGetSkillIconSprite(gd, row.SkillId, def?.MagicIcon ?? 0, usable: true, out var sprite, out _))
+                {
+                    var fit = SkillIconAtlas.ComputeAspectFitRect(innerIcon, sprite.SourceRect.Width, sprite.SourceRect.Height, 1f);
+                    sb.Draw(sprite.Texture, fit, sprite.SourceRect, Color.White);
+                }
             }
 
             if (font != null)
@@ -1545,10 +1547,12 @@ namespace Client.Main.Controls.UI.Mobile
             MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, iconRect, btnR, borderT, MobileHudTheme.WindowSlotEmptyBg, row.ToggleValue ? MobileHudTheme.GoldDim : MobileHudTheme.WindowPanelBorder);
 
             var def = SkillDatabase.GetSkillDefinition(row.SkillId);
-            var type = SkillDatabase.GetSkillType(row.SkillId);
-            var tex = SkillSlotControl.GetSkillIcon(gd, row.SkillId, def?.MagicIcon ?? 0, type);
-            int pad = Math.Max(2, iconRect.Width / 12);
-            sb.Draw(tex, new Rectangle(iconRect.X + pad, iconRect.Y + pad, iconRect.Width - pad * 2, iconRect.Height - pad * 2), Color.White);
+            var innerIcon = new Rectangle(iconRect.X + 2, iconRect.Y + 2, Math.Max(4, iconRect.Width - 4), Math.Max(4, iconRect.Height - 4));
+            if (SkillSlotControl.TryGetSkillIconSprite(gd, row.SkillId, def?.MagicIcon ?? 0, usable: true, out var sprite, out _))
+            {
+                var fit = SkillIconAtlas.ComputeAspectFitRect(innerIcon, sprite.SourceRect.Width, sprite.SourceRect.Height, 1f);
+                sb.Draw(sprite.Texture, fit, sprite.SourceRect, Color.White);
+            }
 
             int btnW = Math.Clamp((int)MathF.Round(180f * sRef), 60, Math.Max(62, rowRect.Width / 3));
             int btnH = Math.Clamp((int)MathF.Round(rowRect.Height * 0.80f), 24, rowRect.Height);
@@ -1715,10 +1719,12 @@ namespace Client.Main.Controls.UI.Mobile
                     if (skillId != 0)
                     {
                         var def = SkillDatabase.GetSkillDefinition(skillId);
-                        var t = SkillDatabase.GetSkillType(skillId);
-                        var tex = SkillSlotControl.GetSkillIcon(gd, skillId, def?.MagicIcon ?? 0, t);
-                        int pad = Math.Max(2, iconRect.Width / 12);
-                        sb.Draw(tex, new Rectangle(iconRect.X + pad, iconRect.Y + pad, iconRect.Width - pad * 2, iconRect.Height - pad * 2), Color.White);
+                        var innerIcon = new Rectangle(iconRect.X + 2, iconRect.Y + 2, Math.Max(4, iconRect.Width - 4), Math.Max(4, iconRect.Height - 4));
+                        if (SkillSlotControl.TryGetSkillIconSprite(gd, skillId, def?.MagicIcon ?? 0, usable: true, out var sprite, out _))
+                        {
+                            var fit = SkillIconAtlas.ComputeAspectFitRect(innerIcon, sprite.SourceRect.Width, sprite.SourceRect.Height, 1f);
+                            sb.Draw(sprite.Texture, fit, sprite.SourceRect, Color.White);
+                        }
                     }
                     if (font != null)
                     {

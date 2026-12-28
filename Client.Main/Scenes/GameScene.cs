@@ -91,6 +91,8 @@ namespace Client.Main.Scenes
 
         private MonsterObject _lockedTarget;
         private readonly Core.Client.SkillEntryState[] _mobileSkillSlots = new Core.Client.SkillEntryState[8];
+        private readonly ushort[] _cachedSkillFallbackIds = new ushort[8];
+        private readonly string[] _cachedSkillFallbackLabels = new string[8];
         private int _pendingMobileSkillSlotIndex = -1;
         private readonly MobileQuickItemSlot[] _mobileQuickSlots = new MobileQuickItemSlot[4];
         private readonly MobileHudControl.QuickSlotIconType[] _mobileQuickSlotIconTypes =
@@ -295,6 +297,7 @@ namespace Client.Main.Scenes
                 _mobileHud.SwordPressed += _mobileHudActions.SwordAction;
                 _mobileHud.TargetLockPressed += _mobileHudActions.ToggleTargetLock;
                 _mobileHud.SkillSlotPressed += _mobileHudActions.UseSkillSlot;
+                _mobileHud.SkillSlotEditRequested += OnMobileSkillSlotEditRequested;
                 _mobileHud.PageTogglePressed += OnMobilePageTogglePressed;
                 _mobileHud.LeftQuickSlotPressed += _mobileHudActions.UseQuickSlot;
                 _mobileHud.ChatPressed += _mobileHudActions.ToggleChat;
@@ -305,6 +308,8 @@ namespace Client.Main.Scenes
                 if (_mobileObservedState != null)
                 {
                     _mobileObservedState.InventoryChanged += OnMobileInventoryChanged;
+                    _mobileObservedState.EquipmentChanged += OnMobileEquipmentOrSkillChanged;
+                    _mobileObservedState.SkillListChanged += OnMobileEquipmentOrSkillChanged;
                 }
 
                 var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
@@ -401,7 +406,11 @@ namespace Client.Main.Scenes
 
                 _skillSelectionPanel.SkillSelected += OnMobileSkillSelectedFromPanel;
                 _skillSelectionPanel.SkillAssignedToSlot += OnMobileSkillAssignedToSlot;
+                _skillSelectionPanel.SkillCleared += OnMobileSkillCleared;
+                _skillSelectionPanel.TargetSlotChanged += OnMobileTargetSlotChanged;
                 _skillSelectionPanel.Closed += OnMobileSkillPanelClosed;
+                Client.Main.Controls.UI.Game.Skills.SkillIconAtlas.PreloadAtlases();
+                LoadMobileSkillSlots();
                 RefreshMobileSkillSlotLabels();
                 RefreshMobileQuickSlotLabels();
             }
@@ -787,6 +796,7 @@ namespace Client.Main.Scenes
             if (_mobileHud != null)
             {
                 UpdateMobileChatPositions();
+                RefreshMobileSkillSlotLabels();
             }
 
             if (_mobileTopMenu != null)
@@ -1061,32 +1071,83 @@ namespace Client.Main.Scenes
             var assignedSkill = _mobileSkillSlots[globalIndex];
             if (assignedSkill == null)
             {
-                var charState = MuGame.Network?.GetCharacterState();
-                if (charState == null || _skillSelectionPanel == null)
-                    return;
+                OpenMobileSkillPickerForSlot(slotIndex);
+                return;
+            }
 
-                if (_skillSelectionPanel.Visible && _pendingMobileSkillSlotIndex == globalIndex)
-                {
-                    _skillSelectionPanel.Close();
-                    return;
-                }
-
-                _pendingMobileSkillSlotIndex = globalIndex;
-                if (_chatInput?.Visible == true)
-                    _chatInput.Hide();
-                _skillSelectionPanel.Open(charState);
-                _skillSelectionPanel.BringToFront();
+            var charState = MuGame.Network?.GetCharacterState();
+            var assignCheck = SkillEligibilityService.CheckAssignable(charState, assignedSkill.SkillId);
+            if (assignCheck != SkillEligibilityResult.Ok)
+            {
+                _mobileSkillSlots[globalIndex] = null;
+                SaveMobileSkillSlots();
+                RefreshMobileSkillSlotLabels();
+                ShowMobileNotice(SkillEligibilityService.FormatFailureMessage(assignCheck, assignedSkill.SkillId), MobileHudTheme.StatusWarn);
                 return;
             }
 
             var target = GetMobileSkillTarget(assignedSkill.SkillId);
-            if (_skillController?.TryCastSkillForMobile(assignedSkill, target) == false &&
-                target == null &&
-                !SkillDatabase.IsAreaSkill(assignedSkill.SkillId) &&
-                SkillDatabase.GetSkillType(assignedSkill.SkillId) != Client.Data.BMD.SkillType.Self)
+            if (_skillController != null &&
+                !_skillController.TryCastSkillForMobile(assignedSkill, target, out var failureReason))
             {
-                _chatLog?.AddMessage("System", "No target in range.", MessageType.System);
+                float remainCd = _skillController.GetRemainingCooldownSeconds(assignedSkill.SkillId);
+                string msg = SkillEligibilityService.FormatFailureMessage(failureReason, assignedSkill.SkillId, remainCd);
+                if (!string.IsNullOrEmpty(msg))
+                {
+                    ShowMobileNotice(msg, MobileHudTheme.StatusWarn, logToChat: false);
+                }
             }
+        }
+
+        private void OnMobileSkillSlotEditRequested(int slotIndex)
+        {
+            if ((uint)slotIndex >= 4 || _mobileHud == null)
+                return;
+
+            OpenMobileSkillPickerForSlot(slotIndex);
+        }
+
+        private void OpenMobileSkillPickerForSlot(int slotIndex)
+        {
+            if ((uint)slotIndex >= 4 || _mobileHud == null || _skillSelectionPanel == null)
+                return;
+
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
+                return;
+
+            int globalIndex = _mobileHud.SkillPageIndex * 4 + slotIndex;
+            if (_skillSelectionPanel.Visible && _pendingMobileSkillSlotIndex == globalIndex)
+            {
+                _skillSelectionPanel.Close();
+                return;
+            }
+
+            _pendingMobileSkillSlotIndex = globalIndex;
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
+
+            bool isInSafeZone = IsHeroInSafeZone();
+            bool hasParty = MuGame.Network?.GetPartyManager()?.IsPartyActive() == true;
+            string pageLabel = _mobileHud.SkillPageIndex == 0 ? "Trang 1/2" : "Trang 2/2";
+            _skillSelectionPanel.OpenForSlotAssignment(
+                charState,
+                slotIndex,
+                GetCurrentMobilePageSkillLabels(),
+                pageLabel,
+                GetCurrentMobilePageSkillIds(),
+                isInSafeZone,
+                hasParty);
+            _skillSelectionPanel.BringToFront();
+        }
+
+        private bool IsHeroInSafeZone()
+        {
+            if (Hero == null || World is not WalkableWorldControl walkable)
+                return false;
+
+            var flags = walkable.Terrain.RequestTerrainFlag((int)Hero.Location.X, (int)Hero.Location.Y);
+            return flags.HasFlag(Client.Data.ATT.TWFlags.SafeZone);
         }
 
         private bool IsMobileCharacterModalOpen()
@@ -1152,9 +1213,7 @@ namespace Client.Main.Scenes
                     }
                 }
 
-                string pageLabel = _mobileHud.SkillPageIndex == 0 ? "Trang 1/2" : "Trang 2/2";
-                _skillSelectionPanel.OpenForSlotAssignment(charState, activeSlot, GetCurrentMobilePageSkillLabels(), pageLabel);
-                _skillSelectionPanel.BringToFront();
+                OpenMobileSkillPickerForSlot(activeSlot);
             }
             else
             {
@@ -1170,10 +1229,60 @@ namespace Client.Main.Scenes
             if (_mobileHud == null || (uint)slotIndex >= 4 || skill == null)
                 return;
 
+            var charState = MuGame.Network?.GetCharacterState();
+            var check = SkillEligibilityService.CheckAssignable(charState, skill.SkillId);
+            if (check != SkillEligibilityResult.Ok)
+            {
+                ShowMobileNotice(SkillEligibilityService.FormatFailureMessage(check, skill.SkillId), MobileHudTheme.StatusWarn, logToChat: false);
+                return;
+            }
+
             int globalIndex = _mobileHud.SkillPageIndex * 4 + slotIndex;
-            _mobileSkillSlots[globalIndex] = skill;
+            AssignMobileSkillUnique(globalIndex, skill);
+        }
+
+        private void OnMobileSkillCleared(int slotIndex)
+        {
+            if (_mobileHud == null || (uint)slotIndex >= 4)
+                return;
+
+            int globalIndex = _mobileHud.SkillPageIndex * 4 + slotIndex;
+            _mobileSkillSlots[globalIndex] = null;
+            _pendingMobileSkillSlotIndex = -1;
+            SaveMobileSkillSlots();
             RefreshMobileSkillSlotLabels();
-            _skillSelectionPanel?.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels());
+            _skillSelectionPanel?.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels(), GetCurrentMobilePageSkillIds());
+        }
+
+        private void OnMobileTargetSlotChanged(int slotIndex)
+        {
+            if (_mobileHud == null || (uint)slotIndex >= 4)
+                return;
+
+            _pendingMobileSkillSlotIndex = _mobileHud.SkillPageIndex * 4 + slotIndex;
+        }
+
+        private void AssignMobileSkillUnique(int globalIndex, Core.Client.SkillEntryState skill)
+        {
+            if ((uint)globalIndex >= (uint)_mobileSkillSlots.Length || skill == null)
+                return;
+
+            var ids = new ushort[_mobileSkillSlots.Length];
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+                ids[i] = _mobileSkillSlots[i]?.SkillId ?? 0;
+
+            int movedFrom = Core.Client.SkillSlotConfigStore.AssignSlotUnique(ids, globalIndex, skill.SkillId);
+            if (movedFrom >= 0)
+            {
+                _mobileSkillSlots[movedFrom] = null;
+                string skillName = SkillDatabase.GetSkillName(skill.SkillId);
+                ShowMobileNotice($"Đã chuyển {skillName} từ ô {(movedFrom % 4) + 1} sang ô {(globalIndex % 4) + 1}.", MobileHudTheme.GoldText, logToChat: false);
+            }
+
+            _mobileSkillSlots[globalIndex] = skill;
+            SaveMobileSkillSlots();
+            RefreshMobileSkillSlotLabels();
+            _skillSelectionPanel?.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels(), GetCurrentMobilePageSkillIds());
         }
 
         private string[] GetCurrentMobilePageSkillLabels()
@@ -1188,15 +1297,25 @@ namespace Client.Main.Scenes
             return labels;
         }
 
+        private ushort[] GetCurrentMobilePageSkillIds()
+        {
+            var ids = new ushort[4];
+            int pageOffset = (_mobileHud?.SkillPageIndex ?? 0) * 4;
+            for (int i = 0; i < 4; i++)
+            {
+                ids[i] = _mobileSkillSlots[pageOffset + i]?.SkillId ?? 0;
+            }
+            return ids;
+        }
+
         private void OnMobileSkillSelectedFromPanel(Core.Client.SkillEntryState skill)
         {
-            if (_pendingMobileSkillSlotIndex < 0 || _pendingMobileSkillSlotIndex >= _mobileSkillSlots.Length)
+            if (_pendingMobileSkillSlotIndex < 0 || _pendingMobileSkillSlotIndex >= _mobileSkillSlots.Length || skill == null)
                 return;
 
-            _mobileSkillSlots[_pendingMobileSkillSlotIndex] = skill;
+            int targetIdx = _pendingMobileSkillSlotIndex;
             _pendingMobileSkillSlotIndex = -1;
-            RefreshMobileSkillSlotLabels();
-            _skillSelectionPanel?.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels());
+            AssignMobileSkillUnique(targetIdx, skill);
         }
 
         private void OnMobileSkillPanelClosed()
@@ -1209,8 +1328,103 @@ namespace Client.Main.Scenes
             RefreshMobileSkillSlotLabels();
             if (_skillSelectionPanel != null && _skillSelectionPanel.Visible)
             {
-                _skillSelectionPanel.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels());
+                _skillSelectionPanel.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels(), GetCurrentMobilePageSkillIds());
             }
+        }
+
+        private void OnMobileEquipmentOrSkillChanged()
+        {
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                RevalidateMobileSkillSlots();
+                RefreshMobileSkillSlotLabels();
+                if (_skillSelectionPanel?.Visible == true)
+                {
+                    _skillSelectionPanel.RefreshEligibleList();
+                    _skillSelectionPanel.UpdateAssignedSlotLabels(GetCurrentMobilePageSkillLabels(), GetCurrentMobilePageSkillIds());
+                }
+            });
+        }
+
+        private string ResolveActiveCharacterKey()
+        {
+            var state = MuGame.Network?.GetCharacterState();
+            if (state != null && !string.IsNullOrWhiteSpace(state.Name) && state.Name != "???")
+                return state.Name;
+            return _characterInfo.Name;
+        }
+
+        private CharacterClassNumber ResolveActiveCharacterClass()
+        {
+            var state = MuGame.Network?.GetCharacterState();
+            return state != null ? state.Class : _characterInfo.Class;
+        }
+
+        private void LoadMobileSkillSlots()
+        {
+            var charState = MuGame.Network?.GetCharacterState();
+            var savedIds = Core.Client.SkillSlotConfigStore.Load(
+                ResolveActiveCharacterKey(),
+                ResolveActiveCharacterClass(),
+                charState,
+                _logger);
+
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+            {
+                ushort sid = i < savedIds.Length ? savedIds[i] : (ushort)0;
+                if (sid != 0 && charState != null)
+                {
+                    _mobileSkillSlots[i] = charState.GetSkill(sid);
+                }
+                else
+                {
+                    _mobileSkillSlots[i] = null;
+                }
+            }
+        }
+
+        private void SaveMobileSkillSlots()
+        {
+            var ids = new ushort[_mobileSkillSlots.Length];
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+                ids[i] = _mobileSkillSlots[i]?.SkillId ?? 0;
+
+            Core.Client.SkillSlotConfigStore.Save(
+                ResolveActiveCharacterKey(),
+                ResolveActiveCharacterClass(),
+                ids,
+                _logger);
+        }
+
+        private void RevalidateMobileSkillSlots()
+        {
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
+                return;
+
+            bool changed = false;
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+            {
+                var slot = _mobileSkillSlots[i];
+                if (slot == null)
+                    continue;
+
+                if (SkillEligibilityService.CheckAssignable(charState, slot.SkillId) != SkillEligibilityResult.Ok)
+                {
+                    _mobileSkillSlots[i] = null;
+                    changed = true;
+                }
+                else
+                {
+                    // Keep SkillEntryState synchronized with latest skill level from server/save.
+                    var latest = charState.GetSkill(slot.SkillId);
+                    if (latest != null)
+                        _mobileSkillSlots[i] = latest;
+                }
+            }
+
+            if (changed)
+                SaveMobileSkillSlots();
         }
 
         private void OnMobileLeftQuickSlotPressed(int slotIndex)
@@ -1358,11 +1572,51 @@ namespace Client.Main.Scenes
             if (_mobileHud == null)
                 return;
 
+            var charState = MuGame.Network?.GetCharacterState();
+            bool isInSafeZone = IsHeroInSafeZone();
+            bool isHeroDead = Hero?.IsDead == true;
+            bool hasParty = MuGame.Network?.GetPartyManager()?.IsPartyActive() == true;
+
             int pageOffset = _mobileHud.SkillPageIndex * 4;
             for (int i = 0; i < 4; i++)
             {
-                var skill = _mobileSkillSlots[pageOffset + i];
-                _mobileHud.SetSkillSlotLabel(i, skill != null ? FormatShortSkillLabel(skill.SkillId) : null);
+                int globalIdx = pageOffset + i;
+                var skill = _mobileSkillSlots[globalIdx];
+                if (skill == null || skill.SkillId == 0)
+                {
+                    _cachedSkillFallbackIds[globalIdx] = 0;
+                    _cachedSkillFallbackLabels[globalIdx] = null;
+                    _mobileHud.SetSkillSlot(i, 0, 0, 0, isUsable: false, 0f, 0f, null);
+                    continue;
+                }
+
+                if (_cachedSkillFallbackIds[globalIdx] != skill.SkillId)
+                {
+                    _cachedSkillFallbackIds[globalIdx] = skill.SkillId;
+                    _cachedSkillFallbackLabels[globalIdx] = FormatShortSkillLabel(skill.SkillId);
+                }
+
+                var def = SkillDatabase.GetSkillDefinition(skill.SkillId);
+                float remainCd = _skillController != null ? _skillController.GetRemainingCooldownSeconds(skill.SkillId) : 0f;
+                float totalCd = _skillController != null ? _skillController.GetTotalCooldownSeconds(skill.SkillId) : 0f;
+                bool isUsable = SkillEligibilityService.CanUseSkillNow(
+                    charState,
+                    skill.SkillId,
+                    isInSafeZone: isInSafeZone,
+                    isHeroDead: isHeroDead,
+                    isOnCooldown: remainCd > 0.01f,
+                    hasParty: hasParty,
+                    checkResources: true) == SkillEligibilityResult.Ok;
+
+                _mobileHud.SetSkillSlot(
+                    i,
+                    skill.SkillId,
+                    def?.MagicIcon ?? 0,
+                    def?.SkillUseType ?? 0,
+                    isUsable,
+                    remainCd,
+                    totalCd,
+                    _cachedSkillFallbackLabels[globalIdx]);
             }
         }
 
@@ -3016,6 +3270,8 @@ namespace Client.Main.Scenes
             if (_mobileObservedState != null)
             {
                 _mobileObservedState.InventoryChanged -= OnMobileInventoryChanged;
+                _mobileObservedState.EquipmentChanged -= OnMobileEquipmentOrSkillChanged;
+                _mobileObservedState.SkillListChanged -= OnMobileEquipmentOrSkillChanged;
                 _mobileObservedState = null;
             }
             if (_inventoryControl != null)
@@ -3039,6 +3295,8 @@ namespace Client.Main.Scenes
             {
                 _skillSelectionPanel.SkillSelected -= OnMobileSkillSelectedFromPanel;
                 _skillSelectionPanel.SkillAssignedToSlot -= OnMobileSkillAssignedToSlot;
+                _skillSelectionPanel.SkillCleared -= OnMobileSkillCleared;
+                _skillSelectionPanel.TargetSlotChanged -= OnMobileTargetSlotChanged;
                 _skillSelectionPanel.Closed -= OnMobileSkillPanelClosed;
             }
             if (_mobileHudActions != null)
@@ -3049,6 +3307,7 @@ namespace Client.Main.Scenes
                     _mobileHud.SwordPressed -= _mobileHudActions.SwordAction;
                     _mobileHud.TargetLockPressed -= _mobileHudActions.ToggleTargetLock;
                     _mobileHud.SkillSlotPressed -= _mobileHudActions.UseSkillSlot;
+                    _mobileHud.SkillSlotEditRequested -= OnMobileSkillSlotEditRequested;
                     _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
                     _mobileHud.LeftQuickSlotPressed -= _mobileHudActions.UseQuickSlot;
                     _mobileHud.ChatPressed -= _mobileHudActions.ToggleChat;

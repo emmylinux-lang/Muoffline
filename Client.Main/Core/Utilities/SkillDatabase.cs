@@ -154,6 +154,25 @@ namespace Client.Main.Core.Utilities
         public static ushort GetRequiredLevel(int skillId) =>
             GetSkillDefinition(skillId)?.RequiredLevel ?? 0;
 
+        /// <summary>
+        /// Gets skill use type (normal, master, brand, master active) from skill.bmd.
+        /// </summary>
+        public static byte GetSkillUseType(int skillId) =>
+            GetSkillDefinition(skillId)?.SkillUseType ?? 0;
+
+        /// <summary>
+        /// True when skill definitions have been loaded from skill.bmd.
+        /// </summary>
+        public static bool IsLoaded => _skillDefinitions.Count > 0;
+
+        /// <summary>
+        /// Replaces loaded skill definitions (used by automated tests without proprietary BMD files).
+        /// </summary>
+        public static void SetSkillDefinitions(Dictionary<int, SkillBMD> definitions)
+        {
+            _skillDefinitions = definitions ?? [];
+        }
+
         #endregion
     }
 }
