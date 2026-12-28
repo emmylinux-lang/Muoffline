@@ -33,13 +33,13 @@ namespace Client.Main.Controls.UI.Mobile
         private const int IndexHelperSettings = 9;
         private const int IndexToggle = 10;
 
-        private const int SlotTextureSize = 96;
-        private const int CircleTextureSize = 96;
-        private const int PillTextureW = 172;
-        private const int PillTextureH = 86;
-        private const int ToggleTextureW = 38;
-        private const int ToggleTextureH = 86;
-        private const int IconTextureSize = 64;
+        private const int SlotTextureSize = 128;
+        private const int CircleTextureSize = 128;
+        private const int PillTextureW = 256;
+        private const int PillTextureH = 128;
+        private const int ToggleTextureW = 64;
+        private const int ToggleTextureH = 128;
+        private const int IconTextureSize = 128;
 
         private static readonly string[] ButtonLabels =
         {
@@ -452,29 +452,33 @@ namespace Client.Main.Controls.UI.Mobile
             GraphicsDevice gd = GraphicsManager.Instance.GraphicsDevice;
             EnsureTextures(gd);
 
+            // Render in native back-buffer pixels (LinearClamp + mipmaps) so icons and text stay razor-sharp
+            // with zero non-integer virtual->actual stretching on iPhone and Android.
             using var scope = new SpriteBatchScope(
                 GraphicsManager.Instance.Sprite,
                 SpriteSortMode.Deferred,
                 BlendState.AlphaBlend,
                 SamplerState.LinearClamp,
                 DepthStencilState.None,
-                transform: UiScaler.SpriteTransform);
+                RasterizerState.CullNone,
+                null,
+                Matrix.Identity);
 
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
             SpriteFont font = GraphicsManager.Instance.Font;
             MenuLayout layout = ComputeLayout(UiScaler.VirtualSize);
-            float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
+            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
 
             DrawUtilityCircle(sb, pixel, layout.Battery, _cachedBatteryIcon, BatteryFill, BatteryFillActive, _wasPressed[IndexBattery] || BatterySaverActive);
             DrawUtilityCircle(sb, pixel, layout.Chest, _cachedChestIcon, ChestFill, ChestFillActive, _wasPressed[IndexChest]);
             DrawUtilityCircle(sb, pixel, layout.Calendar, _cachedCalendarIcon, CalendarFill, CalendarFillActive, _wasPressed[IndexCalendar]);
 
-            DrawHelperBox(sb, pixel, font, in layout, y2x);
+            DrawHelperBox(sb, pixel, font, in layout, scaleRef);
 
             if (RightMenuVisible)
             {
-                DrawMenuButtons(sb, pixel, font, in layout, y2x);
+                DrawMenuButtons(sb, pixel, font, in layout, scaleRef);
 
                 DrawVerticalToggle(sb, pixel, layout.Toggle);
             }
@@ -489,35 +493,43 @@ namespace Client.Main.Controls.UI.Mobile
             Color activeFill,
             bool active)
         {
-            Rectangle bounds = circle.GetBounds();
+            Rectangle bounds = UiScaler.ToActual(circle.GetBounds());
+            int diameter = Math.Max(12, Math.Min(bounds.Width, bounds.Height));
+            var squareBounds = new Rectangle(
+                bounds.X + (bounds.Width - diameter) / 2,
+                bounds.Y + (bounds.Height - diameter) / 2,
+                diameter,
+                diameter);
             Color fill = active ? activeFill : normalFill;
 
-            // Semi-transparent colored circle with NO colored border and crisp WHITE icon.
+            // Semi-transparent colored circle with NO colored border and bold crisp WHITE icon.
             if (_cachedCircleFill != null)
             {
-                sb.Draw(_cachedCircleFill, bounds, fill);
+                sb.Draw(_cachedCircleFill, squareBounds, fill);
             }
             else if (pixel != null)
             {
-                sb.Draw(pixel, bounds, fill);
+                sb.Draw(pixel, squareBounds, fill);
             }
 
             if (icon != null)
             {
-                int iconW = Math.Max(10, (int)MathF.Round(bounds.Width * 0.56f));
-                int iconH = Math.Max(10, (int)MathF.Round(bounds.Height * 0.56f));
+                // Solid glyph fills ~66% of the circular button.
+                int iconSize = Math.Max(12, (int)MathF.Round(diameter * 0.66f));
                 var iconRect = new Rectangle(
-                    bounds.X + (bounds.Width - iconW) / 2,
-                    bounds.Y + (bounds.Height - iconH) / 2,
-                    iconW,
-                    iconH);
+                    squareBounds.X + (squareBounds.Width - iconSize) / 2,
+                    squareBounds.Y + (squareBounds.Height - iconSize) / 2,
+                    iconSize,
+                    iconSize);
                 sb.Draw(icon, iconRect, MobileHudTheme.White);
             }
         }
 
-        private void DrawHelperBox(SpriteBatch sb, Texture2D pixel, SpriteFont font, in MenuLayout layout, float y2x)
+        private void DrawHelperBox(SpriteBatch sb, Texture2D pixel, SpriteFont font, in MenuLayout layout, float scaleRef)
         {
-            Rectangle box = layout.HelperBox;
+            Rectangle box = UiScaler.ToActual(layout.HelperBox);
+            Rectangle helperMain = UiScaler.ToActual(layout.HelperMain);
+            Rectangle helperWrench = UiScaler.ToActual(layout.HelperWrench);
             bool mainPressed = _wasPressed[IndexHelper];
             bool wrenchPressed = _wasPressed[IndexHelperSettings];
             Color boxFill = HelperActive ? MobileHudTheme.PanelBgActive : (mainPressed || wrenchPressed ? HelperFillPressed : HelperFillNormal);
@@ -525,7 +537,8 @@ namespace Client.Main.Controls.UI.Mobile
             // Soft rounded dark fill with NO bright border.
             if (_cachedHelperFill != null)
             {
-                sb.Draw(_cachedHelperFill, new Rectangle(box.X, box.Y + (int)MobileHudTheme.ShadowOffsetY, box.Width, box.Height), MobileHudTheme.PanelShadow);
+                int shadowOff = Math.Max(1, (int)MathF.Round(MobileHudTheme.ShadowOffsetY * scaleRef));
+                sb.Draw(_cachedHelperFill, new Rectangle(box.X, box.Y + shadowOff, box.Width, box.Height), MobileHudTheme.PanelShadow);
                 sb.Draw(_cachedHelperFill, box, boxFill);
             }
             else if (pixel != null)
@@ -537,7 +550,8 @@ namespace Client.Main.Controls.UI.Mobile
             if (pixel != null)
             {
                 int divPad = Math.Max(4, (int)MathF.Round(box.Height * 0.22f));
-                var divRect = new Rectangle(layout.HelperWrench.X, box.Y + divPad, 1, Math.Max(2, box.Height - divPad * 2));
+                int divW = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
+                var divRect = new Rectangle(helperWrench.X, box.Y + divPad, divW, Math.Max(2, box.Height - divPad * 2));
                 sb.Draw(pixel, divRect, HelperDivider);
             }
 
@@ -546,28 +560,27 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 const string tag = "Helper";
                 Vector2 tagRaw = MeasureLabelCached(font, tag);
-                float tagScale = MathF.Min(0.42f * (box.Height / 42f), (layout.HelperMain.Width * 1.15f) / MathF.Max(tagRaw.X, 1f));
-                tagScale = Math.Clamp(tagScale, 0.28f, 0.56f);
+                float maxTagH = MathF.Max(12f, box.Height * 0.34f);
+                float maxTagW = MathF.Max(20f, helperMain.Width * 1.15f);
+                float tagScale = MathF.Min(maxTagH / MathF.Max(tagRaw.Y, 1f), maxTagW / MathF.Max(tagRaw.X, 1f));
+                tagScale = Math.Clamp(tagScale, 0.32f, 1.4f);
                 Vector2 tagSize = tagRaw * tagScale;
                 Vector2 tagPos = new(
-                    box.X + MathF.Max(4f, box.Width * 0.04f),
-                    box.Y - tagSize.Y * 0.56f);
+                    MathF.Round(box.X + MathF.Max(4f, box.Width * 0.05f)),
+                    MathF.Round(box.Y - tagSize.Y * 0.56f));
 
-                sb.DrawString(font, tag, tagPos + new Vector2(1f, 1f), Color.Black * 0.85f, 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
-                sb.DrawString(font, tag, tagPos, HelperTagColor, 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
-                sb.DrawString(font, tag, tagPos + new Vector2(0.55f, 0f), HelperTagColor, 0f, Vector2.Zero, tagScale, SpriteEffects.None, 0f);
+                DrawBoldGoldText(sb, font, tag, tagPos, tagScale, HelperTagColor, scaleRef);
             }
 
             // Left half: play triangle on top + "Lv.20" below.
-            int playH = Math.Max(8, (int)MathF.Round(layout.HelperMain.Height * 0.30f));
-            int playW = Math.Clamp((int)MathF.Round(playH * y2x), 8, Math.Max(8, layout.HelperMain.Width - 10));
+            int playSize = Math.Clamp((int)MathF.Round(helperMain.Height * 0.34f), 10, Math.Max(10, helperMain.Width - 10));
             if (_cachedPlayIcon != null)
             {
                 var playRect = new Rectangle(
-                    layout.HelperMain.X + (layout.HelperMain.Width - playW) / 2,
-                    layout.HelperMain.Y + Math.Max(2, (int)MathF.Round(layout.HelperMain.Height * 0.24f)),
-                    playW,
-                    playH);
+                    helperMain.X + (helperMain.Width - playSize) / 2,
+                    helperMain.Y + Math.Max(2, (int)MathF.Round(helperMain.Height * 0.22f)),
+                    playSize,
+                    playSize);
                 Color playColor = HelperActive ? MobileHudTheme.StatusGood : (mainPressed ? MobileHudTheme.White : HelperTextColor);
                 sb.Draw(_cachedPlayIcon, playRect, playColor);
             }
@@ -575,70 +588,79 @@ namespace Client.Main.Controls.UI.Mobile
             if (font != null)
             {
                 Vector2 lvRaw = MeasureLabelCached(font, _helperLevelText);
-                float maxLvW = MathF.Max(10f, layout.HelperMain.Width - 8f);
-                float maxLvH = MathF.Max(8f, layout.HelperMain.Height * 0.34f);
+                float maxLvW = MathF.Max(12f, helperMain.Width - 10f * scaleRef);
+                float maxLvH = MathF.Max(10f, helperMain.Height * 0.32f);
                 float lvScale = MathF.Min(maxLvW / MathF.Max(lvRaw.X, 1f), maxLvH / MathF.Max(lvRaw.Y, 1f));
-                lvScale = Math.Clamp(lvScale, 0.24f, 0.44f);
+                lvScale = Math.Clamp(lvScale, 0.28f, 1.2f);
                 Vector2 lvSize = lvRaw * lvScale;
                 Vector2 lvPos = new(
-                    layout.HelperMain.X + (layout.HelperMain.Width - lvSize.X) * 0.5f,
-                    layout.HelperMain.Bottom - lvSize.Y - MathF.Max(2f, layout.HelperMain.Height * 0.08f));
+                    MathF.Round(helperMain.X + (helperMain.Width - lvSize.X) * 0.5f),
+                    MathF.Round(helperMain.Bottom - lvSize.Y - MathF.Max(3f, helperMain.Height * 0.09f)));
                 Color lvColor = HelperActive ? MobileHudTheme.GoldTextActive : HelperTextColor;
                 sb.DrawString(font, _helperLevelText, lvPos, lvColor, 0f, Vector2.Zero, lvScale, SpriteEffects.None, 0f);
             }
 
-            // Right half: gold wrench icon.
+            // Right half: bold gold wrench icon.
             if (_cachedWrenchIcon != null)
             {
-                int iconH = Math.Max(10, (int)MathF.Round(layout.HelperWrench.Height * 0.52f));
-                int iconW = Math.Clamp((int)MathF.Round(iconH * y2x), 10, Math.Max(10, layout.HelperWrench.Width - 8));
+                int iconSize = Math.Clamp((int)MathF.Round(helperWrench.Height * 0.58f), 12, Math.Max(12, helperWrench.Width - 8));
                 var iconRect = new Rectangle(
-                    layout.HelperWrench.X + (layout.HelperWrench.Width - iconW) / 2,
-                    layout.HelperWrench.Y + (layout.HelperWrench.Height - iconH) / 2,
-                    iconW,
-                    iconH);
+                    helperWrench.X + (helperWrench.Width - iconSize) / 2,
+                    helperWrench.Y + (helperWrench.Height - iconSize) / 2,
+                    iconSize,
+                    iconSize);
                 sb.Draw(_cachedWrenchIcon, iconRect, wrenchPressed ? MobileHudTheme.GoldTextActive : WrenchIconColor);
             }
         }
 
-        private void DrawMenuButtons(SpriteBatch sb, Texture2D pixel, SpriteFont font, in MenuLayout layout, float y2x)
+        private void DrawMenuButtons(SpriteBatch sb, Texture2D pixel, SpriteFont font, in MenuLayout layout, float scaleRef)
         {
-            // Compute ONE shared uniform font scale across all 5 labels ("Cửa\nhàng" wraps onto 2 lines without shrinking).
-            float sharedScale = 0.42f;
+            Rectangle sampleRect = UiScaler.ToActual(layout.GetMenuButton(0));
+            float bottomPad = MathF.Max(2f, sampleRect.Height * 0.045f);
+            int iconZoneH = Math.Max(18, (int)MathF.Round(sampleRect.Height * 0.57f));
+            float labelZoneH = MathF.Max(14f, sampleRect.Height - iconZoneH - bottomPad);
+
+            // Compute ONE shared uniform compact font scale across all 5 labels so "Cửa\nhàng"
+            // fits comfortably on 2 lines without clipping or crowding the icon.
+            float sharedScale = 0.5f;
+            float lineStepFactor = 0.90f;
             if (font != null)
             {
-                Rectangle sampleRect = layout.GetMenuButton(0);
-                float maxSingleW = MathF.Max(8f, sampleRect.Width - 4f);
-                float maxSingleH = MathF.Max(8f, sampleRect.Height * 0.28f);
-                sharedScale = 0.44f * (sampleRect.Height / 47f);
-                sharedScale = Math.Clamp(sharedScale, 0.28f, 0.52f);
+                float maxSingleW = MathF.Max(12f, sampleRect.Width - MathF.Max(6f, sampleRect.Width * 0.12f));
+                float maxTwoLineH = MathF.Max(12f, labelZoneH * 0.96f);
+                sharedScale = MathF.Min(1.25f, (sampleRect.Height * 0.185f) / MathF.Max(font.LineSpacing, 1f));
 
                 for (int i = 0; i < MenuButtonCount; i++)
                 {
                     string lbl = ButtonLabels[i];
-                    if (lbl.Contains('\n'))
+                    int nl = lbl.IndexOf('\n');
+                    if (nl >= 0)
                     {
-                        int nl = lbl.IndexOf('\n');
                         Vector2 s1 = MeasureLabelCached(font, lbl.Substring(0, nl));
                         Vector2 s2 = MeasureLabelCached(font, lbl.Substring(nl + 1));
                         float lineW = MathF.Max(s1.X, s2.X);
-                        if (lineW * sharedScale > maxSingleW && lineW > 0f)
-                            sharedScale = maxSingleW / lineW;
+                        float totalH = MathF.Max(s1.Y, s2.Y) + font.LineSpacing * lineStepFactor;
+                        if (lineW > 0f)
+                            sharedScale = MathF.Min(sharedScale, maxSingleW / lineW);
+                        if (totalH > 0f)
+                            sharedScale = MathF.Min(sharedScale, maxTwoLineH / totalH);
                     }
                     else
                     {
                         Vector2 s = MeasureLabelCached(font, lbl);
-                        if (s.X * sharedScale > maxSingleW && s.X > 0f)
-                            sharedScale = maxSingleW / s.X;
-                        if (s.Y * sharedScale > maxSingleH && s.Y > 0f)
-                            sharedScale = maxSingleH / s.Y;
+                        if (s.X > 0f)
+                            sharedScale = MathF.Min(sharedScale, maxSingleW / s.X);
+                        if (s.Y > 0f)
+                            sharedScale = MathF.Min(sharedScale, labelZoneH / s.Y);
                     }
                 }
+
+                sharedScale = MathF.Max(0.28f, sharedScale);
             }
 
             for (int i = 0; i < MenuButtonCount; i++)
             {
-                Rectangle rect = layout.GetMenuButton(i);
+                Rectangle rect = UiScaler.ToActual(layout.GetMenuButton(i));
                 bool active = _wasPressed[i]
                     || (i == IndexSettings && SettingsActive)
                     || (i == IndexInventory && InventoryActive);
@@ -657,60 +679,66 @@ namespace Client.Main.Controls.UI.Mobile
                     sb.Draw(pixel, rect, fill);
                 }
 
-                // Keep icon anchored consistently near upper 62% of the button.
-                int iconZoneH = Math.Max(14, (int)MathF.Round(rect.Height * 0.62f));
+                // Bold solid icon occupying ~58-64% width/upper zone of the button.
                 Texture2D icon = GetMenuIconTexture(i);
                 if (icon != null)
                 {
-                    int iconH = Math.Max(12, (int)MathF.Round(iconZoneH * 0.72f));
-                    int iconW = Math.Clamp((int)MathF.Round(iconH * y2x), 12, Math.Max(12, rect.Width - 10));
+                    int btnMin = Math.Min(rect.Width, rect.Height);
+                    int iconSize = Math.Clamp((int)MathF.Round(btnMin * 0.56f), 14, Math.Max(14, rect.Width - 8));
+                    int topZone = Math.Max(iconSize, (int)MathF.Round(rect.Height * 0.58f));
                     var iconRect = new Rectangle(
-                        rect.X + (rect.Width - iconW) / 2,
-                        rect.Y + Math.Max(2, (iconZoneH - iconH) / 2 + 1),
-                        iconW,
-                        iconH);
+                        rect.X + (rect.Width - iconSize) / 2,
+                        rect.Y + Math.Max(2, (topZone - iconSize) / 2 + (int)MathF.Round(1.5f * scaleRef)),
+                        iconSize,
+                        iconSize);
                     sb.Draw(icon, iconRect, iconColor);
                 }
 
                 if (font != null)
                 {
                     string label = ButtonLabels[i];
-                    float labelZoneTop = rect.Y + iconZoneH - 2f;
+                    float localZoneTop = rect.Y + rect.Height * 0.57f;
+                    float localZoneH = MathF.Max(10f, rect.Bottom - bottomPad - localZoneTop);
                     int nlIdx = label.IndexOf('\n');
                     if (nlIdx >= 0)
                     {
-                        // Two-line label rendered at exact same font size ("Cửa" / "hàng").
+                        // Two-line label rendered at exact same font size ("Cửa" / "hàng"), centered cleanly.
                         string line1 = label.Substring(0, nlIdx);
                         string line2 = label.Substring(nlIdx + 1);
                         Vector2 s1 = MeasureLabelCached(font, line1) * sharedScale;
                         Vector2 s2 = MeasureLabelCached(font, line2) * sharedScale;
-                        float lineStep = MathF.Max(s1.Y * 0.88f, font.LineSpacing * sharedScale * 0.88f);
-                        Vector2 p1 = new(rect.X + (rect.Width - s1.X) * 0.5f, labelZoneTop);
-                        Vector2 p2 = new(rect.X + (rect.Width - s2.X) * 0.5f, labelZoneTop + lineStep);
-                        DrawBoldGoldText(sb, font, line1, p1, sharedScale, labelColor);
-                        DrawBoldGoldText(sb, font, line2, p2, sharedScale, labelColor);
+                        float lineStep = font.LineSpacing * sharedScale * lineStepFactor;
+                        float totalH = lineStep + MathF.Max(s1.Y, s2.Y);
+                        float y1 = MathF.Round(localZoneTop + (localZoneH - totalH) * 0.5f);
+                        Vector2 p1 = new(MathF.Round(rect.X + (rect.Width - s1.X) * 0.5f), y1);
+                        Vector2 p2 = new(MathF.Round(rect.X + (rect.Width - s2.X) * 0.5f), MathF.Round(y1 + lineStep));
+                        DrawBoldGoldText(sb, font, line1, p1, sharedScale, labelColor, scaleRef);
+                        DrawBoldGoldText(sb, font, line2, p2, sharedScale, labelColor, scaleRef);
                     }
                     else
                     {
                         Vector2 textSize = MeasureLabelCached(font, label) * sharedScale;
                         Vector2 textPos = new(
-                            rect.X + (rect.Width - textSize.X) * 0.5f,
-                            labelZoneTop);
-                        DrawBoldGoldText(sb, font, label, textPos, sharedScale, labelColor);
+                            MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
+                            MathF.Round(localZoneTop + (localZoneH - textSize.Y) * 0.5f));
+                        DrawBoldGoldText(sb, font, label, textPos, sharedScale, labelColor, scaleRef);
                     }
                 }
             }
         }
 
-        private static void DrawBoldGoldText(SpriteBatch sb, SpriteFont font, string text, Vector2 pos, float scale, Color color)
+        private static void DrawBoldGoldText(SpriteBatch sb, SpriteFont font, string text, Vector2 pos, float scale, Color color, float scaleRef)
         {
-            sb.DrawString(font, text, pos + new Vector2(1f, 1f), Color.Black * 0.85f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            float shadowOff = MathF.Max(1f, MathF.Round(1.2f * scaleRef));
+            float boldOff = MathF.Max(0.55f, 0.7f * scaleRef);
+            sb.DrawString(font, text, pos + new Vector2(shadowOff, shadowOff), Color.Black * 0.88f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            sb.DrawString(font, text, pos + new Vector2(0.5f, 0f), color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            sb.DrawString(font, text, pos + new Vector2(boldOff, 0f), color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
-        private void DrawVerticalToggle(SpriteBatch sb, Texture2D pixel, Rectangle toggle)
+        private void DrawVerticalToggle(SpriteBatch sb, Texture2D pixel, Rectangle toggleVirt)
         {
+            Rectangle toggle = UiScaler.ToActual(toggleVirt);
             Color trackFill = _topToggleOn ? ToggleTrackOn : ToggleTrackOff;
 
             // Gold-brown rounded pill track with cream circular knob, no border.
@@ -724,15 +752,13 @@ namespace Client.Main.Controls.UI.Mobile
             }
 
             // Circular thumb sliding between top (ON) and bottom (OFF).
-            float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
             int pad = Math.Max(2, (int)MathF.Round(toggle.Width * 0.14f));
-            int knobW = Math.Max(6, toggle.Width - pad * 2);
-            int knobH = Math.Clamp((int)MathF.Round(knobW / y2x), 6, Math.Max(6, toggle.Height / 2 - pad));
-            int knobX = toggle.X + (toggle.Width - knobW) / 2;
+            int knobSize = Math.Clamp(toggle.Width - pad * 2, 8, Math.Max(8, toggle.Height / 2 - pad));
+            int knobX = toggle.X + (toggle.Width - knobSize) / 2;
             int knobY = _topToggleOn
                 ? toggle.Y + pad
-                : toggle.Bottom - pad - knobH;
-            var knobRect = new Rectangle(knobX, knobY, knobW, knobH);
+                : toggle.Bottom - pad - knobSize;
+            var knobRect = new Rectangle(knobX, knobY, knobSize, knobSize);
 
             if (_cachedCircleFill != null)
             {
@@ -795,16 +821,16 @@ namespace Client.Main.Controls.UI.Mobile
             _cachedWrenchIcon?.Dispose();
             _cachedPlayIcon?.Dispose();
 
-            _cachedMenuFill = MobileHudTheme.CreateRoundedRectTexture(device, SlotTextureSize, SlotTextureSize, MobileHudTheme.DefaultCornerRadius);
+            _cachedMenuFill = MobileHudTheme.CreateRoundedRectTexture(device, SlotTextureSize, SlotTextureSize, 18f);
             _cachedCircleFill = CreateCircleFillTexture(device, CircleTextureSize);
-            _cachedHelperFill = MobileHudTheme.CreateRoundedRectTexture(device, PillTextureW, PillTextureH, 14f);
+            _cachedHelperFill = MobileHudTheme.CreateRoundedRectTexture(device, PillTextureW, PillTextureH, 21f);
             _cachedToggleFill = MobileHudTheme.CreateRoundedRectTexture(device, ToggleTextureW, ToggleTextureH, ToggleTextureW * 0.5f);
 
-            _cachedMailIcon = CreateMailOutlineIconTexture(device, IconTextureSize);
-            _cachedGuildIcon = CreateFlagOutlineIconTexture(device, IconTextureSize);
-            _cachedShopIcon = CreateCartOutlineIconTexture(device, IconTextureSize);
-            _cachedSettingsIcon = CreateSlidersOutlineIconTexture(device, IconTextureSize);
-            _cachedInventoryIcon = CreateGridOutlineIconTexture(device, IconTextureSize);
+            _cachedMailIcon = CreateMailSolidIconTexture(device, IconTextureSize);
+            _cachedGuildIcon = CreateFlagSolidIconTexture(device, IconTextureSize);
+            _cachedShopIcon = CreateCartSolidIconTexture(device, IconTextureSize);
+            _cachedSettingsIcon = CreateSlidersSolidIconTexture(device, IconTextureSize);
+            _cachedInventoryIcon = CreateGridSolidIconTexture(device, IconTextureSize);
             _cachedBatteryIcon = CreateBatteryIconTexture(device, IconTextureSize);
             _cachedChestIcon = CreateChestIconTexture(device, IconTextureSize);
             _cachedCalendarIcon = CreateCalendarIconTexture(device, IconTextureSize);
@@ -824,10 +850,9 @@ namespace Client.Main.Controls.UI.Mobile
 
         private static Texture2D CreateCircleFillTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float radius = half - 0.75f;
+            float radius = half - 1.25f;
 
             for (int y = 0; y < size; y++)
             {
@@ -840,13 +865,11 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreatePlayIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.8f;
@@ -858,30 +881,28 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Right-pointing triangle centered visually
-                    if (nx < -0.56f || nx > 0.64f)
+                    // Bold right-pointing triangle centered visually.
+                    if (nx < -0.62f || nx > 0.72f)
                     {
                         pixels[y * size + x] = Color.Transparent;
                         continue;
                     }
 
-                    float t = (nx + 0.56f) / 1.20f;
-                    float halfH = 0.68f * (1f - t);
-                    float dEdge = MathF.Max(MathF.Abs(ny) - halfH, MathF.Max(-0.56f - nx, nx - 0.64f));
+                    float t = (nx + 0.62f) / 1.34f;
+                    float halfH = 0.76f * (1f - t);
+                    float dEdge = MathF.Max(MathF.Abs(ny) - halfH, MathF.Max(-0.62f - nx, nx - 0.72f));
                     pixels[y * size + x] = AlphaPixel(0.5f - dEdge * aa);
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateBatteryIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -890,34 +911,32 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Vertical battery body outline + top positive terminal cap.
-                    float bodyOuter = SdRoundedBox(nx, ny - 0.08f, 0.44f, 0.62f, 0.10f);
-                    float bodyInner = SdRoundedBox(nx, ny - 0.08f, 0.31f, 0.49f, 0.05f);
+                    // Bold vertical battery body + positive terminal cap.
+                    float bodyOuter = SdRoundedBox(nx, ny - 0.08f, 0.52f, 0.68f, 0.12f);
+                    float bodyInner = SdRoundedBox(nx, ny - 0.08f, 0.35f, 0.51f, 0.05f);
                     float outline = Math.Clamp(0.5f - MathF.Max(bodyOuter, -bodyInner) * aa, 0f, 1f);
 
-                    float cap = SdRoundedBox(nx, ny + 0.62f, 0.18f, 0.09f, 0.04f);
+                    float cap = SdRoundedBox(nx, ny + 0.68f, 0.24f, 0.12f, 0.05f);
                     float capAlpha = Math.Clamp(0.5f - cap * aa, 0f, 1f);
 
-                    // Three charge bars inside the battery.
-                    float bar1 = SdRoundedBox(nx, ny - 0.36f, 0.22f, 0.10f, 0.02f);
-                    float bar2 = SdRoundedBox(nx, ny - 0.08f, 0.22f, 0.10f, 0.02f);
-                    float bar3 = SdRoundedBox(nx, ny + 0.20f, 0.22f, 0.10f, 0.02f);
+                    // Three thick solid charge bars inside.
+                    float bar1 = SdRoundedBox(nx, ny - 0.36f, 0.26f, 0.115f, 0.03f);
+                    float bar2 = SdRoundedBox(nx, ny - 0.08f, 0.26f, 0.115f, 0.03f);
+                    float bar3 = SdRoundedBox(nx, ny + 0.20f, 0.26f, 0.115f, 0.03f);
                     float bars = Math.Clamp(0.5f - MathF.Min(bar1, MathF.Min(bar2, bar3)) * aa, 0f, 1f);
 
                     pixels[y * size + x] = AlphaPixel(MathF.Max(outline, MathF.Max(capAlpha, bars)));
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateChestIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -926,44 +945,42 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Treasure chest: rounded domed lid + rectangular base.
-                    float baseBox = SdRoundedBox(nx, ny - 0.22f, 0.68f, 0.36f, 0.08f);
-                    float lidBox = SdRoundedBox(nx, ny + 0.24f, 0.68f, 0.26f, 0.22f);
+                    // Bold solid treasure chest: rounded domed lid + rectangular base.
+                    float baseBox = SdRoundedBox(nx, ny - 0.24f, 0.78f, 0.40f, 0.09f);
+                    float lidBox = SdRoundedBox(nx, ny + 0.28f, 0.78f, 0.30f, 0.25f);
                     float chestAlpha = Math.Clamp(0.5f - MathF.Min(baseBox, lidBox) * aa, 0f, 1f);
 
-                    // Horizontal lid seam cutout.
-                    float seam = SdRoundedBox(nx, ny + 0.04f, 0.68f, 0.055f, 0.01f);
+                    // Crisp horizontal lid seam cutout.
+                    float seam = SdRoundedBox(nx, ny + 0.04f, 0.80f, 0.065f, 0.01f);
                     float seamCut = Math.Clamp(0.5f - seam * aa, 0f, 1f);
 
-                    // Vertical strap cutouts on left and right sides.
-                    float strapL = SdRoundedBox(nx + 0.42f, ny - 0.02f, 0.045f, 0.52f, 0.01f);
-                    float strapR = SdRoundedBox(nx - 0.42f, ny - 0.02f, 0.045f, 0.52f, 0.01f);
-                    float strapCut = Math.Clamp(0.5f - MathF.Min(strapL, strapR) * aa, 0f, 1f) * 0.55f;
+                    // Side strap cutouts for silhouette depth.
+                    float strapL = SdRoundedBox(nx + 0.46f, ny - 0.02f, 0.055f, 0.60f, 0.01f);
+                    float strapR = SdRoundedBox(nx - 0.46f, ny - 0.02f, 0.055f, 0.60f, 0.01f);
+                    float strapCut = Math.Clamp(0.5f - MathF.Min(strapL, strapR) * aa, 0f, 1f) * 0.65f;
 
-                    // Center clasp lock raised over the seam.
-                    float clasp = SdRoundedBox(nx, ny - 0.01f, 0.14f, 0.17f, 0.04f);
+                    // Bold center clasp lock raised over the seam.
+                    float clasp = SdRoundedBox(nx, ny - 0.01f, 0.17f, 0.20f, 0.05f);
                     float claspAlpha = Math.Clamp(0.5f - clasp * aa, 0f, 1f);
-                    float keyhole = SdRoundedBox(nx, ny - 0.01f, 0.045f, 0.065f, 0.02f);
+                    float keyhole = SdRoundedBox(nx, ny - 0.01f, 0.055f, 0.08f, 0.025f);
                     float keyCut = Math.Clamp(0.5f - keyhole * aa, 0f, 1f);
 
-                    float alpha = chestAlpha * (1f - MathF.Max(seamCut * 0.92f, strapCut));
+                    float alpha = chestAlpha * (1f - MathF.Max(seamCut * 0.96f, strapCut));
                     alpha = MathF.Max(alpha, claspAlpha);
-                    alpha *= (1f - keyCut * 0.9f);
+                    alpha *= (1f - keyCut * 0.94f);
 
                     pixels[y * size + x] = AlphaPixel(alpha);
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateCalendarIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -972,47 +989,45 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Main calendar card.
-                    float cardOuter = SdRoundedBox(nx, ny - 0.08f, 0.64f, 0.58f, 0.10f);
+                    // Bold solid calendar card with thick header bar.
+                    float cardOuter = SdRoundedBox(nx, ny - 0.08f, 0.74f, 0.64f, 0.11f);
                     float cardAlpha = Math.Clamp(0.5f - cardOuter * aa, 0f, 1f);
 
-                    // Hollow interior below header bar.
-                    float innerCutBox = SdRoundedBox(nx, ny - 0.22f, 0.50f, 0.34f, 0.04f);
+                    // Hollow interior below thick header bar.
+                    float innerCutBox = SdRoundedBox(nx, ny - 0.24f, 0.56f, 0.36f, 0.045f);
                     float innerCut = Math.Clamp(0.5f - innerCutBox * aa, 0f, 1f);
 
-                    // Top binding rings.
-                    float ringL = SdRoundedBox(nx + 0.32f, ny + 0.56f, 0.075f, 0.16f, 0.05f);
-                    float ringR = SdRoundedBox(nx - 0.32f, ny + 0.56f, 0.075f, 0.16f, 0.05f);
+                    // Bold top binding rings.
+                    float ringL = SdRoundedBox(nx + 0.36f, ny + 0.62f, 0.095f, 0.18f, 0.06f);
+                    float ringR = SdRoundedBox(nx - 0.36f, ny + 0.62f, 0.095f, 0.18f, 0.06f);
                     float rings = Math.Clamp(0.5f - MathF.Min(ringL, ringR) * aa, 0f, 1f);
 
-                    // 3x2 day squares inside the calendar grid.
+                    // 3x2 bold solid day blocks inside the grid.
                     float d = float.MaxValue;
                     for (int row = 0; row < 2; row++)
                     {
-                        float cy = row == 0 ? 0.08f : 0.34f;
+                        float cy = row == 0 ? 0.08f : 0.38f;
                         for (int col = -1; col <= 1; col++)
                         {
-                            float cx = col * 0.28f;
-                            d = MathF.Min(d, SdRoundedBox(nx - cx, ny - cy, 0.085f, 0.075f, 0.02f));
+                            float cx = col * 0.32f;
+                            d = MathF.Min(d, SdRoundedBox(nx - cx, ny - cy, 0.105f, 0.095f, 0.025f));
                         }
                     }
                     float dots = Math.Clamp(0.5f - d * aa, 0f, 1f);
 
-                    float alpha = MathF.Max(cardAlpha * (1f - innerCut * 0.9f), MathF.Max(rings, dots));
+                    float alpha = MathF.Max(cardAlpha * (1f - innerCut * 0.94f), MathF.Max(rings, dots));
                     pixels[y * size + x] = AlphaPixel(alpha);
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateWrenchIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1021,38 +1036,34 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Diagonal handle running from bottom-left to top-right.
-                    float handle = SdSegment(nx, ny, -0.58f, 0.58f, 0.26f, -0.26f) - 0.13f;
+                    // Bold diagonal handle running from bottom-left to top-right.
+                    float handle = SdSegment(nx, ny, -0.64f, 0.64f, 0.28f, -0.28f) - 0.155f;
 
-                    // Open jaw head at top-right.
-                    float headDist = MathF.Sqrt((nx - 0.36f) * (nx - 0.36f) + (ny + 0.36f) * (ny + 0.36f)) - 0.30f;
-                    // Notch oriented toward top-right (diagonal 45 deg).
-                    float rx = (nx - 0.44f) * 0.7071f - (ny + 0.44f) * 0.7071f;
-                    float ry = (nx - 0.44f) * 0.7071f + (ny + 0.44f) * 0.7071f;
-                    float notch = SdRoundedBox(rx, ry, 0.12f, 0.26f, 0.03f);
+                    // Bold open jaw head at top-right.
+                    float headDist = MathF.Sqrt((nx - 0.38f) * (nx - 0.38f) + (ny + 0.38f) * (ny + 0.38f)) - 0.34f;
+                    float rx = (nx - 0.47f) * 0.7071f - (ny + 0.47f) * 0.7071f;
+                    float ry = (nx - 0.47f) * 0.7071f + (ny + 0.47f) * 0.7071f;
+                    float notch = SdRoundedBox(rx, ry, 0.135f, 0.29f, 0.03f);
 
                     // Rounded butt cap at bottom-left.
-                    float tail = MathF.Sqrt((nx + 0.58f) * (nx + 0.58f) + (ny - 0.58f) * (ny - 0.58f)) - 0.15f;
+                    float tail = MathF.Sqrt((nx + 0.64f) * (nx + 0.64f) + (ny - 0.64f) * (ny - 0.64f)) - 0.175f;
 
                     float bodyAlpha = Math.Clamp(0.5f - MathF.Min(handle, MathF.Min(headDist, tail)) * aa, 0f, 1f);
                     float notchCut = Math.Clamp(0.5f - notch * aa, 0f, 1f);
 
-                    pixels[y * size + x] = AlphaPixel(bodyAlpha * (1f - notchCut * 0.96f));
+                    pixels[y * size + x] = AlphaPixel(bodyAlpha * (1f - notchCut * 0.97f));
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
-        // Outline icons matching reference HUD: envelope, flag, shopping cart, horizontal sliders, 3x3 grid.
-        private static Texture2D CreateMailOutlineIconTexture(GraphicsDevice device, int size)
+        // Bold solid-filled menu icons (128x128 mipmapped): envelope, guild flag, shopping cart, sliders, 3x3 bag grid.
+        private static Texture2D CreateMailSolidIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.75f;
-            const float stroke = 0.075f;
+            float aa = half * 0.8f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1061,25 +1072,32 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    float outer = MathF.Abs(SdRoundedBox(nx, ny, 0.74f, 0.52f, 0.10f)) - stroke;
-                    float flapL = SdSegment(nx, ny, -0.68f, -0.44f, 0f, 0.08f) - stroke;
-                    float flapR = SdSegment(nx, ny, 0.68f, -0.44f, 0f, 0.08f) - stroke;
-                    float d = MathF.Min(outer, MathF.Min(flapL, flapR));
-                    pixels[y * size + x] = AlphaPixel(0.5f - d * aa);
+                    // Solid filled rounded envelope occupying ~84% width x ~60% height.
+                    float body = SdRoundedBox(nx, ny, 0.84f, 0.60f, 0.10f);
+                    float bodyAlpha = Math.Clamp(0.5f - body * aa, 0f, 1f);
+
+                    // Crisp carved V-flap groove across the top half.
+                    float flapL = SdSegment(nx, ny, -0.82f, -0.44f, 0f, 0.12f) - 0.072f;
+                    float flapR = SdSegment(nx, ny, 0.82f, -0.44f, 0f, 0.12f) - 0.072f;
+                    float cut = Math.Clamp(0.5f - MathF.Min(flapL, flapR) * aa, 0f, 1f);
+
+                    // Subtle lower side fold creases for classic solid mail silhouette.
+                    float foldL = SdSegment(nx, ny, -0.78f, 0.50f, -0.26f, 0.06f) - 0.036f;
+                    float foldR = SdSegment(nx, ny, 0.78f, 0.50f, 0.26f, 0.06f) - 0.036f;
+                    float foldCut = Math.Clamp(0.5f - MathF.Min(foldL, foldR) * aa, 0f, 1f) * 0.78f;
+
+                    pixels[y * size + x] = AlphaPixel(bodyAlpha * (1f - MathF.Max(cut, foldCut)));
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
-        private static Texture2D CreateFlagOutlineIconTexture(GraphicsDevice device, int size)
+        private static Texture2D CreateFlagSolidIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.75f;
-            const float stroke = 0.075f;
+            float aa = half * 0.8f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1088,27 +1106,35 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    float pole = SdSegment(nx, ny, -0.48f, -0.72f, -0.48f, 0.74f) - stroke;
-                    float top = SdSegment(nx, ny, -0.48f, -0.62f, 0.54f, -0.62f) - stroke;
-                    float right = SdSegment(nx, ny, 0.54f, -0.62f, 0.24f, -0.18f) - stroke;
-                    float right2 = SdSegment(nx, ny, 0.24f, -0.18f, 0.54f, 0.18f) - stroke;
-                    float bot = SdSegment(nx, ny, -0.48f, 0.18f, 0.54f, 0.18f) - stroke;
-                    float d = MathF.Min(pole, MathF.Min(top, MathF.Min(right, MathF.Min(right2, bot))));
-                    pixels[y * size + x] = AlphaPixel(0.5f - d * aa);
+                    // Bold solid vertical flagpole + top finial + small foot base.
+                    float pole = SdRoundedBox(nx + 0.56f, ny + 0.02f, 0.095f, 0.78f, 0.04f);
+                    float finial = MathF.Sqrt((nx + 0.56f) * (nx + 0.56f) + (ny + 0.78f) * (ny + 0.78f)) - 0.13f;
+                    float foot = SdRoundedBox(nx + 0.56f, ny - 0.76f, 0.22f, 0.08f, 0.04f);
+
+                    // Solid filled swallowtail guild banner.
+                    float bannerBox = SdRoundedBox(nx - 0.14f, ny + 0.26f, 0.58f, 0.44f, 0.06f);
+                    float notchDepth = Math.Clamp(1f - MathF.Abs(ny + 0.26f) / 0.44f, 0f, 1f) * 0.34f;
+                    float notchCut = Math.Clamp((nx - (0.72f - notchDepth)) * aa + 0.5f, 0f, 1f);
+                    float bannerAlpha = Math.Clamp(0.5f - bannerBox * aa, 0f, 1f) * (1f - notchCut);
+
+                    // Small crisp vertical gap separating pole and banner for bold icon legibility.
+                    float gap = SdRoundedBox(nx + 0.40f, ny + 0.26f, 0.055f, 0.50f, 0.01f);
+                    float gapCut = Math.Clamp(0.5f - gap * aa, 0f, 1f);
+                    bannerAlpha *= (1f - gapCut);
+
+                    float poleAlpha = Math.Clamp(0.5f - MathF.Min(pole, MathF.Min(finial, foot)) * aa, 0f, 1f);
+                    pixels[y * size + x] = AlphaPixel(MathF.Max(poleAlpha, bannerAlpha));
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
-        private static Texture2D CreateCartOutlineIconTexture(GraphicsDevice device, int size)
+        private static Texture2D CreateCartSolidIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.75f;
-            const float stroke = 0.075f;
+            float aa = half * 0.8f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1117,31 +1143,45 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    float handle = SdSegment(nx, ny, -0.74f, -0.58f, -0.44f, -0.58f) - stroke;
-                    float stem = SdSegment(nx, ny, -0.44f, -0.58f, -0.22f, 0.26f) - stroke;
-                    float topBar = SdSegment(nx, ny, -0.36f, -0.32f, 0.68f, -0.32f) - stroke;
-                    float rightBar = SdSegment(nx, ny, 0.68f, -0.32f, 0.52f, 0.26f) - stroke;
-                    float botBar = SdSegment(nx, ny, -0.22f, 0.26f, 0.52f, 0.26f) - stroke;
-                    float w1 = MathF.Abs(MathF.Sqrt((nx + 0.12f) * (nx + 0.12f) + (ny - 0.54f) * (ny - 0.54f)) - 0.13f) - stroke * 0.85f;
-                    float w2 = MathF.Abs(MathF.Sqrt((nx - 0.42f) * (nx - 0.42f) + (ny - 0.54f) * (ny - 0.54f)) - 0.13f) - stroke * 0.85f;
+                    // Thick handle + angled stem + bottom axle bar.
+                    float handle = SdSegment(nx, ny, -0.82f, -0.60f, -0.46f, -0.60f) - 0.095f;
+                    float stem = SdSegment(nx, ny, -0.46f, -0.60f, -0.22f, 0.30f) - 0.090f;
+                    float axle = SdSegment(nx, ny, -0.22f, 0.30f, 0.62f, 0.30f) - 0.085f;
+                    float frameAlpha = Math.Clamp(0.5f - MathF.Min(handle, MathF.Min(stem, axle)) * aa, 0f, 1f);
 
-                    float d = MathF.Min(handle, MathF.Min(stem, MathF.Min(topBar, MathF.Min(rightBar, MathF.Min(botBar, MathF.Min(w1, w2))))));
-                    pixels[y * size + x] = AlphaPixel(0.5f - d * aa);
+                    // Solid filled trapezoid shopping basket.
+                    float topY = -0.38f;
+                    float botY = 0.20f;
+                    float t = Math.Clamp((ny - topY) / (botY - topY), 0f, 1f);
+                    float leftX = MathHelper.Lerp(-0.42f, -0.24f, t);
+                    float rightX = MathHelper.Lerp(0.82f, 0.64f, t);
+                    float basketDx = MathF.Max(leftX - nx, nx - rightX);
+                    float basketDy = MathF.Max(topY - ny, ny - botY);
+                    float basketDist = MathF.Max(basketDx, basketDy);
+                    float basketAlpha = Math.Clamp(0.5f - basketDist * aa, 0f, 1f);
+
+                    // Two bold solid wheels with tiny inner hub cutout.
+                    float w1 = MathF.Sqrt((nx + 0.14f) * (nx + 0.14f) + (ny - 0.60f) * (ny - 0.60f));
+                    float w2 = MathF.Sqrt((nx - 0.50f) * (nx - 0.50f) + (ny - 0.60f) * (ny - 0.60f));
+                    float wOuter = MathF.Min(w1, w2) - 0.185f;
+                    float wInner = MathF.Min(w1, w2) - 0.065f;
+                    float wheelsAlpha = Math.Clamp(0.5f - wOuter * aa, 0f, 1f) * (1f - Math.Clamp(0.5f - wInner * aa, 0f, 1f) * 0.85f);
+
+                    pixels[y * size + x] = AlphaPixel(MathF.Max(frameAlpha, MathF.Max(basketAlpha, wheelsAlpha)));
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
-        private static Texture2D CreateSlidersOutlineIconTexture(GraphicsDevice device, int size)
+        private static Texture2D CreateSlidersSolidIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.75f;
-            const float stroke = 0.068f;
-            const float knobR = 0.145f;
+            float aa = half * 0.8f;
+            const float barHalf = 0.095f;
+            const float knobR = 0.215f;
+            const float cutR = 0.29f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1150,43 +1190,33 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // Three horizontal tracks with offset hollow knobs
-                    float t1 = SdSegment(nx, ny, -0.72f, -0.46f, 0.72f, -0.46f) - stroke;
-                    float k1 = MathF.Sqrt((nx - 0.24f) * (nx - 0.24f) + (ny + 0.46f) * (ny + 0.46f)) - knobR;
-                    float k1h = MathF.Sqrt((nx - 0.24f) * (nx - 0.24f) + (ny + 0.46f) * (ny + 0.46f)) - (knobR - 0.065f);
+                    // Three thick horizontal slider tracks with large solid filled knobs.
+                    float t1 = SdSegment(nx, ny, -0.82f, -0.52f, 0.82f, -0.52f) - barHalf;
+                    float t2 = SdSegment(nx, ny, -0.82f, 0.0f, 0.82f, 0.0f) - barHalf;
+                    float t3 = SdSegment(nx, ny, -0.82f, 0.52f, 0.82f, 0.52f) - barHalf;
+                    float barsAlpha = Math.Clamp(0.5f - MathF.Min(t1, MathF.Min(t2, t3)) * aa, 0f, 1f);
 
-                    float t2 = SdSegment(nx, ny, -0.72f, 0.0f, 0.72f, 0.0f) - stroke;
-                    float k2 = MathF.Sqrt((nx + 0.28f) * (nx + 0.28f) + ny * ny) - knobR;
-                    float k2h = MathF.Sqrt((nx + 0.28f) * (nx + 0.28f) + ny * ny) - (knobR - 0.065f);
+                    float d1 = MathF.Sqrt((nx - 0.30f) * (nx - 0.30f) + (ny + 0.52f) * (ny + 0.52f));
+                    float d2 = MathF.Sqrt((nx + 0.32f) * (nx + 0.32f) + ny * ny);
+                    float d3 = MathF.Sqrt((nx - 0.12f) * (nx - 0.12f) + (ny - 0.52f) * (ny - 0.52f));
+                    float knobMin = MathF.Min(d1, MathF.Min(d2, d3));
 
-                    float t3 = SdSegment(nx, ny, -0.72f, 0.46f, 0.72f, 0.46f) - stroke;
-                    float k3 = MathF.Sqrt((nx - 0.08f) * (nx - 0.08f) + (ny - 0.46f) * (ny - 0.46f)) - knobR;
-                    float k3h = MathF.Sqrt((nx - 0.08f) * (nx - 0.08f) + (ny - 0.46f) * (ny - 0.46f)) - (knobR - 0.065f);
+                    float cutout = Math.Clamp(0.5f - (knobMin - cutR) * aa, 0f, 1f);
+                    float knobsAlpha = Math.Clamp(0.5f - (knobMin - knobR) * aa, 0f, 1f);
 
-                    float d = MathF.Min(t1, MathF.Min(t2, t3));
-                    float alpha = Math.Clamp(0.5f - d * aa, 0f, 1f);
-
-                    // Erase inside hollow knobs, then draw crisp knob rings
-                    float hole = Math.Clamp(0.5f - MathF.Min(k1h, MathF.Min(k2h, k3h)) * aa, 0f, 1f);
-                    alpha *= (1f - hole);
-                    float ring = Math.Clamp(0.5f - MathF.Min(MathF.Abs(k1) - 0.03f, MathF.Min(MathF.Abs(k2) - 0.03f, MathF.Abs(k3) - 0.03f)) * aa, 0f, 1f);
-                    alpha = MathF.Max(alpha, ring);
-
+                    float alpha = MathF.Max(barsAlpha * (1f - cutout), knobsAlpha);
                     pixels[y * size + x] = AlphaPixel(alpha);
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
-        private static Texture2D CreateGridOutlineIconTexture(GraphicsDevice device, int size)
+        private static Texture2D CreateGridSolidIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.75f;
-            const float stroke = 0.055f;
+            float aa = half * 0.8f;
 
             for (int y = 0; y < size; y++)
             {
@@ -1195,15 +1225,15 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // 3x3 rounded outline cells
+                    // 3x3 bold solid filled rounded squares occupying ~80% of canvas.
                     float d = float.MaxValue;
                     for (int row = -1; row <= 1; row++)
                     {
-                        float cy = row * 0.50f;
+                        float cy = row * 0.58f;
                         for (int col = -1; col <= 1; col++)
                         {
-                            float cx = col * 0.50f;
-                            float cell = MathF.Abs(SdRoundedBox(nx - cx, ny - cy, 0.17f, 0.17f, 0.05f)) - stroke;
+                            float cx = col * 0.58f;
+                            float cell = SdRoundedBox(nx - cx, ny - cy, 0.215f, 0.215f, 0.055f);
                             d = MathF.Min(d, cell);
                         }
                     }
@@ -1212,8 +1242,7 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
     }
 }
