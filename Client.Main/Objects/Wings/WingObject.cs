@@ -51,6 +51,7 @@ namespace Client.Main.Objects.Wings
         private float _capeMaxAxis;
         private bool _capeHasExtents;
 
+        private int _loadVersion;
         private short _type;
         public new short Type
         {
@@ -108,12 +109,16 @@ namespace Client.Main.Objects.Wings
 
         private async Task OnChangeType()
         {
+            int loadVersion = ++_loadVersion;
+
             if (Type <= 0)
             {
                 // Only clear the model if we don't have a valid ItemIndex
                 // (ItemIndex is the preferred source when set)
                 if (ItemIndex < 0)
                 {
+                    ApplyCapeState(false);
+                    _capeHasExtents = false;
                     Model = null;
                 }
 
@@ -121,26 +126,36 @@ namespace Client.Main.Objects.Wings
             }
 
             string modelPath = Path.Combine("Item", $"Wing{Type:D2}.bmd");
+            var loaded = await BMDLoader.Instance.Prepare(modelPath);
+            if (loadVersion != _loadVersion)
+                return;
 
-            Model = await BMDLoader.Instance.Prepare(modelPath);
-
-            if (Model == null)
+            if (loaded == null)
             {
                 modelPath = Path.Combine("Item", $"Wing{Type}.bmd");
-                Model = await BMDLoader.Instance.Prepare(modelPath);
+                loaded = await BMDLoader.Instance.Prepare(modelPath);
+                if (loadVersion != _loadVersion)
+                    return;
             }
 
+            ApplyCapeState(false);
+            _capeHasExtents = false;
+            Model = loaded;
             Status = Model == null ? GameControlStatus.Error : GameControlStatus.Ready;
         }
 
         private async Task OnChangeIndex()
         {
+            int loadVersion = ++_loadVersion;
+
             if (ItemIndex < 0)
             {
                 // Only clear the model if we don't have a valid Type
                 // (Type is the fallback source when ItemIndex is not set)
                 if (Type <= 0)
                 {
+                    ApplyCapeState(false);
+                    _capeHasExtents = false;
                     Model = null;
                 }
 
@@ -150,18 +165,23 @@ namespace Client.Main.Objects.Wings
             ItemDefinition itemDefinition = ItemDatabase.GetItemDefinition(12, itemIndex);
             string modelPath = itemDefinition?.TexturePath;
             bool isCape = ItemIndex == 30;
+            BMD loaded = null;
 
             if (string.IsNullOrWhiteSpace(modelPath))
             {
                 // Only Cape of Lord needs a hardcoded fallback model.
                 if (ItemIndex == 30)
                 {
-                    Model = await BMDLoader.Instance.Prepare("Item/DarkLordRobe.bmd")
-                        ?? await BMDLoader.Instance.Prepare("Item/DarkLordRobe02.bmd");
-                }
-                else
-                {
-                    Model = null;
+                    loaded = await BMDLoader.Instance.Prepare("Item/DarkLordRobe.bmd");
+                    if (loadVersion != _loadVersion)
+                        return;
+
+                    if (loaded == null)
+                    {
+                        loaded = await BMDLoader.Instance.Prepare("Item/DarkLordRobe02.bmd");
+                        if (loadVersion != _loadVersion)
+                            return;
+                    }
                 }
             }
             else
@@ -183,21 +203,32 @@ namespace Client.Main.Objects.Wings
                     normalized = normalized.Replace("DarkLordRobe01", "DarkLordRobe");
                 }
 
-                Model = await BMDLoader.Instance.Prepare(normalized);
+                loaded = await BMDLoader.Instance.Prepare(normalized);
+                if (loadVersion != _loadVersion)
+                    return;
 
-                if (Model == null && normalized.EndsWith("DarkLordRobe.bmd", StringComparison.OrdinalIgnoreCase))
+                if (loaded == null && normalized.EndsWith("DarkLordRobe.bmd", StringComparison.OrdinalIgnoreCase))
                 {
                     string robe02Path = normalized.Replace("DarkLordRobe.bmd", "DarkLordRobe02.bmd");
-                    Model = await BMDLoader.Instance.Prepare(robe02Path);
+                    loaded = await BMDLoader.Instance.Prepare(robe02Path);
+                    if (loadVersion != _loadVersion)
+                        return;
                 }
             }
+
+            Model = loaded;
 
             if (isCape && Model != null)
             {
                 UpdateCapeExtents();
+                ApplyCapeState(true);
+            }
+            else
+            {
+                _capeHasExtents = false;
+                ApplyCapeState(false);
             }
 
-            ApplyCapeState(isCape);
             Status = Model == null ? GameControlStatus.Error : GameControlStatus.Ready;
         }
 
@@ -442,8 +473,11 @@ namespace Client.Main.Objects.Wings
             {
                 foreach (var effect in _effects)
                 {
-                    effect.Effect.Position = effect.Position + BoneTransform[effect.BoneID].Translation;
-                    effect.Effect.Angle = effect.Angle + Angle;
+                    if (effect?.Effect != null && effect.BoneID >= 0 && effect.BoneID < BoneTransform.Length)
+                    {
+                        effect.Effect.Position = effect.Position + BoneTransform[effect.BoneID].Translation;
+                        effect.Effect.Angle = effect.Angle + Angle;
+                    }
                 }
             }
         }

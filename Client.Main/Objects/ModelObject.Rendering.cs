@@ -1031,11 +1031,27 @@ namespace Client.Main.Objects
             var prevRaster = gd.RasterizerState;
             float prevAlpha = alphaEffect != null ? alphaEffect.Alpha : 1f;
             Vector3 prevDiffuse = alphaEffect != null ? alphaEffect.DiffuseColor : Vector3.One;
+            bool prevAlphaVertexColor = alphaEffect != null && alphaEffect.VertexColorEnabled;
             float prevBasicAlpha = basicEffect != null ? basicEffect.Alpha : 1f;
             Vector3 prevBasicDiffuse = basicEffect != null ? basicEffect.DiffuseColor : Vector3.One;
+            bool prevBasicTex = basicEffect != null && basicEffect.TextureEnabled;
+            bool prevBasicVertexColor = basicEffect != null && basicEffect.VertexColorEnabled;
+            bool prevBasicLighting = basicEffect != null && basicEffect.LightingEnabled;
+            float depthBias = GetDepthBias();
 
             try
             {
+                if (alphaEffect != null)
+                {
+                    alphaEffect.VertexColorEnabled = true;
+                }
+                if (basicEffect != null)
+                {
+                    basicEffect.TextureEnabled = true;
+                    basicEffect.VertexColorEnabled = true;
+                    basicEffect.LightingEnabled = false;
+                }
+
                 // Pass 1: opaque / alpha-tested meshes
                 for (int i = 0; i < meshCount; i++)
                 {
@@ -1059,7 +1075,16 @@ namespace Client.Main.Objects
 
                     gd.BlendState = bs ?? BlendState.AlphaBlend;
                     gd.DepthStencilState = DepthStencilState.Default;
-                    gd.RasterizerState = IsMeshTwoSided(i, false) ? RasterizerState.CullNone : RasterizerState.CullClockwise;
+                    bool twoSided = IsMeshTwoSided(i, false);
+                    if (depthBias != 0f)
+                    {
+                        var cm = twoSided ? CullMode.None : CullMode.CullClockwiseFace;
+                        gd.RasterizerState = GraphicsManager.GetCachedRasterizerState(depthBias, cm);
+                    }
+                    else
+                    {
+                        gd.RasterizerState = twoSided ? RasterizerState.CullNone : RasterizerState.CullClockwise;
+                    }
 
                     alphaEffect.World = previewWorld;
                     alphaEffect.Texture = tex;
@@ -1103,7 +1128,9 @@ namespace Client.Main.Objects
 
                         gd.BlendState = bs ?? BlendState.Additive;
                         gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                        gd.RasterizerState = RasterizerState.CullNone;
+                        gd.RasterizerState = depthBias != 0f
+                            ? GraphicsManager.GetCachedRasterizerState(depthBias, CullMode.None)
+                            : RasterizerState.CullNone;
 
                         basicEffect.World = previewWorld;
                         basicEffect.Texture = tex;
@@ -1132,11 +1159,15 @@ namespace Client.Main.Objects
                 {
                     alphaEffect.Alpha = prevAlpha;
                     alphaEffect.DiffuseColor = prevDiffuse;
+                    alphaEffect.VertexColorEnabled = prevAlphaVertexColor;
                 }
                 if (basicEffect != null)
                 {
                     basicEffect.Alpha = prevBasicAlpha;
                     basicEffect.DiffuseColor = prevBasicDiffuse;
+                    basicEffect.TextureEnabled = prevBasicTex;
+                    basicEffect.VertexColorEnabled = prevBasicVertexColor;
+                    basicEffect.LightingEnabled = prevBasicLighting;
                 }
                 gd.BlendState = prevBlend;
                 gd.DepthStencilState = prevDepth;

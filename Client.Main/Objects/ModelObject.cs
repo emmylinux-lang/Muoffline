@@ -198,6 +198,7 @@ namespace Client.Main.Objects
         public float CurrentAnimationFrame { get; private set; }
         public int ParentBoneLink { get; set; } = -1;
 
+        private int _modelLoadVersion;
         private BMD _model;
         public BMD Model
         {
@@ -207,6 +208,7 @@ namespace Client.Main.Objects
                 if (_model != value)
                 {
                     _model = value;
+                    Interlocked.Increment(ref _modelLoadVersion);
                     // If the model changes after the object has already been loaded,
                     // we need to re-run the content loading logic to update buffers, textures, etc.
                     if (Status != GameControlStatus.Disposed)
@@ -325,26 +327,57 @@ namespace Client.Main.Objects
 
         public override async Task LoadContent()
         {
-            await base.LoadContent();
+            int loadVersion = Interlocked.Increment(ref _modelLoadVersion);
+            BMD targetModel = _model;
 
             ReleaseDynamicBuffers();
 
-            if (Model == null)
+            if (targetModel == null)
             {
                 // This is a valid state, e.g., when an item is unequipped.
-                // Clear out graphics resources to ensure it becomes invisible.
+                // Clear all graphics resources and cached state immediately so no stale model remains visible.
                 _boneVertexBuffers = null;
                 _boneIndexBuffers = null;
                 _boneTextures = null;
                 _scriptTextures = null;
                 _dataTextures = null;
+                _meshIsRGBA = null;
+                _meshHiddenByScript = null;
+                _meshBlendByScript = null;
+                _meshTexturePath = null;
+                _blendMeshIndicesScratch = null;
+                _meshBufferCache = null;
+                _sortTextureHint = null;
+                _sortTextureHintDirty = true;
+                _contentLoaded = false;
+                _boundingComputed = false;
+                _dynamicBuffersFrozen = false;
+                _animationStateValid = false;
+                _boneMatrixCacheValid = false;
+                _cachedBoneMatrix = null;
+                _invalidatedBufferFlags = 0;
+                BoneTransform = null;
+                BoundingBoxLocal = default;
+                ReleaseMeshGroups();
                 _logger?.LogDebug("Model is null for {ObjectName}. Clearing buffers. This is likely an unequip action.", ObjectName);
                 // Set to Ready because it's a valid, though non-renderable, state.
                 Status = GameControlStatus.Ready;
                 return;
             }
 
-            int meshCount = Model.Meshes.Length;
+            await base.LoadContent();
+
+            if (loadVersion != _modelLoadVersion || Status == GameControlStatus.Disposed || !ReferenceEquals(_model, targetModel))
+                return;
+
+            if (targetModel.Meshes == null)
+            {
+                _contentLoaded = false;
+                Status = GameControlStatus.Ready;
+                return;
+            }
+
+            int meshCount = targetModel.Meshes.Length;
             _boneVertexBuffers = new DynamicVertexBuffer[meshCount];
             _boneIndexBuffers = new DynamicIndexBuffer[meshCount];
             _boneTextures = new Texture2D[meshCount];
@@ -359,20 +392,20 @@ namespace Client.Main.Objects
             _meshTexturePath = new string[meshCount];
 
             // PERFORMANCE: Preload all textures during LoadContent to avoid SetData during gameplay
-            var texturePreloadTasks = new List<Task>();
+            var texturePreloadTasks = new List<Task>(meshCount);
 
             for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
             {
-                var mesh = Model.Meshes[meshIndex];
-                string texturePath = BMDLoader.Instance.GetTexturePath(Model, mesh.TexturePath);
+                var mesh = targetModel.Meshes[meshIndex];
+                string texturePath = BMDLoader.Instance.GetTexturePath(targetModel, mesh.TexturePath);
 
                 _meshTexturePath[meshIndex] = texturePath;
 
+                if (string.IsNullOrEmpty(texturePath))
+                    continue;
+
                 // Preload texture data asynchronously to avoid lazy loading during render
-                if (!string.IsNullOrEmpty(texturePath))
-                {
-                    texturePreloadTasks.Add(TextureLoader.Instance.Prepare(texturePath));
-                }
+                texturePreloadTasks.Add(TextureLoader.Instance.Prepare(texturePath));
 
                 _boneTextures[meshIndex] = TextureLoader.Instance.GetTexture2D(texturePath);
                 _scriptTextures[meshIndex] = TextureLoader.Instance.GetScript(texturePath);
@@ -387,6 +420,28 @@ namespace Client.Main.Objects
             if (texturePreloadTasks.Count > 0)
             {
                 await Task.WhenAll(texturePreloadTasks);
+
+                if (loadVersion != _modelLoadVersion || Status == GameControlStatus.Disposed || !ReferenceEquals(_model, targetModel))
+                    return;
+
+                // Refresh any textures that finished loading during Prepare so newly equipped gear renders immediately.
+                for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
+                {
+                    if (_boneTextures[meshIndex] != null)
+                        continue;
+
+                    string texturePath = _meshTexturePath[meshIndex];
+                    if (string.IsNullOrEmpty(texturePath))
+                        continue;
+
+                    _boneTextures[meshIndex] = TextureLoader.Instance.GetTexture2D(texturePath);
+                    _scriptTextures[meshIndex] = TextureLoader.Instance.GetScript(texturePath);
+                    _dataTextures[meshIndex] = TextureLoader.Instance.Get(texturePath);
+
+                    _meshIsRGBA[meshIndex] = _dataTextures[meshIndex]?.Components == 4;
+                    _meshHiddenByScript[meshIndex] = _scriptTextures[meshIndex]?.HiddenMesh ?? false;
+                    _meshBlendByScript[meshIndex] = _scriptTextures[meshIndex]?.Bright ?? false;
+                }
             }
 
             _sortTextureHintDirty = true;
@@ -401,27 +456,29 @@ namespace Client.Main.Objects
                 _meshBufferCache[i] = new MeshBufferCache { IsValid = false };
             }
 
+            _animationStateValid = false;
+            _boneMatrixCacheValid = false;
             InvalidateBuffers(BUFFER_FLAG_ALL);
             _dynamicBuffersFrozen = false;
             _contentLoaded = true;
 
-            if (Model?.Bones != null && Model.Bones.Length > 0)
+            if (targetModel.Bones != null && targetModel.Bones.Length > 0)
             {
-                BoneTransform = new Matrix[Model.Bones.Length];
+                BoneTransform = new Matrix[targetModel.Bones.Length];
 
                 // Pre-allocate blend buffer to avoid allocations during action transitions
-                if (_blendFromBones == null || _blendFromBones.Length != Model.Bones.Length)
-                    _blendFromBones = new Matrix[Model.Bones.Length];
+                if (_blendFromBones == null || _blendFromBones.Length != targetModel.Bones.Length)
+                    _blendFromBones = new Matrix[targetModel.Bones.Length];
 
-                if (Model.Actions != null && Model.Actions.Length > 0)
+                if (targetModel.Actions != null && targetModel.Actions.Length > 0)
                 {
                     GenerateBoneMatrix(0, 0, 0, 0);
                 }
                 else
                 {
-                    for (int i = 0; i < Model.Bones.Length; i++)
+                    for (int i = 0; i < targetModel.Bones.Length; i++)
                     {
-                        var bone = Model.Bones[i];
+                        var bone = targetModel.Bones[i];
                         var localMatrix = Matrix.Identity;
 
                         BoneTransform[i] = (bone.Parent != -1 && bone.Parent < BoneTransform.Length)
@@ -693,6 +750,8 @@ namespace Client.Main.Objects
                 _boundingComputed = true;
             }
         }
+
+        internal void RefreshWorldTransform() => RecalculateWorldPosition();
 
         protected override void RecalculateWorldPosition()
         {

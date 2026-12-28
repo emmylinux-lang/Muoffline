@@ -12,6 +12,7 @@ namespace Client.Main.Objects.Player
 {
     public class WeaponObject : ModelObject
     {
+        private int _loadVersion;
         private int _type;
         private new ILogger _logger = ModelObject.AppLoggerFactory?.CreateLogger<WeaponObject>();
         private readonly WeaponTrailEffect _trail;
@@ -56,6 +57,7 @@ namespace Client.Main.Objects.Player
 
         private async Task OnChangeTypeAsync()
         {
+            int loadVersion = ++_loadVersion;
             ParentBoneLink = IsRightHand ? 10 : 15;
 
             string modelPath = GetWeaponPath(Type);
@@ -65,7 +67,11 @@ namespace Client.Main.Objects.Player
                 return;
             }
 
-            Model = await BMDLoader.Instance.Prepare(modelPath);
+            var loaded = await BMDLoader.Instance.Prepare(modelPath);
+            if (loadVersion != _loadVersion)
+                return;
+
+            Model = loaded;
             if (Model == null)
             {
                 _logger?.LogWarning("WeaponObject: Failed to load model for Type {Type}. Path: {Path}", Type, modelPath);

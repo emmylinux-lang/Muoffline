@@ -60,6 +60,13 @@ namespace Client.Main.Objects.Player
         private const short WingOfStormIndex = 36;
         private const short WingOfRuinIndex = 39;
         private string _helmModelPath;
+        private string _helmMaskModelPath;
+        private string _armorModelPath;
+        private string _pantsModelPath;
+        private string _glovesModelPath;
+        private string _bootsModelPath;
+        private string _weapon1ModelPath;
+        private string _weapon2ModelPath;
 
         // Safe-zone weapon placement (editable XYZ values for clarity)
         private static readonly Vector3[] WeaponHolsterOffsets =
@@ -627,66 +634,43 @@ namespace Client.Main.Objects.Player
                 CharacterClass = newClass;
             }
 
-            // ALWAYS load the default class-specific body parts first.
-            // This will clear shader properties and load defaults
-            await UpdateBodyPartClassesAsync();
+            PlayerClass mapped = MapNetworkClassToModelClass(_characterClass);
+            string classSuffix = ((int)mapped).ToString("D2");
 
-            ItemDefinition GetItemDef(byte slot)
+            ItemDefinition GetItemDef(byte slot, out byte[] itemData)
             {
-                return inventory.TryGetValue(slot, out var itemData)
-                    ? ItemDatabase.GetItemDefinition(itemData)
-                    : null;
+                if (inventory.TryGetValue(slot, out itemData) && itemData != null && itemData.Length > 0)
+                    return ItemDatabase.GetItemDefinition(itemData);
+
+                itemData = null;
+                return null;
             }
 
-            // --- Overwrite with equipped items ---
+            // --- Update each equipment part independently (no full-body reset/flicker) ---
 
-            // Helm
-            var helmDef = GetItemDef(InventoryConstants.HelmSlot);
-            if (helmDef != null)
-            {
-                await LoadPartAsync(Helm, helmDef.TexturePath?.Replace("Item/", "Player/"));
-                SetItemProperties(Helm, inventory[InventoryConstants.HelmSlot]);
-                _helmItemEquipped = true;
-            }
-            else
-            {
-                _helmItemEquipped = false;
-            }
+            var helmDef = GetItemDef(InventoryConstants.HelmSlot, out var helmData);
+            var armorDef = GetItemDef(InventoryConstants.ArmorSlot, out var armorData);
+            var pantsDef = GetItemDef(InventoryConstants.PantsSlot, out var pantsData);
+            var glovesDef = GetItemDef(InventoryConstants.GlovesSlot, out var glovesData);
+            var bootsDef = GetItemDef(InventoryConstants.BootsSlot, out var bootsData);
+            var leftHandDef = GetItemDef(InventoryConstants.LeftHandSlot, out var leftHandData);
+            var rightHandDef = GetItemDef(InventoryConstants.RightHandSlot, out var rightHandData);
 
-            // Armor
-            var armorDef = GetItemDef(InventoryConstants.ArmorSlot);
-            if (armorDef != null)
+            var partTasks = new List<Task>(7)
             {
-                await LoadPartAsync(Armor, armorDef.TexturePath?.Replace("Item/", "Player/"));
-                SetItemProperties(Armor, inventory[InventoryConstants.ArmorSlot]);
-            }
+                UpdateArmorPartFromInventoryAsync(Helm, "HelmClass", classSuffix, helmData, helmDef),
+                UpdateArmorPartFromInventoryAsync(Armor, "ArmorClass", classSuffix, armorData, armorDef),
+                UpdateArmorPartFromInventoryAsync(Pants, "PantClass", classSuffix, pantsData, pantsDef),
+                UpdateArmorPartFromInventoryAsync(Gloves, "GloveClass", classSuffix, glovesData, glovesDef),
+                UpdateArmorPartFromInventoryAsync(Boots, "BootClass", classSuffix, bootsData, bootsDef),
+                UpdateWeaponPartFromInventoryAsync(Weapon1, leftHandData, leftHandDef, isLeftHand: true),
+                UpdateWeaponPartFromInventoryAsync(Weapon2, rightHandData, rightHandDef, isLeftHand: false)
+            };
 
-            // Pants
-            var pantsDef = GetItemDef(InventoryConstants.PantsSlot);
-            if (pantsDef != null)
-            {
-                await LoadPartAsync(Pants, pantsDef.TexturePath?.Replace("Item/", "Player/"));
-                SetItemProperties(Pants, inventory[InventoryConstants.PantsSlot]);
-            }
-
-            // Gloves
-            var glovesDef = GetItemDef(InventoryConstants.GlovesSlot);
-            if (glovesDef != null)
-            {
-                await LoadPartAsync(Gloves, glovesDef.TexturePath?.Replace("Item/", "Player/"));
-                SetItemProperties(Gloves, inventory[InventoryConstants.GlovesSlot]);
-            }
-
-            // Boots
-            var bootsDef = GetItemDef(InventoryConstants.BootsSlot);
-            if (bootsDef != null)
-            {
-                await LoadPartAsync(Boots, bootsDef.TexturePath?.Replace("Item/", "Player/"));
-                SetItemProperties(Boots, inventory[InventoryConstants.BootsSlot]);
-            }
+            _helmItemEquipped = helmDef != null && !string.IsNullOrEmpty(helmDef.TexturePath);
 
             // Wings
-            var wingsDef = GetItemDef(InventoryConstants.WingsSlot);
+            var wingsDef = GetItemDef(InventoryConstants.WingsSlot, out _);
             if (wingsDef != null && !string.IsNullOrEmpty(wingsDef.TexturePath))
             {
                 EquippedWings.Hidden = false;
@@ -723,41 +707,117 @@ namespace Client.Main.Objects.Player
                 }
             }
 
-            // Left Hand
-            var leftHandDef = GetItemDef(InventoryConstants.LeftHandSlot);
-            if (leftHandDef != null)
-            {
-                Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
-                Weapon1.TexturePath = leftHandDef.TexturePath;
-                Weapon1.ItemGroup = ItemDatabase.GetItemGroup(inventory[InventoryConstants.LeftHandSlot]);
-                Weapon1.LinkParentAnimation = false;
-                SetItemProperties(Weapon1, inventory[InventoryConstants.LeftHandSlot]);
-                RefreshWeaponAttachment(Weapon1, isLeftHand: true);
-            }
-            else
-            {
-                Weapon1.Model = null;
-                Weapon1.TexturePath = null;
-            }
-
-            // Right Hand
-            var rightHandDef = GetItemDef(InventoryConstants.RightHandSlot);
-            if (rightHandDef != null)
-            {
-                Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
-                Weapon2.TexturePath = rightHandDef.TexturePath;
-                Weapon2.ItemGroup = ItemDatabase.GetItemGroup(inventory[InventoryConstants.RightHandSlot]);
-                Weapon2.LinkParentAnimation = false;
-                SetItemProperties(Weapon2, inventory[InventoryConstants.RightHandSlot]);
-                RefreshWeaponAttachment(Weapon2, isLeftHand: false);
-            }
-            else
-            {
-                Weapon2.Model = null;
-                Weapon2.TexturePath = null;
-            }
-
+            await Task.WhenAll(partTasks);
             await EnsureHelmHeadVisibleAsync();
+        }
+
+        private static async Task<string> ResolveArmorModelPathAsync(string itemTexturePath)
+        {
+            if (string.IsNullOrEmpty(itemTexturePath))
+                return null;
+
+            string playerPath = itemTexturePath.Replace("Item/", "Player/");
+            if (!string.Equals(playerPath, itemTexturePath, StringComparison.OrdinalIgnoreCase) &&
+                !await BMDLoader.Instance.AssestExist(playerPath))
+            {
+                return itemTexturePath;
+            }
+
+            return playerPath;
+        }
+
+        private string GetCachedPartModelPath(ModelObject part)
+        {
+            if (part == Helm) return _helmModelPath;
+            if (part == HelmMask) return _helmMaskModelPath;
+            if (part == Armor) return _armorModelPath;
+            if (part == Pants) return _pantsModelPath;
+            if (part == Gloves) return _glovesModelPath;
+            if (part == Boots) return _bootsModelPath;
+            if (part == Weapon1) return _weapon1ModelPath;
+            if (part == Weapon2) return _weapon2ModelPath;
+            return null;
+        }
+
+        private void SetCachedPartModelPath(ModelObject part, string modelPath)
+        {
+            if (part == Helm) _helmModelPath = modelPath;
+            else if (part == HelmMask) _helmMaskModelPath = modelPath;
+            else if (part == Armor) _armorModelPath = modelPath;
+            else if (part == Pants) _pantsModelPath = modelPath;
+            else if (part == Gloves) _glovesModelPath = modelPath;
+            else if (part == Boots) _bootsModelPath = modelPath;
+            else if (part == Weapon1) _weapon1ModelPath = modelPath;
+            else if (part == Weapon2) _weapon2ModelPath = modelPath;
+        }
+
+        private async Task UpdateArmorPartFromInventoryAsync(
+            ModelObject part,
+            string partPrefix,
+            string classSuffix,
+            byte[] itemData,
+            ItemDefinition itemDef)
+        {
+            if (part == null)
+                return;
+
+            bool isEquipped = itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath);
+            string targetPath = isEquipped
+                ? await ResolveArmorModelPathAsync(itemDef.TexturePath)
+                : $"Player/{partPrefix}{classSuffix}.bmd";
+
+            string currentPath = GetCachedPartModelPath(part);
+            if (part.Model == null || !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+            {
+                await LoadPartAsync(part, targetPath);
+            }
+
+            if (isEquipped)
+            {
+                SetItemProperties(part, itemData);
+            }
+            else
+            {
+                ClearItemProperties(part);
+            }
+        }
+
+        private async Task UpdateWeaponPartFromInventoryAsync(
+            WeaponObject weapon,
+            byte[] itemData,
+            ItemDefinition itemDef,
+            bool isLeftHand)
+        {
+            if (weapon == null)
+                return;
+
+            bool isEquipped = itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath);
+            if (isEquipped)
+            {
+                string targetPath = itemDef.TexturePath;
+                string currentPath = GetCachedPartModelPath(weapon);
+                if (weapon.Model == null || !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    var loaded = await BMDLoader.Instance.Prepare(targetPath);
+                    weapon.Model = loaded;
+                    SetCachedPartModelPath(weapon, loaded != null ? targetPath : null);
+                }
+
+                weapon.TexturePath = targetPath;
+                weapon.ItemGroup = ItemDatabase.GetItemGroup(itemData);
+                weapon.LinkParentAnimation = false;
+                SetItemProperties(weapon, itemData);
+                RefreshWeaponAttachment(weapon, isLeftHand);
+            }
+            else
+            {
+                if (weapon.Model != null)
+                    weapon.Model = null;
+                weapon.TexturePath = null;
+                weapon.ItemGroup = 0;
+                SetCachedPartModelPath(weapon, null);
+                ClearItemProperties(weapon);
+            }
         }
 
         private async Task UpdateEquipmentAppearanceAsync()
@@ -890,56 +950,74 @@ namespace Client.Main.Objects.Player
             if (leftHandNumber >= 0 && leftHandNumber != 0xFF)
             {
                 var leftHandDef = ItemDatabase.GetItemDefinition(Appearance.LeftHandItemGroup, leftHandNumber);
-                if (leftHandDef != null)
+                if (leftHandDef != null && !string.IsNullOrEmpty(leftHandDef.TexturePath))
                 {
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
+                    Weapon1.ItemGroup = Appearance.LeftHandItemGroup;
+                    SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon1.ItemLevel = Appearance.LeftHandItemLevel;
                     Weapon1.IsExcellentItem = Appearance.LeftHandExcellent;
                     Weapon1.IsAncientItem = Appearance.LeftHandAncient;
+                    Weapon1.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon1, isLeftHand: true);
                 }
                 else
                 {
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
+                    Weapon1.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon1, null);
+                    ClearItemProperties(Weapon1);
                 }
             }
             else
             {
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
+                Weapon1.ItemGroup = 0;
+                SetCachedPartModelPath(Weapon1, null);
+                ClearItemProperties(Weapon1);
             }
 
             short rightHandNumber = Appearance.RightHandItemNumber;
             if (rightHandNumber >= 0 && rightHandNumber != 0xFF)
             {
                 var rightHandDef = ItemDatabase.GetItemDefinition(Appearance.RightHandItemGroup, rightHandNumber);
-                if (rightHandDef != null)
+                if (rightHandDef != null && !string.IsNullOrEmpty(rightHandDef.TexturePath))
                 {
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
+                    Weapon2.ItemGroup = Appearance.RightHandItemGroup;
+                    SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon2.ItemLevel = Appearance.RightHandItemLevel;
                     Weapon2.IsExcellentItem = Appearance.RightHandExcellent;
                     Weapon2.IsAncientItem = Appearance.RightHandAncient;
+                    Weapon2.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon2, isLeftHand: false);
                 }
                 else
                 {
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
+                    Weapon2.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon2, null);
+                    ClearItemProperties(Weapon2);
                 }
             }
             else
             {
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
+                Weapon2.ItemGroup = 0;
+                SetCachedPartModelPath(Weapon2, null);
+                ClearItemProperties(Weapon2);
             }
             await EnsureHelmHeadVisibleAsync();
         }
@@ -1095,55 +1173,73 @@ namespace Client.Main.Objects.Player
             if (appearanceConfig.LeftHandItemIndex != 255 && appearanceConfig.LeftHandItemIndex != 0xFF)
             {
                 var leftHandDef = ItemDatabase.GetItemDefinition(appearanceConfig.LeftHandItemGroup, appearanceConfig.LeftHandItemIndex);
-                if (leftHandDef != null)
+                if (leftHandDef != null && !string.IsNullOrEmpty(leftHandDef.TexturePath))
                 {
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
+                    Weapon1.ItemGroup = appearanceConfig.LeftHandItemGroup;
+                    SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon1.ItemLevel = appearanceConfig.LeftHandItemLevel;
                     Weapon1.IsExcellentItem = appearanceConfig.LeftHandExcellent;
                     Weapon1.IsAncientItem = appearanceConfig.LeftHandAncient;
+                    Weapon1.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon1, isLeftHand: true);
                 }
                 else
                 {
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
+                    Weapon1.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon1, null);
+                    ClearItemProperties(Weapon1);
                 }
             }
             else
             {
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
+                Weapon1.ItemGroup = 0;
+                SetCachedPartModelPath(Weapon1, null);
+                ClearItemProperties(Weapon1);
             }
 
             if (appearanceConfig.RightHandItemIndex != 255 && appearanceConfig.RightHandItemIndex != 0xFF)
             {
                 var rightHandDef = ItemDatabase.GetItemDefinition(appearanceConfig.RightHandItemGroup, appearanceConfig.RightHandItemIndex);
-                if (rightHandDef != null)
+                if (rightHandDef != null && !string.IsNullOrEmpty(rightHandDef.TexturePath))
                 {
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
+                    Weapon2.ItemGroup = appearanceConfig.RightHandItemGroup;
+                    SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon2.ItemLevel = appearanceConfig.RightHandItemLevel;
                     Weapon2.IsExcellentItem = appearanceConfig.RightHandExcellent;
                     Weapon2.IsAncientItem = appearanceConfig.RightHandAncient;
+                    Weapon2.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon2, isLeftHand: false);
                 }
                 else
                 {
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
+                    Weapon2.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon2, null);
+                    ClearItemProperties(Weapon2);
                 }
             }
             else
             {
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
+                Weapon2.ItemGroup = 0;
+                SetCachedPartModelPath(Weapon2, null);
+                ClearItemProperties(Weapon2);
             }
 
             await EnsureHelmHeadVisibleAsync();
@@ -2712,6 +2808,8 @@ namespace Client.Main.Objects.Player
                 weapon.Position = Vector3.Zero;
                 weapon.Angle = Vector3.Zero;
             }
+
+            weapon.RefreshWorldTransform();
         }
 
         public bool TryGetBoneWorldMatrix(int boneIndex, out Matrix worldMatrix)
@@ -3533,7 +3631,16 @@ namespace Client.Main.Objects.Player
 
             if (helmNeedsBaseHead)
             {
-                await ResetBodyPartToClassDefaultAsync(HelmMask, "HelmClass");
+                PlayerClass mapped = MapNetworkClassToModelClass(_characterClass);
+                string defaultHeadPath = $"Player/HelmClass{(int)mapped:D2}.bmd";
+                if (HelmMask.Model == null || !string.Equals(_helmMaskModelPath, defaultHeadPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    await ResetBodyPartToClassDefaultAsync(HelmMask, "HelmClass");
+                }
+                else
+                {
+                    ClearItemProperties(HelmMask);
+                }
                 HelmMask.Hidden = false;
             }
             else
@@ -3578,6 +3685,7 @@ namespace Client.Main.Objects.Player
 
             HelmMask.Hidden = true;
             HelmMask.Model = null;
+            _helmMaskModelPath = null;
             ClearItemProperties(HelmMask);
         }
 
@@ -3947,15 +4055,17 @@ namespace Client.Main.Objects.Player
         {
             if (part != null && !string.IsNullOrEmpty(modelPath))
             {
-                if (part == Helm)
-                {
-                    _helmModelPath = modelPath;
-                }
-                part.Model = await BMDLoader.Instance.Prepare(modelPath);
-                if (part.Model == null)
+                var loaded = await BMDLoader.Instance.Prepare(modelPath);
+                if (loaded == null)
                 {
                     _logger?.LogWarning("[PlayerObject] Failed to load model {Path} for {Part}", modelPath, part.GetType().Name);
+                    SetCachedPartModelPath(part, null);
+                    part.Model = null;
+                    return;
                 }
+
+                SetCachedPartModelPath(part, modelPath);
+                part.Model = loaded;
             }
         }
 
@@ -3964,9 +4074,25 @@ namespace Client.Main.Objects.Player
             if (part == null || itemData == null) return;
 
             var itemDetails = ItemDatabase.ParseItemDetails(itemData);
-            part.ItemLevel = itemDetails.Level;
-            part.IsExcellentItem = itemDetails.IsExcellent;
-            part.IsAncientItem = itemDetails.IsAncient;
+            ApplyItemMaterialProperties(part, itemDetails.Level, itemDetails.IsExcellent, itemDetails.IsAncient);
+        }
+
+        private static void ApplyItemMaterialProperties(ModelObject part, int level, bool isExcellent, bool isAncient)
+        {
+            if (part == null) return;
+
+            bool changed = part.ItemLevel != level ||
+                           part.IsExcellentItem != isExcellent ||
+                           part.IsAncientItem != isAncient;
+
+            part.ItemLevel = level;
+            part.IsExcellentItem = isExcellent;
+            part.IsAncientItem = isAncient;
+
+            if (changed)
+            {
+                part.InvalidateBuffers();
+            }
         }
 
         /// <summary>
@@ -4047,12 +4173,16 @@ namespace Client.Main.Objects.Player
                 case InventoryConstants.LeftHandSlot:
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
+                    Weapon1.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon1, null);
                     ClearItemProperties(Weapon1);
                     break;
 
                 case InventoryConstants.RightHandSlot:
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
+                    Weapon2.ItemGroup = 0;
+                    SetCachedPartModelPath(Weapon2, null);
                     ClearItemProperties(Weapon2);
                     break;
 
@@ -4101,7 +4231,16 @@ namespace Client.Main.Objects.Player
             var itemDef = ItemDatabase.GetItemDefinition(equipmentData.ItemGroup, (short)equipmentData.ItemNumber);
             if (itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath))
             {
-                weapon.Model = await BMDLoader.Instance.Prepare(itemDef.TexturePath);
+                string targetPath = itemDef.TexturePath;
+                if (weapon.Model == null || !string.Equals(GetCachedPartModelPath(weapon), targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    var loaded = await BMDLoader.Instance.Prepare(targetPath);
+                    weapon.Model = loaded;
+                    SetCachedPartModelPath(weapon, loaded != null ? targetPath : null);
+                }
+
+                weapon.TexturePath = targetPath;
+                weapon.ItemGroup = equipmentData.ItemGroup;
                 weapon.LinkParentAnimation = false;
                 SetItemPropertiesFromEquipmentData(weapon, equipmentData);
                 RefreshWeaponAttachment(weapon, isLeftHand);
@@ -4109,6 +4248,9 @@ namespace Client.Main.Objects.Player
             else
             {
                 weapon.Model = null;
+                weapon.TexturePath = null;
+                weapon.ItemGroup = 0;
+                SetCachedPartModelPath(weapon, null);
                 ClearItemProperties(weapon);
             }
         }
@@ -4118,11 +4260,11 @@ namespace Client.Main.Objects.Player
             var itemDef = ItemDatabase.GetItemDefinition(itemGroup, (short)itemNumber);
             if (itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath))
             {
-                string playerTexturePath = itemDef.TexturePath.Replace("Item/", "Player/");
-
-                // Clear old model first
-                armorPart.Model = null;
-                await LoadPartAsync(armorPart, playerTexturePath);
+                string targetPath = await ResolveArmorModelPathAsync(itemDef.TexturePath);
+                if (armorPart.Model == null || !string.Equals(GetCachedPartModelPath(armorPart), targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    await LoadPartAsync(armorPart, targetPath);
+                }
                 SetItemPropertiesFromEquipmentData(armorPart, equipmentData);
             }
             else
@@ -4163,19 +4305,16 @@ namespace Client.Main.Objects.Player
 
         private void SetItemPropertiesFromEquipmentData(ModelObject part, EquipmentSlotData equipmentData)
         {
-            part.ItemLevel = equipmentData.ItemLevel;
-            part.IsExcellentItem = equipmentData.ExcellentFlags > 0;
-            part.IsAncientItem = equipmentData.AncientDiscriminator > 0;
+            ApplyItemMaterialProperties(
+                part,
+                equipmentData.ItemLevel,
+                equipmentData.ExcellentFlags > 0,
+                equipmentData.AncientDiscriminator > 0);
         }
 
         private void ClearItemProperties(ModelObject part)
         {
-            part.ItemLevel = 0;
-            part.IsExcellentItem = false;
-            part.IsAncientItem = false;
-
-            // Force shader to update by invalidating buffers
-            part.InvalidateBuffers();
+            ApplyItemMaterialProperties(part, 0, false, false);
         }
 
         public void PlayEmoteAnimation(PlayerAction emoteAction)

@@ -308,8 +308,10 @@ namespace Client.Main.Controls.UI.Mobile
         private RenderTarget2D? _charPreviewTarget;
         private Point _charPreviewSize;
         private float _previewYawOffset = 0.25f;
+        private float _previewTargetYaw = 0.25f;
         private bool _draggingModel;
         private float _lastDragX;
+        private bool _startedOnItemArea;
 
         // Cached inventory/equipment state (rebuilt only when InventoryChanged or bag tab changes)
         private readonly Dictionary<byte, InventoryItem> _equippedItems = new();
@@ -467,6 +469,9 @@ namespace Client.Main.Controls.UI.Mobile
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
+            _startedOnItemArea = false;
+            _previewYawOffset = MathHelper.WrapAngle(_previewTargetYaw);
+            _previewTargetYaw = _previewYawOffset;
             _prevMouseLeftDown = Mouse.GetState().LeftButton == ButtonState.Pressed;
             _statusMessage = string.Empty;
             _statusTimer = 0;
@@ -520,6 +525,9 @@ namespace Client.Main.Controls.UI.Mobile
             _activeTouchId = null;
             _pressedTarget = HitTarget.None;
             _draggingModel = false;
+            _startedOnItemArea = false;
+            _previewYawOffset = MathHelper.WrapAngle(_previewTargetYaw);
+            _previewTargetYaw = _previewYawOffset;
             MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
             if (Scene != null && Scene.FocusControl == this)
             {
@@ -940,13 +948,43 @@ namespace Client.Main.Controls.UI.Mobile
                 ? InventoryControl.ExtendedSlotOffsetConstant
                 : InventoryControl.InventorySlotOffsetConstant;
 
+        private void ApplyPreviewHorizontalDrag(float currentX, float previewWidth)
+        {
+            float dx = currentX - _lastDragX;
+            _lastDragX = currentX;
+
+            if (MathF.Abs(dx) < 0.01f)
+                return;
+
+            float dragSpan = MathF.Max(80f, previewWidth);
+            float deltaYaw = Math.Clamp(-(dx / dragSpan) * (MathF.PI * 1.6f), -0.5f, 0.5f);
+            _previewTargetYaw = MathHelper.WrapAngle(_previewTargetYaw + deltaYaw);
+        }
+
+        private void UpdatePreviewYawSmoothing(GameTime gameTime)
+        {
+            float diff = MathHelper.WrapAngle(_previewTargetYaw - _previewYawOffset);
+            if (MathF.Abs(diff) < 0.0005f)
+            {
+                _previewYawOffset = _previewTargetYaw;
+                return;
+            }
+
+            float dt = Math.Clamp((float)gameTime.ElapsedGameTime.TotalSeconds, 0f, 0.1f);
+            float blend = 1f - MathF.Exp(-22f * dt);
+            _previewYawOffset = MathHelper.WrapAngle(_previewYawOffset + diff * blend);
+        }
+
         private void HandlePointerInput(GameTime gameTime)
         {
+            UpdatePreviewYawSmoothing(gameTime);
+
             if (_statKeypad.Visible)
             {
                 _activeTouchId = null;
                 _pressedTarget = HitTarget.None;
                 _draggingModel = false;
+                _startedOnItemArea = false;
                 _prevMouseLeftDown = Mouse.GetState().LeftButton == ButtonState.Pressed;
                 _statKeypad.HandleInput();
                 return;
@@ -957,6 +995,7 @@ namespace Client.Main.Controls.UI.Mobile
                 _activeTouchId = null;
                 _pressedTarget = HitTarget.None;
                 _draggingModel = false;
+                _startedOnItemArea = false;
                 _prevMouseLeftDown = false;
                 return;
             }
@@ -983,9 +1022,8 @@ namespace Client.Main.Controls.UI.Mobile
                         HitTarget target = HitTest(vPos, in layout, hasPoints);
                         if (_draggingModel)
                         {
-                            float dx = vPos.X - _lastDragX;
-                            _lastDragX = vPos.X;
-                            _previewYawOffset -= dx * 0.015f;
+                            // Horizontal-only rotation: intentionally ignore vertical Y delta.
+                            ApplyPreviewHorizontalDrag(vPos.X, layout.ModelPreviewRect.Width);
                             held = true;
                         }
                         else if (target == _pressedTarget && target != HitTarget.None)
@@ -1021,7 +1059,7 @@ namespace Client.Main.Controls.UI.Mobile
                                 firedTarget = _pressedTarget;
                             }
                         }
-                        else if (haveReleasePos && !_draggingModel && _activeTab == CharacterTab.Character)
+                        else if (haveReleasePos && !_draggingModel && _startedOnItemArea && _activeTab == CharacterTab.Character)
                         {
                             TryHandleItemTap(releasePos, in layout);
                         }
@@ -1030,6 +1068,7 @@ namespace Client.Main.Controls.UI.Mobile
                         _activeTouchId = null;
                         _pressedTarget = HitTarget.None;
                         _draggingModel = false;
+                        _startedOnItemArea = false;
                     }
                 }
                 else
@@ -1044,6 +1083,7 @@ namespace Client.Main.Controls.UI.Mobile
                         HitTarget target = HitTest(vPos, in layout, hasPoints);
                         _activeTouchId = touch.Id;
                         _pressedTarget = target;
+                        _startedOnItemArea = target == HitTarget.None;
                         held = true;
                         if (target == HitTarget.ModelPreview)
                         {
@@ -1059,6 +1099,7 @@ namespace Client.Main.Controls.UI.Mobile
                     _activeTouchId = null;
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
+                    _startedOnItemArea = false;
                 }
 
                 _prevMouseLeftDown = false;
@@ -1076,6 +1117,7 @@ namespace Client.Main.Controls.UI.Mobile
                     _activeTouchId = null;
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
+                    _startedOnItemArea = false;
                 }
 
                 Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
@@ -1086,6 +1128,7 @@ namespace Client.Main.Controls.UI.Mobile
                     if (!_prevMouseLeftDown)
                     {
                         _pressedTarget = target;
+                        _startedOnItemArea = target == HitTarget.None;
                         held = true;
                         if (target == HitTarget.ModelPreview)
                         {
@@ -1095,9 +1138,8 @@ namespace Client.Main.Controls.UI.Mobile
                     }
                     else if (_draggingModel)
                     {
-                        float dx = mouseVirt.X - _lastDragX;
-                        _lastDragX = mouseVirt.X;
-                        _previewYawOffset -= dx * 0.015f;
+                        // Horizontal-only rotation: intentionally ignore vertical Y delta.
+                        ApplyPreviewHorizontalDrag(mouseVirt.X, layout.ModelPreviewRect.Width);
                         held = true;
                     }
                     else if (_pressedTarget != HitTarget.None && target != _pressedTarget)
@@ -1112,18 +1154,20 @@ namespace Client.Main.Controls.UI.Mobile
                     {
                         firedTarget = _pressedTarget;
                     }
-                    else if (!_draggingModel && _activeTab == CharacterTab.Character && target == HitTarget.None)
+                    else if (!_draggingModel && _startedOnItemArea && _activeTab == CharacterTab.Character && target == HitTarget.None)
                     {
                         TryHandleItemTap(mouseVirt, in layout);
                     }
                     MobileInputGuard.ConsumeMouseUntilRelease(Scene);
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
+                    _startedOnItemArea = false;
                 }
                 else
                 {
                     _pressedTarget = HitTarget.None;
                     _draggingModel = false;
+                    _startedOnItemArea = false;
                 }
 
                 _prevMouseLeftDown = mouseLeft;
@@ -2163,11 +2207,17 @@ namespace Client.Main.Controls.UI.Mobile
             if (hero == null || gm == null || gd.IsDisposed || layout.ModelPreviewRect.Width <= 8 || layout.ModelPreviewRect.Height <= 8)
                 return false;
 
+            float det = hero.WorldPosition.Determinant();
+            if (float.IsNaN(det) || float.IsInfinity(det) || MathF.Abs(det) < 1e-6f)
+                return false;
+
             float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
             int rtW = Math.Clamp((int)MathF.Round(layout.ModelPreviewRect.Width / y2x), 128, 384);
             int rtH = Math.Clamp(layout.ModelPreviewRect.Height, 128, 440);
 
-            if (_charPreviewTarget == null || _charPreviewTarget.IsDisposed || _charPreviewSize.X != rtW || _charPreviewSize.Y != rtH)
+            if (_charPreviewTarget == null || _charPreviewTarget.IsDisposed ||
+                !ReferenceEquals(_charPreviewTarget.GraphicsDevice, gd) ||
+                _charPreviewSize.X != rtW || _charPreviewSize.Y != rtH)
             {
                 _charPreviewTarget?.Dispose();
                 _charPreviewTarget = new RenderTarget2D(gd, rtW, rtH, false, SurfaceFormat.Color, DepthFormat.Depth24);
@@ -2203,15 +2253,65 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 gd.SetRenderTarget(_charPreviewTarget);
                 gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                gd.DepthStencilState = DepthStencilState.Default;
                 gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
 
-                bool hasWings = hero.EquippedWings != null && !hero.EquippedWings.Hidden;
-                float dist = hasWings ? 470f : 395f;
-                float targetZ = hasWings ? 90f : 82f;
+                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
+                bool hasWings = hero.HasEquippedWings;
                 float physicalAspect = Math.Max(0.3f, (layout.ModelPreviewRect.Width / y2x) / Math.Max(1f, layout.ModelPreviewRect.Height));
 
+                // Preserve default camera angle and scale while ensuring head, feet, wings, mounts, and weapons never clip.
+                float fovY = MathHelper.ToRadians(30f);
+                float tanHalfY = MathF.Tan(fovY * 0.5f);
+                float tanHalfX = tanHalfY * physicalAspect;
+
+                float minZ = 0f;
+                float maxZ = hasWings ? 190f : 168f;
+                float maxRadiusXY = hasWings ? 95f : 60f;
+                bool hasBounds = false;
+
+                AccumulatePreviewBounds(hero, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Vehicle, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.EquippedWings, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Boots, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Gloves, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Pants, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Armor, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Helm, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.HelmMask, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Weapon1, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+                AccumulatePreviewBounds(hero.Weapon2, invHeroWorld, ref minZ, ref maxZ, ref maxRadiusXY, ref hasBounds);
+
+                float defaultDist = hasWings ? 470f : 395f;
+                float defaultTargetZ = hasWings ? 90f : 82f;
+                float targetZ = defaultTargetZ;
+                float dist = defaultDist;
+
+                if (hasBounds)
+                {
+                    // Guard against outlier/uninitialized bounds while fitting real weapon/wing/mount extents.
+                    minZ = Math.Clamp(minZ, -180f, 60f);
+                    maxZ = Math.Clamp(maxZ, 120f, 340f);
+                    maxRadiusXY = Math.Clamp(maxRadiusXY, 45f, 240f);
+
+                    float halfHeight = (maxZ - minZ) * 0.5f * 1.08f;
+                    float paddedRadius = maxRadiusXY * 1.08f;
+                    float distForHeight = halfHeight / MathF.Max(0.05f, tanHalfY);
+                    float distForWidth = paddedRadius / MathF.Max(0.05f, tanHalfX);
+                    float fitDist = MathF.Max(distForHeight, distForWidth);
+
+                    if (fitDist > dist)
+                    {
+                        dist = fitDist;
+                        targetZ = (minZ + maxZ) * 0.5f;
+                    }
+                }
+
+                dist = Math.Clamp(dist, defaultDist, 1100f);
+                float farPlane = MathF.Max(1400f, dist * 3.5f);
+
                 Matrix view = Matrix.CreateLookAt(new Vector3(0f, -dist, targetZ + 12f), new Vector3(0f, 0f, targetZ), Vector3.UnitZ);
-                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(30f), physicalAspect, 10f, 1400f);
+                Matrix projection = Matrix.CreatePerspectiveFieldOfView(fovY, physicalAspect, 10f, farPlane);
 
                 if (alphaEffect != null)
                 {
@@ -2225,9 +2325,9 @@ namespace Client.Main.Controls.UI.Mobile
                 }
 
                 Matrix rootRot = Matrix.CreateRotationZ(_previewYawOffset);
-                Matrix invHeroWorld = Matrix.Invert(hero.WorldPosition);
 
                 drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero, invHeroWorld, rootRot);
+                drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Vehicle, invHeroWorld, rootRot);
                 drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.EquippedWings, invHeroWorld, rootRot);
                 drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Boots, invHeroWorld, rootRot);
                 drawnAny |= DrawPreviewPart(gd, alphaEffect, basicEffect, hero.Gloves, invHeroWorld, rootRot);
@@ -2277,6 +2377,46 @@ namespace Client.Main.Controls.UI.Mobile
             }
 
             return drawnAny;
+        }
+
+        private static void AccumulatePreviewBounds(
+            ModelObject? part,
+            in Matrix invHeroWorld,
+            ref float minZ,
+            ref float maxZ,
+            ref float maxRadiusXY,
+            ref bool hasBounds)
+        {
+            if (part == null || part.Hidden || !part.Visible || part.Model == null)
+                return;
+
+            BoundingBox bb = part.BoundingBoxLocal;
+            Vector3 size = bb.Max - bb.Min;
+            if (size.X <= 0.001f && size.Y <= 0.001f && size.Z <= 0.001f)
+                return;
+
+            Matrix rel = part.WorldPosition * invHeroWorld;
+            float bx0 = bb.Min.X, bx1 = bb.Max.X;
+            float by0 = bb.Min.Y, by1 = bb.Max.Y;
+            float bz0 = bb.Min.Z, bz1 = bb.Max.Z;
+
+            for (int c = 0; c < 8; c++)
+            {
+                Vector3 corner = new(
+                    (c & 1) == 0 ? bx0 : bx1,
+                    (c & 2) == 0 ? by0 : by1,
+                    (c & 4) == 0 ? bz0 : bz1);
+                Vector3 p = Vector3.Transform(corner, rel);
+                if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z))
+                    continue;
+
+                if (p.Z < minZ) minZ = p.Z;
+                if (p.Z > maxZ) maxZ = p.Z;
+
+                float r = MathF.Sqrt(p.X * p.X + p.Y * p.Y);
+                if (r > maxRadiusXY) maxRadiusXY = r;
+                hasBounds = true;
+            }
         }
 
         private static bool DrawPreviewPart(
