@@ -59,7 +59,8 @@ using Client.Main.Helpers;
             TownPortal = 4
         }
 
-        private static Texture2D _cachedSlotTexture;
+        private static Texture2D _cachedSlotFillTexture;
+        private static Texture2D _cachedSlotBorderTexture;
         private static Texture2D _cachedCircleTexture;
         private static Texture2D _cachedThickRingTexture;
         private static Texture2D _cachedThinRingTexture;
@@ -152,6 +153,43 @@ using Client.Main.Helpers;
                 _quickSlotCounts[slotIndex] = clamped;
                 _quickSlotCountTexts[slotIndex] = clamped.ToString();
             }
+        }
+
+        public int HighlightQuickSlotIndex { get; set; } = -1;
+
+        public static Color GetQuickSlotBorderColor(QuickSlotIconType iconType, int count)
+        {
+            if (count <= 0)
+                return Color.White;
+
+            return iconType switch
+            {
+                QuickSlotIconType.HealthPotion => new Color(0xC9, 0x40, 0x4A), // #C9404A
+                QuickSlotIconType.ManaPotion => new Color(0x2E, 0x7B, 0xFF),   // #2E7BFF
+                QuickSlotIconType.Antidote => new Color(0x2F, 0xA8, 0x4F),     // #2FA84F
+                QuickSlotIconType.TownPortal => new Color(0xEB, 0xC2, 0x5D),   // #EBC25D
+                _ => Color.White
+            };
+        }
+
+        public bool TryHitTestQuickSlotActualPoint(Point actualPt, out int slotIndex)
+        {
+            slotIndex = -1;
+            if (!Visible || !VirtualJoystickControl.IsSupportedPlatform)
+                return false;
+
+            HudLayout layout = ComputeLayout(UiScaler.VirtualSize.ToVector2());
+            for (int i = 0; i < 4; i++)
+            {
+                Rectangle actualRect = UiScaler.ToActual(layout.GetQuickSlot(i));
+                if (actualRect.Contains(actualPt))
+                {
+                    slotIndex = i;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public readonly struct MobileChatLayout
@@ -844,7 +882,8 @@ using Client.Main.Helpers;
                 return;
 
             if (_cachedGraphicsDevice == device &&
-                _cachedSlotTexture != null && !_cachedSlotTexture.IsDisposed &&
+                _cachedSlotFillTexture != null && !_cachedSlotFillTexture.IsDisposed &&
+                _cachedSlotBorderTexture != null && !_cachedSlotBorderTexture.IsDisposed &&
                 _cachedCircleTexture != null && !_cachedCircleTexture.IsDisposed &&
                 _cachedThickRingTexture != null && !_cachedThickRingTexture.IsDisposed &&
                 _cachedThinRingTexture != null && !_cachedThinRingTexture.IsDisposed &&
@@ -859,7 +898,8 @@ using Client.Main.Helpers;
                 return;
             }
 
-            _cachedSlotTexture?.Dispose();
+            _cachedSlotFillTexture?.Dispose();
+            _cachedSlotBorderTexture?.Dispose();
             _cachedCircleTexture?.Dispose();
             _cachedThickRingTexture?.Dispose();
             _cachedThinRingTexture?.Dispose();
@@ -871,7 +911,8 @@ using Client.Main.Helpers;
             _cachedAntidoteIcon?.Dispose();
             _cachedTownPortalIcon?.Dispose();
 
-            _cachedSlotTexture = CreateRoundedSlotTexture(device);
+            _cachedSlotFillTexture = CreateRoundedSlotFillTexture(device);
+            _cachedSlotBorderTexture = CreateRoundedSlotBorderTexture(device);
             _cachedCircleTexture = CreateCircleFillTexture(device, CircleTextureSize);
             // At 2778x1284: large buttons (ATK/Skill) are ~128.4px -> 2.0 texels ~= 2px physical border;
             // small buttons (Sword/Page/TargetLock) are ~90px -> 2.84 texels ~= 2px physical border.
@@ -1164,7 +1205,40 @@ using Client.Main.Helpers;
             return texture;
         }
 
-        private static Texture2D CreateRoundedSlotTexture(GraphicsDevice device)
+        private static Texture2D CreateRoundedSlotFillTexture(GraphicsDevice device)
+        {
+            const int size = 96;
+            const float radius = 16f;
+            float half = (size - 1) * 0.5f;
+            float innerHalf = half - radius;
+
+            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = MathF.Max(MathF.Abs(x - half) - innerHalf, 0f);
+                    float dy = MathF.Max(MathF.Abs(y - half) - innerHalf, 0f);
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    float inside = Math.Clamp(radius - dist + 0.5f, 0f, 1f);
+                    if (inside <= 0f)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    const float fillA = 148f / 255f;
+                    byte a = (byte)Math.Clamp(MathF.Round(fillA * inside * 255f), 0f, 255f);
+                    pixels[y * size + x] = new Color((byte)0, (byte)0, (byte)0, a);
+                }
+            }
+
+            texture.SetData(pixels);
+            return texture;
+        }
+
+        private static Texture2D CreateRoundedSlotBorderTexture(GraphicsDevice device)
         {
             const int size = 96;
             const float radius = 16f;
@@ -1188,16 +1262,10 @@ using Client.Main.Helpers;
                         continue;
                     }
 
-                    // Crisp 5px white rounded border over translucent black fill (premultiplied alpha).
                     float borderMask = Math.Clamp(borderWidth - (radius - dist) + 0.5f, 0f, 1f);
-                    const float fillA = 140f / 255f;
-                    const float borderA = 1f;
-
-                    float outA = (borderA * borderMask + fillA * (1f - borderMask)) * inside;
-                    float outRgb = (borderA * borderMask) * inside; // fill RGB is 0 (black), border RGB is 1 (white)
-                    byte rgb = (byte)Math.Clamp(MathF.Round(outRgb * 255f), 0f, 255f);
-                    byte a = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
-                    pixels[y * size + x] = new Color(rgb, rgb, rgb, a);
+                    float outA = borderMask * inside;
+                    byte v = (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f);
+                    pixels[y * size + x] = new Color(v, v, v, v);
                 }
             }
 
@@ -1465,48 +1533,50 @@ using Client.Main.Helpers;
             {
                 Rectangle rect = layout.GetQuickSlot(i);
                 bool quickPressed = _activeQuickTouchIds[i] != null;
-                Color slotTint = quickPressed ? new Color(215, 215, 215) : Color.White;
-
-                if (_cachedSlotTexture != null)
-                {
-                    sb.Draw(_cachedSlotTexture, rect, slotTint);
-                }
-                else if (pixel != null)
-                {
-                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
-                    UiDrawHelper.DrawBorder(sb, rect, Color.White, 5);
-                }
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
                 Texture2D itemIcon = GetQuickSlotIconTexture(iconType);
                 int count = _quickSlotCounts[i];
-                if (itemIcon != null)
-                {
-                    if (count > 0)
-                    {
-                        int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
-                        int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
-                        var iconRect = new Rectangle(
-                            rect.X + (rect.Width - iconSizeW) / 2,
-                            rect.Y + (rect.Height - iconSizeH) / 2 - 1,
-                            iconSizeW,
-                            iconSizeH);
-                        sb.Draw(itemIcon, iconRect, Color.White);
+                Color borderColor = HighlightQuickSlotIndex == i
+                    ? new Color(110, 240, 145)
+                    : GetQuickSlotBorderColor(iconType, count);
+                Color fillTint = quickPressed ? new Color(220, 220, 220) : Color.White;
 
-                        if (font != null)
-                        {
-                            string countText = _quickSlotCountTexts[i];
-                            float slotScale = rect.Height / 44f;
-                            float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
-                            Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
-                            float padX = MathF.Max(6f, rect.Width * 0.09f);
-                            float padY = MathF.Max(5f, rect.Height * 0.07f);
-                            Vector2 countPos = new Vector2(
-                                rect.Right - countSize.X - padX,
-                                rect.Bottom - countSize.Y - padY);
-                            sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
-                            sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
-                        }
+                if (_cachedSlotFillTexture != null && _cachedSlotBorderTexture != null)
+                {
+                    sb.Draw(_cachedSlotFillTexture, rect, fillTint);
+                    sb.Draw(_cachedSlotBorderTexture, rect, borderColor);
+                }
+                else if (pixel != null)
+                {
+                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
+                    UiDrawHelper.DrawBorder(sb, rect, borderColor, 5);
+                }
+
+                if (itemIcon != null && count > 0)
+                {
+                    int iconSizeW = Math.Max(14, (int)MathF.Round(rect.Width * 0.72f));
+                    int iconSizeH = Math.Max(14, (int)MathF.Round(rect.Height * 0.72f));
+                    var iconRect = new Rectangle(
+                        rect.X + (rect.Width - iconSizeW) / 2,
+                        rect.Y + (rect.Height - iconSizeH) / 2 - 1,
+                        iconSizeW,
+                        iconSizeH);
+                    sb.Draw(itemIcon, iconRect, Color.White);
+
+                    if (font != null)
+                    {
+                        string countText = _quickSlotCountTexts[i];
+                        float slotScale = rect.Height / 44f;
+                        float countScale = Math.Clamp(0.42f * slotScale, 0.28f, 0.56f);
+                        Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
+                        float padX = MathF.Max(6f, rect.Width * 0.09f);
+                        float padY = MathF.Max(5f, rect.Height * 0.07f);
+                        Vector2 countPos = new Vector2(
+                            rect.Right - countSize.X - padX,
+                            rect.Bottom - countSize.Y - padY);
+                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                     }
                 }
                 else if (font != null)
