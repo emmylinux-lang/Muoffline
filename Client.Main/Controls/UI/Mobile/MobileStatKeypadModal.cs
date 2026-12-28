@@ -50,12 +50,6 @@ namespace Client.Main.Controls.UI.Mobile
         private KeyId _pressedKey = KeyId.None;
         private bool _prevMouseDown;
 
-        private GraphicsDevice? _texDevice;
-        private Texture2D? _panelFillTex;
-        private Texture2D? _panelBorderTex;
-        private Texture2D? _keyFillTex;
-        private Texture2D? _keyBorderTex;
-
         private Action<int, bool, int>? _onConfirm;
 
         public bool Visible => _visible;
@@ -97,30 +91,7 @@ namespace Client.Main.Controls.UI.Mobile
 
         public void Dispose()
         {
-            _panelFillTex?.Dispose(); _panelFillTex = null;
-            _panelBorderTex?.Dispose(); _panelBorderTex = null;
-            _keyFillTex?.Dispose(); _keyFillTex = null;
-            _keyBorderTex?.Dispose(); _keyBorderTex = null;
-            _texDevice = null;
-        }
-
-        private void EnsureTextures(GraphicsDevice gd)
-        {
-            if (ReferenceEquals(_texDevice, gd) &&
-                _panelFillTex != null && !_panelFillTex.IsDisposed &&
-                _panelBorderTex != null && !_panelBorderTex.IsDisposed &&
-                _keyFillTex != null && !_keyFillTex.IsDisposed &&
-                _keyBorderTex != null && !_keyBorderTex.IsDisposed)
-            {
-                return;
-            }
-
-            Dispose();
-            _texDevice = gd;
-            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
-            _panelBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
-            _keyFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
-            _keyBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.5f);
+            // Corner masks are owned and cached centrally by MobileHudTheme.
         }
 
         private readonly struct KeypadLayout
@@ -406,60 +377,80 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
+        private static Rectangle ToPhys(Rectangle vr, float scaleX, float scaleY)
+        {
+            int x = (int)MathF.Round(vr.X * scaleX);
+            int y = (int)MathF.Round(vr.Y * scaleY);
+            int right = (int)MathF.Round(vr.Right * scaleX);
+            int bottom = (int)MathF.Round(vr.Bottom * scaleY);
+            return new Rectangle(x, y, Math.Max(1, right - x), Math.Max(1, bottom - y));
+        }
+
         public void Draw(GraphicsDevice gd, SpriteBatch sb, Texture2D pixel, SpriteFont font, float alpha)
         {
             if (!_visible)
                 return;
 
-            EnsureTextures(gd);
+            float scaleX = UiScaler.IsConfigured && UiScaler.ScaleX > 0.001f ? UiScaler.ScaleX : 1f;
+            float scaleY = UiScaler.IsConfigured && UiScaler.ScaleY > 0.001f ? UiScaler.ScaleY : 1f;
+            float fontScale = MathF.Max(0.5f, scaleY);
+            int outerBorder = Math.Clamp((int)MathF.Round(MathF.Min(scaleX, scaleY) * 0.9f), 1, 2);
+
             Point vs = UiScaler.VirtualSize;
             KeypadLayout layout = ComputeLayout(vs);
+            Rectangle pPanel = ToPhys(layout.Panel, scaleX, scaleY);
+            Rectangle pTitle = ToPhys(layout.TitleRect, scaleX, scaleY);
+            Rectangle pInfo = ToPhys(layout.InfoRect, scaleX, scaleY);
+            Rectangle pDisplay = ToPhys(layout.DisplayRect, scaleX, scaleY);
+            Rectangle pError = ToPhys(layout.ErrorRect, scaleX, scaleY);
 
-            // Dim backdrop over character window so keypad stands out clearly and blocks visual confusion.
-            sb.Draw(pixel, new Rectangle(0, 0, vs.X, vs.Y), new Color(0, 0, 0, 155) * alpha);
+            int panelR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.012f), 4, 10);
+            int keyR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.009f), 3, 6);
 
-            // Panel shadow, dark rounded body, subtle outer border
-            var shadow = new Rectangle(layout.Panel.X + 2, layout.Panel.Y + 4, layout.Panel.Width, layout.Panel.Height);
-            DrawNineSlice(sb, _panelFillTex, shadow, 10, MobileHudTheme.PanelShadow * alpha);
-            DrawNineSlice(sb, _panelFillTex, layout.Panel, 10, MobileHudTheme.WindowBgTop * (0.98f * alpha));
-            DrawNineSlice(sb, _panelBorderTex, layout.Panel, 10, MobileHudTheme.WindowOuterBorder * alpha);
+            // Dim backdrop over character window so keypad stands out clearly.
+            Rectangle pScreen = new(0, 0, Math.Max(1, gd.Viewport.Width), Math.Max(1, gd.Viewport.Height));
+            sb.Draw(pixel, pScreen, new Color(0, 0, 0, 155) * alpha);
+
+            // Panel shadow, dark flat rounded body, crisp thin outer border
+            var shadow = new Rectangle(pPanel.X + 2, pPanel.Y + 4, pPanel.Width, pPanel.Height);
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, shadow, panelR, MobileHudTheme.PanelShadow * alpha);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pPanel, panelR, outerBorder, MobileHudTheme.WindowBgTop * (0.98f * alpha), MobileHudTheme.WindowOuterBorder * alpha);
 
             // Title: clearly states add vs subtract and which stat
             string modeLabel = _isAdd ? $"CỘNG: {_statName} (+)" : $"TRỪ: {_statName} (-)";
             Color titleColor = _isAdd ? new Color(132, 228, 152) : new Color(255, 168, 132);
-            DrawTextFitCenter(sb, font, modeLabel, layout.TitleRect, 0.56f, titleColor * alpha);
+            DrawTextFitCenter(sb, font, modeLabel, pTitle, 0.56f * fontScale, titleColor * alpha);
 
             string infoText = _isAdd
                 ? $"Hiện tại: {_currentValue} | Tối đa cộng: {_maxAmount}"
                 : $"Hiện tại: {_currentValue} | Hoàn lại tối đa: {_maxAmount}";
-            DrawTextFitCenter(sb, font, infoText, layout.InfoRect, 0.40f, MobileHudTheme.MutedGray * alpha);
+            DrawTextFitCenter(sb, font, infoText, pInfo, 0.40f * fontScale, MobileHudTheme.MutedGray * alpha);
 
             // Numeric readout box
-            DrawNineSlice(sb, _keyFillTex, layout.DisplayRect, 6, MobileHudTheme.WindowSlotEmptyBg * alpha);
-            DrawNineSlice(sb, _keyBorderTex, layout.DisplayRect, 6, MobileHudTheme.WindowTabActiveBg * alpha);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pDisplay, keyR, 1, MobileHudTheme.WindowSlotEmptyBg * alpha, MobileHudTheme.WindowTabActiveBg * alpha);
             string displayVal = string.IsNullOrEmpty(_digits) ? "0" : _digits;
             Color valColor = string.IsNullOrEmpty(_digits) ? MobileHudTheme.MutedGray : MobileHudTheme.GoldTextActive;
-            DrawTextFitCenter(sb, font, displayVal, layout.DisplayRect, 0.72f, valColor * alpha);
+            DrawTextFitCenter(sb, font, displayVal, pDisplay, 0.72f * fontScale, valColor * alpha);
 
             if (!string.IsNullOrEmpty(_errorMessage))
             {
-                DrawTextFitCenter(sb, font, _errorMessage, layout.ErrorRect, 0.36f, new Color(255, 128, 118) * alpha);
+                DrawTextFitCenter(sb, font, _errorMessage, pError, 0.36f * fontScale, new Color(255, 128, 118) * alpha);
             }
 
             // Keypad buttons
             for (int i = 0; i < 10; i++)
             {
-                DrawKey(sb, font, layout.Keys[i], i.ToString(), _pressedKey == (KeyId)i,
-                    MobileHudTheme.WindowTabInactiveBg, MobileHudTheme.WindowTabInactiveBorder, Color.White, 0.58f, alpha);
+                DrawKey(gd, sb, pixel, font, ToPhys(layout.Keys[i], scaleX, scaleY), keyR, i.ToString(), _pressedKey == (KeyId)i,
+                    MobileHudTheme.WindowTabInactiveBg, MobileHudTheme.WindowTabInactiveBorder, Color.White, 0.58f * fontScale, alpha);
             }
 
-            DrawKey(sb, font, layout.Keys[(int)KeyId.Backspace], "Xoá", _pressedKey == KeyId.Backspace,
-                new Color(44, 34, 34), new Color(108, 78, 78), Color.White, 0.46f, alpha);
-            DrawKey(sb, font, layout.Keys[(int)KeyId.Max], "Tối đa", _pressedKey == KeyId.Max,
-                new Color(38, 52, 66), new Color(96, 134, 166), MobileHudTheme.WindowNameText, 0.44f, alpha);
+            DrawKey(gd, sb, pixel, font, ToPhys(layout.Keys[(int)KeyId.Backspace], scaleX, scaleY), keyR, "Xoá", _pressedKey == KeyId.Backspace,
+                new Color(44, 34, 34), new Color(108, 78, 78), Color.White, 0.46f * fontScale, alpha);
+            DrawKey(gd, sb, pixel, font, ToPhys(layout.Keys[(int)KeyId.Max], scaleX, scaleY), keyR, "Tối đa", _pressedKey == KeyId.Max,
+                new Color(38, 52, 66), new Color(96, 134, 166), MobileHudTheme.WindowNameText, 0.44f * fontScale, alpha);
 
-            DrawKey(sb, font, layout.Keys[(int)KeyId.Cancel], "Huỷ", _pressedKey == KeyId.Cancel,
-                MobileHudTheme.WindowCloseBg, MobileHudTheme.WindowCloseBorder, MobileHudTheme.WhiteSoft, 0.48f, alpha);
+            DrawKey(gd, sb, pixel, font, ToPhys(layout.Keys[(int)KeyId.Cancel], scaleX, scaleY), keyR, "Huỷ", _pressedKey == KeyId.Cancel,
+                MobileHudTheme.WindowCloseBg, MobileHudTheme.WindowCloseBorder, MobileHudTheme.WhiteSoft, 0.48f * fontScale, alpha);
 
             bool canConfirm = !string.IsNullOrEmpty(_digits) && int.TryParse(_digits, out int parsed) && parsed > 0 && parsed <= _maxAmount;
             Color confirmFill = canConfirm
@@ -469,14 +460,17 @@ namespace Client.Main.Controls.UI.Mobile
                 ? (_isAdd ? new Color(96, 198, 118) : new Color(224, 138, 78))
                 : MobileHudTheme.WindowTabInactiveBorder;
             Color confirmText = canConfirm ? Color.White : MobileHudTheme.MutedGray;
-            DrawKey(sb, font, layout.Keys[(int)KeyId.Confirm], "Xác nhận", _pressedKey == KeyId.Confirm,
-                confirmFill, confirmBorder, confirmText, 0.48f, alpha);
+            DrawKey(gd, sb, pixel, font, ToPhys(layout.Keys[(int)KeyId.Confirm], scaleX, scaleY), keyR, "Xác nhận", _pressedKey == KeyId.Confirm,
+                confirmFill, confirmBorder, confirmText, 0.48f * fontScale, alpha);
         }
 
-        private void DrawKey(
+        private static void DrawKey(
+            GraphicsDevice gd,
             SpriteBatch sb,
+            Texture2D pixel,
             SpriteFont font,
             Rectangle rect,
+            int radius,
             string label,
             bool pressed,
             Color baseBg,
@@ -486,14 +480,8 @@ namespace Client.Main.Controls.UI.Mobile
             float alpha)
         {
             Color bg = pressed ? Color.Lerp(baseBg, Color.White, 0.16f) : baseBg;
-            DrawNineSlice(sb, _keyFillTex, rect, 6, bg * alpha);
-            DrawNineSlice(sb, _keyBorderTex, rect, 6, border * alpha);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, radius, 1, bg * alpha, border * alpha);
             DrawTextFitCenter(sb, font, label, rect, scale, textColor * alpha);
-        }
-
-        private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
-        {
-            MobileHudTheme.DrawNineSlice(sb, tex, dest, srcCorner: 24, dstCorner: corner, color);
         }
 
         private static void DrawTextFitCenter(SpriteBatch sb, SpriteFont font, string text, Rectangle rect, float baseScale, Color color)
@@ -511,7 +499,7 @@ namespace Client.Main.Controls.UI.Mobile
                 scale *= maxH / (raw.Y * scale);
 
             Vector2 sz = raw * scale;
-            Vector2 pos = new(rect.X + (rect.Width - sz.X) * 0.5f, rect.Y + (rect.Height - sz.Y) * 0.5f);
+            Vector2 pos = new(MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f), MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
     }

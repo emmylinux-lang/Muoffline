@@ -61,9 +61,7 @@ namespace Client.Main.Controls.UI.Mobile
         private bool _prevMouseLeftDown;
         private int _prevScrollWheel;
 
-        private GraphicsDevice? _texDevice;
-        private Texture2D? _panelFillTex;
-        private Texture2D? _rowFillTex;
+        // Corner masks are owned and cached centrally by MobileHudTheme.
 
         private Func<Rectangle>? _headerRectProvider;
 
@@ -542,12 +540,10 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
 
-                // Outer panel background + thin border
-                if (_panelFillTex != null && !_panelFillTex.IsDisposed)
-                    sb.Draw(_panelFillTex, pPanel, PanelBg);
-                else
-                    sb.Draw(pixel, pPanel, PanelBg);
-                UiDrawHelper.DrawBorder(sb, pPanel, PanelBorder, Math.Max(1, (int)MathF.Round(scaleUniform)));
+                // Outer panel background + crisp flat rounded border
+                int panelR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.012f), 4, 10);
+                int borderThick = Math.Max(1, (int)MathF.Round(MathF.Min(scaleUniform * 0.8f, 2f)));
+                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pPanel, panelR, borderThick, PanelBg, PanelBorder);
 
                 // Gold title "Di chuyển đến"
                 if (font != null)
@@ -572,7 +568,8 @@ namespace Client.Main.Controls.UI.Mobile
                     gd.ScissorRectangle = clippedScissor;
                     sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, Matrix.Identity);
 
-                    int borderThick = Math.Max(1, (int)MathF.Round(scaleUniform));
+                    int rowBorderThick = 1;
+                    int rowR = Math.Clamp((int)MathF.Round(pList.Width * 0.010f), 3, 6);
                     int step = rowH + rowGap;
                     int firstIdx = Math.Max(0, (int)MathF.Floor(pScrollY / Math.Max(1, step)));
                     int lastIdx = Math.Min(_rows.Count - 1, firstIdx + (int)MathF.Ceiling(pList.Height / (float)Math.Max(1, step)) + 1);
@@ -593,11 +590,7 @@ namespace Client.Main.Controls.UI.Mobile
                             ? RowBgPressed
                             : (row.CanMove ? RowBg : RowBgDisabled);
 
-                        if (_rowFillTex != null && !_rowFillTex.IsDisposed)
-                            sb.Draw(_rowFillTex, rowRect, bg);
-                        else
-                            sb.Draw(pixel, rowRect, bg);
-                        UiDrawHelper.DrawBorder(sb, rowRect, RowBorder, borderThick);
+                        MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rowRect, rowR, rowBorderThick, bg, RowBorder);
 
                         if (font != null)
                         {
@@ -662,27 +655,11 @@ namespace Client.Main.Controls.UI.Mobile
 
         private void EnsureTextures(GraphicsDevice gd)
         {
-            if (ReferenceEquals(_texDevice, gd) &&
-                _panelFillTex != null && !_panelFillTex.IsDisposed &&
-                _rowFillTex != null && !_rowFillTex.IsDisposed)
-            {
-                return;
-            }
-
-            _panelFillTex?.Dispose();
-            _rowFillTex?.Dispose();
-            _texDevice = gd;
-            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
-            _rowFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 21f);
+            // Rounded corner masks are owned and cached centrally by MobileHudTheme.
         }
 
         public override void Dispose()
         {
-            _panelFillTex?.Dispose();
-            _panelFillTex = null;
-            _rowFillTex?.Dispose();
-            _rowFillTex = null;
-            _texDevice = null;
             base.Dispose();
         }
     }

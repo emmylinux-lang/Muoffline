@@ -48,12 +48,7 @@ namespace Client.Main.Controls.UI.Game.Skills
 
         private GraphicsDevice? _texDevice;
         private Texture2D? _windowGradTex;
-        private Texture2D? _windowFillTex;
-        private Texture2D? _windowBorderTex;
-        private Texture2D? _panelFillTex;
-        private Texture2D? _panelBorderTex;
-        private Texture2D? _btnFillTex;
-        private Texture2D? _btnBorderTex;
+        // Corner masks are owned and cached centrally by MobileHudTheme.
 
         private sealed class PanelControl : UIControl { }
 
@@ -523,131 +518,61 @@ namespace Client.Main.Controls.UI.Game.Skills
 
             EnsureTextures(gd);
 
-            SpriteBatchScope? scope = null;
-            if (!SpriteBatchScope.BatchIsBegun)
-            {
-                scope = new SpriteBatchScope(
-                    sb,
-                    SpriteSortMode.Deferred,
-                    BlendState.AlphaBlend,
-                    SamplerState.LinearClamp,
-                    DepthStencilState.None,
-                    transform: UiScaler.SpriteTransform);
-            }
+            // Always open a LinearClamp scope so we never inherit BaseScene's PointClamp sampling.
+            using var scope = new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                effect: null,
+                transform: UiScaler.SpriteTransform);
 
-            try
-            {
-                // Dim full-screen backdrop
-                Point vs = UiScaler.VirtualSize;
-                sb.Draw(pixel, new Rectangle(0, 0, vs.X, vs.Y), MobileHudTheme.WindowBackdropDim * Alpha);
+            // Dim full-screen backdrop
+            Point vs = UiScaler.VirtualSize;
+            sb.Draw(pixel, new Rectangle(0, 0, vs.X, vs.Y), MobileHudTheme.WindowBackdropDim * Alpha);
 
-                Rectangle win = DisplayRectangle;
-                var shadow = new Rectangle(win.X + 2, win.Y + 5, win.Width, win.Height);
-                DrawNineSlice(sb, _windowFillTex, shadow, 12, MobileHudTheme.PanelShadow * Alpha);
+            Rectangle win = DisplayRectangle;
+            int winR = Math.Clamp((int)MathF.Round(win.Width * 0.008f), 4, 10);
+            int cardR = Math.Clamp((int)MathF.Round(win.Width * 0.005f), 3, 6);
+            var shadow = new Rectangle(win.X + 2, win.Y + 4, win.Width, win.Height);
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, shadow, winR, MobileHudTheme.PanelShadow * Alpha);
 
-                const int r = 12;
-                int capH = Math.Min(r * 2, win.Height / 2);
-                DrawNineSlice(sb, _windowFillTex, new Rectangle(win.X, win.Y, win.Width, capH), r, MobileHudTheme.WindowBgTop * Alpha);
-                DrawNineSlice(sb, _windowFillTex, new Rectangle(win.X, win.Bottom - capH, win.Width, capH), r, MobileHudTheme.WindowBgBottom * Alpha);
-                if (_windowGradTex != null && !_windowGradTex.IsDisposed && win.Height > r * 2)
-                {
-                    sb.Draw(_windowGradTex, new Rectangle(win.X, win.Y + r, win.Width, win.Height - r * 2), Color.White * Alpha);
-                }
-                DrawNineSlice(sb, _windowBorderTex, win, r, MobileHudTheme.WindowOuterBorder * Alpha);
+            MobileHudTheme.DrawRoundedVerticalGradient(
+                sb, gd, pixel, win, winR, _windowGradTex,
+                MobileHudTheme.WindowBgTop, MobileHudTheme.WindowBgBottom, Alpha);
+            MobileHudTheme.DrawRoundedRectBorder(
+                sb, gd, pixel, win, winR, 1, MobileHudTheme.WindowOuterBorder * Alpha);
 
-                // Grid container background (#0A0A0A rounded)
-                int contentTop = HEADER_HEIGHT + (_slotSelectorEnabled ? SLOT_BAR_HEIGHT + 8 : 4);
-                int gridBgW = Math.Max(40, _detailPanel.X - PADDING * 2);
-                int gridBgH = Math.Max(40, _detailPanel.ViewSize.Y);
-                var gridBg = new Rectangle(win.X + PADDING, win.Y + contentTop, gridBgW, gridBgH);
-                DrawNineSlice(sb, _panelFillTex, gridBg, 8, MobileHudTheme.WindowPanelBg * Alpha);
-                DrawNineSlice(sb, _panelBorderTex, gridBg, 8, MobileHudTheme.WindowPanelBorder * Alpha);
+            // Grid container background (#0A0A0A flat rounded)
+            int contentTop = HEADER_HEIGHT + (_slotSelectorEnabled ? SLOT_BAR_HEIGHT + 8 : 4);
+            int gridBgW = Math.Max(40, _detailPanel.X - PADDING * 2);
+            int gridBgH = Math.Max(40, _detailPanel.ViewSize.Y);
+            var gridBg = new Rectangle(win.X + PADDING, win.Y + contentTop, gridBgW, gridBgH);
+            MobileHudTheme.DrawRoundedPanel(
+                sb, gd, pixel, gridBg, cardR, 1,
+                MobileHudTheme.WindowPanelBg * Alpha, MobileHudTheme.WindowPanelBorder * Alpha);
 
-                // Draw child controls (title, close button, slot bar, skill tiles, detail panel)
-                base.Draw(gameTime);
-            }
-            finally
-            {
-                scope?.Dispose();
-            }
+            // Draw child controls (title, close button, slot bar, skill tiles, detail panel)
+            base.Draw(gameTime);
         }
 
         private void EnsureTextures(GraphicsDevice gd)
         {
-            if (ReferenceEquals(_texDevice, gd) &&
-                _windowGradTex != null && !_windowGradTex.IsDisposed &&
-                _windowFillTex != null && !_windowFillTex.IsDisposed &&
-                _windowBorderTex != null && !_windowBorderTex.IsDisposed &&
-                _panelFillTex != null && !_panelFillTex.IsDisposed &&
-                _panelBorderTex != null && !_panelBorderTex.IsDisposed &&
-                _btnFillTex != null && !_btnFillTex.IsDisposed &&
-                _btnBorderTex != null && !_btnBorderTex.IsDisposed)
-            {
+            if (ReferenceEquals(_texDevice, gd) && _windowGradTex != null && !_windowGradTex.IsDisposed)
                 return;
-            }
 
             DisposeTextures();
             _texDevice = gd;
             _windowGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, MobileHudTheme.WindowBgTop, MobileHudTheme.WindowBgBottom);
-            _windowFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 48, 48, 12f);
-            _windowBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 48, 48, 12f, 1.5f);
-            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 8f);
-            _panelBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 8f, 1f);
-            _btnFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _btnBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 6f, 1f);
         }
 
         private void DisposeTextures()
         {
-            _windowGradTex?.Dispose(); _windowGradTex = null;
-            _windowFillTex?.Dispose(); _windowFillTex = null;
-            _windowBorderTex?.Dispose(); _windowBorderTex = null;
-            _panelFillTex?.Dispose(); _panelFillTex = null;
-            _panelBorderTex?.Dispose(); _panelBorderTex = null;
-            _btnFillTex?.Dispose(); _btnFillTex = null;
-            _btnBorderTex?.Dispose(); _btnBorderTex = null;
+            _windowGradTex?.Dispose();
+            _windowGradTex = null;
             _texDevice = null;
-        }
-
-        private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
-        {
-            if (tex == null || tex.IsDisposed || dest.Width <= 0 || dest.Height <= 0)
-                return;
-
-            int tw = tex.Width;
-            int th = tex.Height;
-            int c = Math.Min(corner, Math.Min(tw / 2, th / 2));
-            int dc = Math.Min(c, Math.Min(dest.Width / 2, dest.Height / 2));
-            if (dc <= 0)
-            {
-                sb.Draw(tex, dest, color);
-                return;
-            }
-
-            int srcMidW = tw - c * 2;
-            int srcMidH = th - c * 2;
-            int dstMidW = dest.Width - dc * 2;
-            int dstMidH = dest.Height - dc * 2;
-
-            sb.Draw(tex, new Rectangle(dest.X, dest.Y, dc, dc), new Rectangle(0, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y, dc, dc), new Rectangle(tw - c, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.X, dest.Bottom - dc, dc, dc), new Rectangle(0, th - c, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Bottom - dc, dc, dc), new Rectangle(tw - c, th - c, c, c), color);
-
-            if (dstMidW > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y, dstMidW, dc), new Rectangle(c, 0, srcMidW, c), color);
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Bottom - dc, dstMidW, dc), new Rectangle(c, th - c, srcMidW, c), color);
-            }
-            if (dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X, dest.Y + dc, dc, dstMidH), new Rectangle(0, c, c, srcMidH), color);
-                sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y + dc, dc, dstMidH), new Rectangle(tw - c, c, c, srcMidH), color);
-            }
-            if (dstMidW > 0 && dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(c, c, srcMidW, srcMidH), color);
-            }
         }
 
         public override void Dispose()

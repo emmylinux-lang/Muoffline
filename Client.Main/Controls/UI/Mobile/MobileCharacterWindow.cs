@@ -291,17 +291,9 @@ namespace Client.Main.Controls.UI.Mobile
         private bool _staticSurfaceDarkLord;
         private bool _staticSurfaceDirty = true;
 
-        // Cached SDF rounded textures & gradient (created once per GraphicsDevice, disposed cleanly)
+        // Cached vertical gradient for the outer window body (corner masks are cached globally in MobileHudTheme).
         private GraphicsDevice? _cachedTexDevice;
         private Texture2D? _windowGradTex;
-        private Texture2D? _windowRoundFillTex;
-        private Texture2D? _windowRoundBorderTex;
-        private Texture2D? _panelRoundFillTex;
-        private Texture2D? _panelRoundBorderTex;
-        private Texture2D? _tabRoundFillTex;
-        private Texture2D? _tabRoundBorderTex;
-        private Texture2D? _slotRoundFillTex;
-        private Texture2D? _slotRoundBorderTex;
 
         // Cached MU equipment slot icons (loaded lazily from local Data/Interface/)
         private readonly Dictionary<byte, Texture2D?> _equipSlotTextures = new();
@@ -391,6 +383,7 @@ namespace Client.Main.Controls.UI.Mobile
         private string _pvmDefText = "0";
         private string _pvpAtkText = "0";
         private string _pvpDefText = "0";
+        private string _pointsBadgeText = string.Empty;
         private string[] _hintLines = Array.Empty<string>();
 
         public event Action? SkillPanelRequested;
@@ -1594,6 +1587,7 @@ namespace Client.Main.Controls.UI.Mobile
             _pvmDefText = $"{pvmDef}";
             _pvpAtkText = $"{pvpAtk}";
             _pvpDefText = $"{pvpDef}";
+            _pointsBadgeText = s.LevelUpPoints > 0 ? s.LevelUpPoints.ToString() : string.Empty;
         }
 
         private void UpdateStatEntry(int index, ushort baseVal, ushort addedVal)
@@ -1611,13 +1605,52 @@ namespace Client.Main.Controls.UI.Mobile
             _hasPortrait = _portraitTexture != null && !_portraitTexture.IsDisposed;
         }
 
-        private void EnsureStaticSurface(GraphicsDevice gd, Rectangle win)
+        private readonly struct FrameStyle
+        {
+            public readonly int WindowRadius;
+            public readonly int CardRadius;
+            public readonly int ElementRadius;
+            public readonly int OuterBorder;
+            public readonly int ThinBorder;
+            public readonly float FontScale;
+
+            public FrameStyle(Rectangle pWin, float scaleX, float scaleY)
+            {
+                WindowRadius = Math.Clamp((int)MathF.Round(pWin.Width * 0.005f), 4, 12);
+                CardRadius = Math.Clamp((int)MathF.Round(pWin.Width * 0.003f), 3, 7);
+                ElementRadius = Math.Clamp((int)MathF.Round(pWin.Width * 0.0022f), 2, 5);
+                float minScale = MathF.Max(0.5f, MathF.Min(scaleX, scaleY));
+                OuterBorder = Math.Clamp((int)MathF.Round(minScale * 0.9f), 1, 2);
+                ThinBorder = 1;
+                FontScale = MathF.Max(0.5f, scaleY);
+            }
+        }
+
+        private static Rectangle ToPhys(Rectangle vr, float scaleX, float scaleY)
+        {
+            int x = (int)MathF.Round(vr.X * scaleX);
+            int y = (int)MathF.Round(vr.Y * scaleY);
+            int right = (int)MathF.Round(vr.Right * scaleX);
+            int bottom = (int)MathF.Round(vr.Bottom * scaleY);
+            return new Rectangle(x, y, Math.Max(1, right - x), Math.Max(1, bottom - y));
+        }
+
+        private static Rectangle ToPhysLocal(Rectangle vr, int originPhysX, int originPhysY, float scaleX, float scaleY)
+        {
+            Rectangle p = ToPhys(vr, scaleX, scaleY);
+            return new Rectangle(p.X - originPhysX, p.Y - originPhysY, p.Width, p.Height);
+        }
+
+        private static int ScalePx(float virtualPx, float scaleY, int min = 1)
+            => Math.Max(min, (int)MathF.Round(virtualPx * scaleY));
+
+        private void EnsureStaticSurface(GraphicsDevice gd, Rectangle win, Rectangle pWin, float scaleX, float scaleY, in FrameStyle style)
         {
             if (!_staticSurfaceDirty &&
                 _staticSurface != null &&
                 !_staticSurface.IsDisposed &&
-                _staticSurfaceSize.X == win.Width &&
-                _staticSurfaceSize.Y == win.Height &&
+                _staticSurfaceSize.X == pWin.Width &&
+                _staticSurfaceSize.Y == pWin.Height &&
                 _staticSurfaceTab == _activeTab &&
                 _staticSurfaceDarkLord == _isDarkLordFamily)
             {
@@ -1626,12 +1659,12 @@ namespace Client.Main.Controls.UI.Mobile
 
             var sb = GraphicsManager.Instance?.Sprite;
             var pixel = GraphicsManager.Instance?.Pixel;
-            if (sb == null || pixel == null || gd.IsDisposed || win.Width <= 0 || win.Height <= 0)
+            if (sb == null || pixel == null || gd.IsDisposed || pWin.Width <= 0 || pWin.Height <= 0)
                 return;
 
             _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(gd, win.Width, win.Height, false, SurfaceFormat.Color, DepthFormat.None);
-            _staticSurfaceSize = new Point(win.Width, win.Height);
+            _staticSurface = new RenderTarget2D(gd, pWin.Width, pWin.Height, false, SurfaceFormat.Color, DepthFormat.None);
+            _staticSurfaceSize = new Point(pWin.Width, pWin.Height);
             _staticSurfaceTab = _activeTab;
             _staticSurfaceDarkLord = _isDarkLordFamily;
 
@@ -1645,8 +1678,8 @@ namespace Client.Main.Controls.UI.Mobile
                 gd.SetRenderTarget(_staticSurface);
                 gd.Clear(Color.Transparent);
 
-                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None);
-                DrawStaticShell(sb, pixel, new Rectangle(0, 0, win.Width, win.Height));
+                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None);
+                DrawStaticShell(gd, sb, pixel, win, pWin, scaleX, scaleY, in style);
                 sb.End();
             }
             finally
@@ -1671,44 +1704,20 @@ namespace Client.Main.Controls.UI.Mobile
         private void EnsureRoundedTextures(GraphicsDevice gd)
         {
             if (ReferenceEquals(_cachedTexDevice, gd) &&
-                _windowGradTex != null && !_windowGradTex.IsDisposed &&
-                _windowRoundFillTex != null && !_windowRoundFillTex.IsDisposed &&
-                _windowRoundBorderTex != null && !_windowRoundBorderTex.IsDisposed &&
-                _panelRoundFillTex != null && !_panelRoundFillTex.IsDisposed &&
-                _panelRoundBorderTex != null && !_panelRoundBorderTex.IsDisposed &&
-                _tabRoundFillTex != null && !_tabRoundFillTex.IsDisposed &&
-                _tabRoundBorderTex != null && !_tabRoundBorderTex.IsDisposed &&
-                _slotRoundFillTex != null && !_slotRoundFillTex.IsDisposed &&
-                _slotRoundBorderTex != null && !_slotRoundBorderTex.IsDisposed)
+                _windowGradTex != null && !_windowGradTex.IsDisposed)
             {
                 return;
             }
 
             DisposeRoundedTextures();
             _cachedTexDevice = gd;
-
             _windowGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, Theme.WindowGradTop, Theme.WindowGradBottom);
-            _windowRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 32f);
-            _windowRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 32f, 4.0f);
-            _panelRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
-            _panelRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
-            _tabRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
-            _tabRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
-            _slotRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 21f);
-            _slotRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 21f, 5.0f);
         }
 
         private void DisposeRoundedTextures()
         {
-            _windowGradTex?.Dispose(); _windowGradTex = null;
-            _windowRoundFillTex?.Dispose(); _windowRoundFillTex = null;
-            _windowRoundBorderTex?.Dispose(); _windowRoundBorderTex = null;
-            _panelRoundFillTex?.Dispose(); _panelRoundFillTex = null;
-            _panelRoundBorderTex?.Dispose(); _panelRoundBorderTex = null;
-            _tabRoundFillTex?.Dispose(); _tabRoundFillTex = null;
-            _tabRoundBorderTex?.Dispose(); _tabRoundBorderTex = null;
-            _slotRoundFillTex?.Dispose(); _slotRoundFillTex = null;
-            _slotRoundBorderTex?.Dispose(); _slotRoundBorderTex = null;
+            _windowGradTex?.Dispose();
+            _windowGradTex = null;
             _cachedTexDevice = null;
         }
 
@@ -1746,77 +1755,66 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
+        private void DrawStaticShell(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            Rectangle win,
+            Rectangle pWin,
+            float scaleX,
+            float scaleY,
+            in FrameStyle style)
         {
-            MobileHudTheme.DrawNineSlice(sb, tex, dest, srcCorner: 24, dstCorner: corner, color);
-        }
+            WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
+            var localWin = new Rectangle(0, 0, pWin.Width, pWin.Height);
 
-        private void DrawStaticShell(SpriteBatch sb, Texture2D pixel, Rectangle localWin)
-        {
-            WindowLayout layout = ComputeLayout(localWin, _isDarkLordFamily);
+            // Flat rounded gradient window body (#1A222E -> #0A0E14) + crisp 1-2px outer border.
+            MobileHudTheme.DrawRoundedVerticalGradient(
+                sb, gd, pixel, localWin, style.WindowRadius, _windowGradTex, Theme.WindowGradTop, Theme.WindowGradBottom);
+            MobileHudTheme.DrawRoundedRectBorder(
+                sb, gd, pixel, localWin, style.WindowRadius, style.OuterBorder, Theme.BorderOuter);
 
-            // Rounded gradient window body (#1A222E -> #0A0E14), corner radius ~1% of panel width.
-            var inner = new Rectangle(localWin.X, localWin.Y, localWin.Width, localWin.Height);
-            if (_windowRoundFillTex != null && !_windowRoundFillTex.IsDisposed)
-            {
-                int r = Math.Clamp((int)MathF.Round(inner.Width * 0.01f), 6, 20);
-                int capH = Math.Min(r * 2, inner.Height / 2);
-                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Y, inner.Width, capH), 32, r, Theme.WindowGradTop);
-                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Bottom - capH, inner.Width, capH), 32, r, Theme.WindowGradBottom);
-                if (_windowGradTex != null && !_windowGradTex.IsDisposed && inner.Height > r * 2)
-                {
-                    sb.Draw(_windowGradTex, new Rectangle(inner.X, inner.Y + r, inner.Width, inner.Height - r * 2), Color.White);
-                }
-                else
-                {
-                    UiDrawHelper.DrawVerticalGradient(sb, new Rectangle(inner.X, inner.Y + r, inner.Width, Math.Max(1, inner.Height - r * 2)), Theme.WindowGradTop, Theme.WindowGradBottom);
-                }
-                // Thin rounded outer border
-                MobileHudTheme.DrawNineSlice(sb, _windowRoundBorderTex, inner, 32, r, Theme.BorderOuter);
-            }
-            else
-            {
-                UiDrawHelper.DrawVerticalGradient(sb, inner, Theme.WindowGradTop, Theme.WindowGradBottom);
-                UiDrawHelper.DrawBorder(sb, inner, Theme.BorderOuter, 1);
-            }
-
-            // Panels for active tab
             if (_activeTab == CharacterTab.Stats)
             {
-                DrawCardShell(sb, pixel, layout.Col1Survival, includeHeaderBand: true);
-                DrawCardShell(sb, pixel, layout.Col1Attributes, includeHeaderBand: true);
-                DrawCardShell(sb, pixel, layout.Col2Attack, includeHeaderBand: true);
-                DrawCardShell(sb, pixel, layout.Col3Defense, includeHeaderBand: true);
-                DrawCardShell(sb, pixel, layout.Col3Pvp, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Survival, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col1Attributes, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col2Attack, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Defense, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.Col3Pvp, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: true);
             }
             else
             {
-                // Clean #0A0A0A rounded panels with 1px #2E3236 border (no header band/title/divider)
-                DrawCardShell(sb, pixel, layout.OverviewLeft, includeHeaderBand: false);
-                DrawCardShell(sb, pixel, layout.OverviewRight, includeHeaderBand: false);
+                // Clean #0A0A0A flat rounded panels with 1px #2E3236 border (no header band/title/divider)
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewLeft, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: false);
+                DrawCardShell(gd, sb, pixel, ToPhysLocal(layout.OverviewRight, pWin.X, pWin.Y, scaleX, scaleY), in style, includeHeaderBand: false);
             }
         }
 
-        private void DrawCardShell(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool includeHeaderBand)
+        private static void DrawCardShell(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            Rectangle rect,
+            in FrameStyle style,
+            bool includeHeaderBand)
         {
-            if (_panelRoundFillTex != null && !_panelRoundFillTex.IsDisposed)
+            int t = style.ThinBorder;
+            if (includeHeaderBand)
             {
-                MobileHudTheme.DrawNineSlice(sb, _panelRoundFillTex, rect, 24, 8, Theme.BgDark);
-                MobileHudTheme.DrawNineSlice(sb, _panelRoundBorderTex, rect, 24, 8, Theme.BorderInner);
+                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, rect, style.CardRadius, Theme.BgDark);
+
+                int headerH = Math.Clamp((int)MathF.Round(rect.Height * 0.14f), 22, 64);
+                headerH = Math.Min(headerH, Math.Max(18, rect.Height / 3));
+                int innerR = Math.Max(0, style.CardRadius - t);
+                var headerBand = new Rectangle(rect.X + t, rect.Y + t, Math.Max(1, rect.Width - t * 2), Math.Max(1, headerH - t));
+                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, headerBand, innerR, Theme.TabInactiveBg * 0.9f, roundTop: true, roundBottom: false);
+                sb.Draw(pixel, new Rectangle(rect.X + t, headerBand.Bottom, Math.Max(1, rect.Width - t * 2), t), Theme.BorderInner);
+
+                MobileHudTheme.DrawRoundedRectBorder(sb, gd, pixel, rect, style.CardRadius, t, Theme.BorderInner);
             }
             else
             {
-                sb.Draw(pixel, rect, Theme.BgDark);
-                UiDrawHelper.DrawBorder(sb, rect, Theme.BorderInner, 1);
-            }
-
-            if (includeHeaderBand)
-            {
-                int headerH = Math.Clamp((int)MathF.Round(rect.Height * 0.14f), 22, 32);
-                headerH = Math.Min(headerH, Math.Max(18, rect.Height / 3));
-                var headerBand = new Rectangle(rect.X + 2, rect.Y + 2, Math.Max(1, rect.Width - 4), headerH - 2);
-                sb.Draw(pixel, headerBand, Theme.TabInactiveBg * 0.9f);
-                sb.Draw(pixel, new Rectangle(rect.X + 6, headerBand.Bottom, Math.Max(1, rect.Width - 12), 1), Theme.BorderInner);
+                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, style.CardRadius, t, Theme.BgDark, Theme.BorderInner);
             }
         }
 
@@ -1836,7 +1834,12 @@ namespace Client.Main.Controls.UI.Mobile
             EnsureRoundedTextures(gd);
             EnsureEquipSlotTexturesRequested();
 
+            float scaleX = UiScaler.IsConfigured && UiScaler.ScaleX > 0.001f ? UiScaler.ScaleX : 1f;
+            float scaleY = UiScaler.IsConfigured && UiScaler.ScaleY > 0.001f ? UiScaler.ScaleY : 1f;
+
             Rectangle win = DisplayRectangle;
+            Rectangle pWin = ToPhys(win, scaleX, scaleY);
+            var style = new FrameStyle(pWin, scaleX, scaleY);
             WindowLayout layout = ComputeLayout(win, _isDarkLordFamily);
 
             bool has3DPreview = false;
@@ -1849,185 +1852,212 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            // Build/refresh cached static shell before beginning the modal draw sequence.
-            EnsureStaticSurface(gd, win);
+            // Build/refresh cached static shell in native physical pixels before beginning the modal draw sequence.
+            EnsureStaticSurface(gd, win, pWin, scaleX, scaleY, in style);
 
-            SpriteBatchScope? scope = null;
-            if (!SpriteBatchScope.BatchIsBegun)
+            // Always open a dedicated LinearClamp native-pixel batch so we never inherit BaseScene's PointClamp
+            // or Stretch-mode non-uniform scaling on borders, rounded corners, and text.
+            using var scope = new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                effect: null,
+                transform: Matrix.Identity);
+
+            // Soft dim so game world remains clearly visible behind window
+            Rectangle pScreen = new(0, 0, Math.Max(1, gd.Viewport.Width), Math.Max(1, gd.Viewport.Height));
+            sb.Draw(pixel, pScreen, Theme.BackdropDim * Alpha);
+
+            // Soft outer drop shadow under rounded window
+            int shX = ScalePx(2f, scaleX);
+            int shY = ScalePx(4f, scaleY);
+            var shadowRect = new Rectangle(pWin.X + shX, pWin.Y + shY, pWin.Width, pWin.Height);
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, shadowRect, style.WindowRadius, MobileHudTheme.PanelShadow * Alpha);
+
+            // Draw cached static shell 1:1 in physical pixels (fallback directly if surface unavailable)
+            if (_staticSurface != null && !_staticSurface.IsDisposed)
             {
-                scope = new SpriteBatchScope(
-                    sb,
-                    SpriteSortMode.Deferred,
-                    BlendState.AlphaBlend,
-                    SamplerState.LinearClamp,
-                    DepthStencilState.None,
-                    transform: UiScaler.SpriteTransform);
+                sb.Draw(_staticSurface, pWin, Color.White * Alpha);
+            }
+            else
+            {
+                var pLocal = new Rectangle(0, 0, pWin.Width, pWin.Height);
+                MobileHudTheme.DrawRoundedVerticalGradient(sb, gd, pixel, pLocal, style.WindowRadius, _windowGradTex, Theme.WindowGradTop, Theme.WindowGradBottom, Alpha);
+                MobileHudTheme.DrawRoundedRectBorder(sb, gd, pixel, pLocal, style.WindowRadius, style.OuterBorder, Theme.BorderOuter * Alpha);
             }
 
-            try
+            DrawHeader(gd, sb, pixel, font, in layout, scaleX, scaleY, in style);
+
+            if (_activeTab == CharacterTab.Stats)
             {
-                // Soft dim so game world remains clearly visible behind window
-                Point vs = UiScaler.VirtualSize;
-                sb.Draw(pixel, new Rectangle(0, 0, vs.X, vs.Y), Theme.BackdropDim * Alpha);
-
-                // Soft outer drop shadow under rounded window
-                int shadowR = Math.Clamp((int)MathF.Round(win.Width * 0.01f), 6, 20);
-                var shadowRect = new Rectangle(win.X + 2, win.Y + 5, win.Width, win.Height);
-                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, shadowRect, 32, shadowR, MobileHudTheme.PanelShadow * Alpha);
-
-                // Draw cached static shell (fallback directly if surface unavailable)
-                if (_staticSurface != null && !_staticSurface.IsDisposed)
-                {
-                    sb.Draw(_staticSurface, win, Color.White * Alpha);
-                }
-                else
-                {
-                    DrawStaticShell(sb, pixel, win);
-                }
-
-                DrawHeader(sb, pixel, font, in layout);
-
-                if (_activeTab == CharacterTab.Stats)
-                {
-                    DrawStatsTab(sb, pixel, font, in layout);
-                }
-                else
-                {
-                    DrawCharacterTab(sb, pixel, font, in layout, has3DPreview);
-                }
-
-                if (_statKeypad.Visible)
-                {
-                    _statKeypad.Draw(gd, sb, pixel, font, Alpha);
-                }
+                DrawStatsTab(gd, sb, pixel, font, in layout, scaleX, scaleY, in style);
             }
-            finally
+            else
             {
-                scope?.Dispose();
+                DrawCharacterTab(gd, sb, pixel, font, in layout, has3DPreview, scaleX, scaleY, in style);
+            }
+
+            if (_statKeypad.Visible)
+            {
+                _statKeypad.Draw(gd, sb, pixel, font, Alpha);
             }
         }
 
-        private void DrawHeader(SpriteBatch sb, Texture2D pixel, SpriteFont font, in WindowLayout layout)
+        private void DrawHeader(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            SpriteFont font,
+            in WindowLayout layout,
+            float scaleX,
+            float scaleY,
+            in FrameStyle style)
         {
-            int padX = Math.Clamp((int)MathF.Round(layout.Window.Width * 0.015f), 8, 22);
-            int nameMaxW = Math.Max(40, layout.TabCharacterRect.X - (layout.Header.X + padX) - 10);
+            Rectangle pWin = ToPhys(layout.Window, scaleX, scaleY);
+            Rectangle pHeader = ToPhys(layout.Header, scaleX, scaleY);
+            Rectangle pTabChar = ToPhys(layout.TabCharacterRect, scaleX, scaleY);
+            Rectangle pTabStats = ToPhys(layout.TabStatsRect, scaleX, scaleY);
+            Rectangle pExpBar = ToPhys(layout.ExpBarRect, scaleX, scaleY);
+            Rectangle pClose = ToPhys(layout.CloseRect, scaleX, scaleY);
 
-            // Name (#CADEFE bold feel via slight double-draw), small gray level line, and thin EXP bar
-            int nameY = layout.Header.Y + Math.Clamp(layout.Header.Height / 10, 4, 8);
-            int nameH = Math.Clamp((int)MathF.Round(layout.Header.Height * 0.42f), 18, 30);
-            var nameRect = new Rectangle(layout.Header.X + padX, nameY, nameMaxW, nameH);
-            DrawTextFitLeft(sb, font, _nameText, nameRect, 0.80f, Theme.NameText * Alpha, shadow: true);
+            int padX = Math.Clamp((int)MathF.Round(pWin.Width * 0.015f), 8, 40);
+            int nameMaxW = Math.Max(40, pTabChar.X - (pHeader.X + padX) - ScalePx(10f, scaleX));
 
-            int levelY = nameRect.Bottom - 2;
-            int levelH = Math.Max(12, layout.ExpBarRect.Y - levelY - 2);
-            var levelRect = new Rectangle(layout.Header.X + padX, levelY, nameMaxW, levelH);
-            DrawTextFitLeft(sb, font, _levelSubtitleText, levelRect, 0.44f, Theme.TextMuted * Alpha, shadow: true);
+            // Name (#CADEFE), small gray level line, and thin EXP bar
+            int nameY = pHeader.Y + Math.Clamp(pHeader.Height / 10, 4, 16);
+            int nameH = Math.Clamp((int)MathF.Round(pHeader.Height * 0.42f), 18, 60);
+            var nameRect = new Rectangle(pHeader.X + padX, nameY, nameMaxW, nameH);
+            DrawTextFitLeft(sb, font, _nameText, nameRect, 0.80f * style.FontScale, Theme.NameText * Alpha, shadow: true);
 
-            // Thin EXP bar directly below level subtitle
-            sb.Draw(pixel, layout.ExpBarRect, Theme.ExpTrack * Alpha);
+            int levelY = nameRect.Bottom - ScalePx(2f, scaleY);
+            int levelH = Math.Max(12, pExpBar.Y - levelY - ScalePx(2f, scaleY));
+            var levelRect = new Rectangle(pHeader.X + padX, levelY, nameMaxW, levelH);
+            DrawTextFitLeft(sb, font, _levelSubtitleText, levelRect, 0.44f * style.FontScale, Theme.TextMuted * Alpha, shadow: true);
+
+            // Thin rounded EXP bar directly below level subtitle
+            int expR = Math.Min(style.ElementRadius, pExpBar.Height / 2);
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, pExpBar, expR, Theme.ExpTrack * Alpha);
             ulong nextExp = _lastNextExp > 1UL ? _lastNextExp : CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, _lastLevel));
             float expRatio = nextExp > 0 ? Math.Clamp(_lastExp / (float)nextExp, 0f, 1f) : 0f;
-            int fillW = (int)MathF.Round(layout.ExpBarRect.Width * expRatio);
+            int fillW = (int)MathF.Round(pExpBar.Width * expRatio);
             if (fillW > 0)
             {
-                sb.Draw(pixel, new Rectangle(layout.ExpBarRect.X, layout.ExpBarRect.Y, fillW, layout.ExpBarRect.Height), Theme.ExpFill * (0.85f * Alpha));
+                var fillRect = new Rectangle(pExpBar.X, pExpBar.Y, fillW, pExpBar.Height);
+                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, fillRect, Math.Min(expR, fillW / 2), Theme.ExpFill * (0.85f * Alpha));
             }
 
-            // Rounded tabs (active: #8E7A52 fill, #EACE82 text, no underline; inactive: #1A1A1E fill, thin gray border, white text)
-            DrawTabButton(sb, pixel, font, layout.TabCharacterRect, "NHÂN VẬT", _activeTab == CharacterTab.Character, _pressedTarget == HitTarget.TabCharacter, 0.54f);
-            DrawTabButton(sb, pixel, font, layout.TabStatsRect, "CHỈ SỐ", _activeTab == CharacterTab.Stats, _pressedTarget == HitTarget.TabStats, 0.54f);
+            // Flat rounded tabs (active: #8E7A52 fill, #EACE82 text; inactive: #1A1A1E fill, 1px gray border, white text)
+            DrawTabButton(gd, sb, pixel, font, pTabChar, "NHÂN VẬT", _activeTab == CharacterTab.Character, _pressedTarget == HitTarget.TabCharacter, 0.54f * style.FontScale, in style);
+            DrawTabButton(gd, sb, pixel, font, pTabStats, "CHỈ SỐ", _activeTab == CharacterTab.Stats, _pressedTarget == HitTarget.TabStats, 0.54f * style.FontScale, in style);
 
-            // Close button X: dark rounded square with thin gray border (no red background)
+            // Close button X: dark flat rounded square with crisp 1px gray border
             bool closePressed = _pressedTarget == HitTarget.Close;
             Color closeFill = (closePressed ? Theme.CloseFillPressed : Theme.CloseFill) * Alpha;
             Color closeBorder = Theme.CloseBorder * Alpha;
-            DrawNineSlice(sb, _tabRoundFillTex, layout.CloseRect, 6, closeFill);
-            DrawNineSlice(sb, _tabRoundBorderTex, layout.CloseRect, 6, closeBorder);
-            DrawTextFitCenter(sb, font, "X", layout.CloseRect, 0.68f, Theme.TextPrimary * Alpha, padX: 4, shadow: false);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pClose, style.ElementRadius, style.ThinBorder, closeFill, closeBorder);
+            DrawTextFitCenter(sb, font, "X", pClose, 0.68f * style.FontScale, Theme.TextPrimary * Alpha, padX: ScalePx(4f, scaleX), shadow: false);
         }
 
-        private void DrawTabButton(SpriteBatch sb, Texture2D pixel, SpriteFont font, Rectangle rect, string label, bool active, bool pressed, float baseScale = 0.54f)
+        private void DrawTabButton(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            SpriteFont font,
+            Rectangle pRect,
+            string label,
+            bool active,
+            bool pressed,
+            float fontScale,
+            in FrameStyle style)
         {
             Color fill = active
                 ? Theme.TabActiveBg
                 : (pressed ? Theme.BgLightest : Theme.TabInactiveBg);
             Color textColor = active ? Theme.TabActiveText : Color.White;
 
-            if (_tabRoundFillTex != null && !_tabRoundFillTex.IsDisposed)
-            {
-                DrawNineSlice(sb, _tabRoundFillTex, rect, 6, fill * Alpha);
-                if (!active)
-                {
-                    DrawNineSlice(sb, _tabRoundBorderTex, rect, 6, Theme.TabInactiveBorder * Alpha);
-                }
-            }
-            else
-            {
-                sb.Draw(pixel, rect, fill * Alpha);
-                if (!active)
-                {
-                    UiDrawHelper.DrawBorder(sb, rect, Theme.TabInactiveBorder * Alpha, 1);
-                }
-            }
+            MobileHudTheme.DrawRoundedPanel(
+                sb, gd, pixel, pRect, style.ElementRadius,
+                active ? 0 : style.ThinBorder,
+                fill * Alpha,
+                active ? Color.Transparent : Theme.TabInactiveBorder * Alpha);
 
-            DrawTextFitCenter(sb, font, label, rect, baseScale, textColor * Alpha, padX: 6, shadow: false);
+            DrawTextFitCenter(sb, font, label, pRect, fontScale, textColor * Alpha, padX: Math.Max(4, pRect.Height / 6), shadow: false);
         }
 
-        private void DrawStatsTab(SpriteBatch sb, Texture2D pixel, SpriteFont font, in WindowLayout layout)
+        private void DrawStatsTab(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            SpriteFont font,
+            in WindowLayout layout,
+            float scaleX,
+            float scaleY,
+            in FrameStyle style)
         {
+            Rectangle pSurvival = ToPhys(layout.Col1Survival, scaleX, scaleY);
+            Rectangle pAttributes = ToPhys(layout.Col1Attributes, scaleX, scaleY);
+            Rectangle pAttack = ToPhys(layout.Col2Attack, scaleX, scaleY);
+            Rectangle pDefense = ToPhys(layout.Col3Defense, scaleX, scaleY);
+            Rectangle pPvp = ToPhys(layout.Col3Pvp, scaleX, scaleY);
+
             // Column 1 Top: SINH TỒN (HP, Mana, SD, AG)
-            DrawCardTitle(sb, font, layout.Col1Survival, "SINH TỒN", null);
+            DrawCardTitle(sb, font, pSurvival, "SINH TỒN", null, in style);
             {
-                var content = GetCardContentRect(layout.Col1Survival);
-                int rowGap = 6;
+                var content = GetCardContentRect(pSurvival, scaleY);
+                int rowGap = ScalePx(6f, scaleY);
                 int rowH = Math.Max(18, (content.Height - rowGap * 3) / 4);
                 uint maxHp = Math.Max(1u, _lastMaxHp);
                 uint maxMp = Math.Max(1u, _lastMaxMp);
                 uint maxSd = Math.Max(1u, _lastMaxSd);
                 uint maxAg = Math.Max(1u, _lastMaxAg);
 
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
-                    "HP", _hpText, _lastHp / (float)maxHp, Theme.HpTrack, Theme.HpFillTop, Theme.HpFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
-                    "Mana", _mpText, _lastMp / (float)maxMp, Theme.MpTrack, Theme.MpFillTop, Theme.MpFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
-                    "SD", _sdText, _lastMaxSd > 0 ? _lastSd / (float)maxSd : 0f, Theme.SdTrack, Theme.SdFillTop, Theme.SdFillBottom);
-                DrawBarStatRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 3, content.Width, rowH),
-                    "AG", _agText, _lastMaxAg > 0 ? _lastAg / (float)maxAg : 0f, Theme.AgTrack, Theme.AgFillTop, Theme.AgFillBottom);
+                DrawBarStatRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
+                    "HP", _hpText, _lastHp / (float)maxHp, Theme.HpTrack, Theme.HpFillTop, Theme.HpFillBottom, scaleX, scaleY, in style);
+                DrawBarStatRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
+                    "Mana", _mpText, _lastMp / (float)maxMp, Theme.MpTrack, Theme.MpFillTop, Theme.MpFillBottom, scaleX, scaleY, in style);
+                DrawBarStatRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
+                    "SD", _sdText, _lastMaxSd > 0 ? _lastSd / (float)maxSd : 0f, Theme.SdTrack, Theme.SdFillTop, Theme.SdFillBottom, scaleX, scaleY, in style);
+                DrawBarStatRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 3, content.Width, rowH),
+                    "AG", _agText, _lastMaxAg > 0 ? _lastAg / (float)maxAg : 0f, Theme.AgTrack, Theme.AgFillTop, Theme.AgFillBottom, scaleX, scaleY, in style);
             }
 
-            // Column 1 Bottom: THUỘC TÍNH (shows [value] [−] [+] and keeps +points badge in header)
+            // Column 1 Bottom: THUỘC TÍNH (shows [value] [−] [+] and raw point count without leading '+')
             bool hasPoints = _lastPoints > 0;
-            DrawCardTitle(sb, font, layout.Col1Attributes, "THUỘC TÍNH", hasPoints ? $"+{_lastPoints}" : null);
+            DrawCardTitle(sb, font, pAttributes, "THUỘC TÍNH", hasPoints ? _pointsBadgeText : null, in style);
             {
-                var content = GetCardContentRect(layout.Col1Attributes);
+                var content = GetCardContentRect(pAttributes, scaleY);
                 int visibleCount = _isDarkLordFamily ? StatCount : StatCount - 1;
-                int rowGap = 4;
+                int rowGap = ScalePx(4f, scaleY);
                 int rowH = Math.Max(18, (content.Height - rowGap * (visibleCount - 1)) / visibleCount);
                 var state = _characterState;
+                int rowPadX = ScalePx(8f, scaleX);
 
                 for (int i = 0; i < visibleCount; i++)
                 {
                     var rowRect = new Rectangle(content.X, content.Y + i * (rowH + rowGap), content.Width, rowH);
-                    sb.Draw(pixel, rowRect, Theme.BgDarkest * (0.65f * Alpha));
-                    UiDrawHelper.DrawBorder(sb, rowRect, Theme.Divider * 0.6f, 1);
+                    MobileHudTheme.DrawRoundedPanel(
+                        sb, gd, pixel, rowRect, style.ElementRadius, style.ThinBorder,
+                        Theme.BgDarkest * (0.65f * Alpha), Theme.Divider * (0.60f * Alpha));
 
-                    Rectangle minusRect = layout.GetMinusRect(i);
-                    Rectangle plusRect = layout.GetPlusRect(i);
-                    int valueRight = minusRect.X - 6;
-                    int labelW = Math.Clamp((int)MathF.Round(rowRect.Width * 0.36f), 58, 118);
+                    Rectangle minusRect = ToPhys(layout.GetMinusRect(i), scaleX, scaleY);
+                    Rectangle plusRect = ToPhys(layout.GetPlusRect(i), scaleX, scaleY);
+                    int valueRight = minusRect.X - ScalePx(6f, scaleX);
+                    int labelW = Math.Clamp((int)MathF.Round(rowRect.Width * 0.36f), ScalePx(58f, scaleX), ScalePx(118f, scaleX));
 
                     DrawTextFitLeft(
                         sb, font, StatNames[i],
-                        new Rectangle(rowRect.X + 8, rowRect.Y, labelW, rowRect.Height),
-                        0.48f, Theme.TextPrimary * Alpha, shadow: true);
+                        new Rectangle(rowRect.X + rowPadX, rowRect.Y, labelW, rowRect.Height),
+                        0.48f * style.FontScale, Theme.TextPrimary * Alpha, shadow: true);
 
                     Color valColor = _statHasBonus[i] ? Theme.TextBonus : Theme.TextGold;
-                    int valX = rowRect.X + 8 + labelW + 4;
+                    int valX = rowRect.X + rowPadX + labelW + ScalePx(4f, scaleX);
                     DrawTextFitRight(
                         sb, font, _statValueTexts[i],
                         new Rectangle(valX, rowRect.Y, Math.Max(18, valueRight - valX), rowRect.Height),
-                        0.50f, valColor * Alpha, shadow: true);
+                        0.50f * style.FontScale, valColor * Alpha, shadow: true);
 
                     var attr = IndexToAttribute(i);
                     bool canSub = state != null && CharacterStatCalculator.GetMaxSubtractablePoints(state, attr) > 0;
@@ -2037,86 +2067,91 @@ namespace Client.Main.Controls.UI.Mobile
                     Color minusFill = canSub ? (minusPressed ? Theme.MinusFillPressed : Theme.MinusFill) : Theme.BtnDisabledFill;
                     Color minusBorder = canSub ? Theme.MinusBorder : Theme.BtnDisabledBorder;
                     Color minusText = canSub ? Color.White : Theme.BtnDisabledText;
-                    sb.Draw(pixel, minusRect, minusFill * Alpha);
-                    UiDrawHelper.DrawBorder(sb, minusRect, minusBorder * Alpha, 1);
-                    DrawTextFitCenter(sb, font, "-", minusRect, 0.78f, minusText * Alpha, padX: 2, shadow: canSub);
+                    MobileHudTheme.DrawRoundedPanel(
+                        sb, gd, pixel, minusRect, style.ElementRadius, style.ThinBorder,
+                        minusFill * Alpha, minusBorder * Alpha);
+                    DrawTextFitCenter(sb, font, "-", minusRect, 0.78f * style.FontScale, minusText * Alpha, padX: 2, shadow: canSub);
 
                     bool plusPressed = canAdd && _pressedTarget == (HitTarget)((int)HitTarget.StatPlus0 + i);
                     Color plusFill = canAdd ? (plusPressed ? Theme.PlusFillPressed : Theme.PlusFill) : Theme.BtnDisabledFill;
                     Color plusBorder = canAdd ? Theme.PlusBorder : Theme.BtnDisabledBorder;
                     Color plusText = canAdd ? Color.White : Theme.BtnDisabledText;
-                    sb.Draw(pixel, plusRect, plusFill * Alpha);
-                    UiDrawHelper.DrawBorder(sb, plusRect, plusBorder * Alpha, 1);
-                    DrawTextFitCenter(sb, font, "+", plusRect, 0.78f, plusText * Alpha, padX: 2, shadow: canAdd);
+                    MobileHudTheme.DrawRoundedPanel(
+                        sb, gd, pixel, plusRect, style.ElementRadius, style.ThinBorder,
+                        plusFill * Alpha, plusBorder * Alpha);
+                    DrawTextFitCenter(sb, font, "+", plusRect, 0.78f * style.FontScale, plusText * Alpha, padX: 2, shadow: canAdd);
                 }
             }
 
             // Column 2: TẤN CÔNG
-            DrawCardTitle(sb, font, layout.Col2Attack, "TẤN CÔNG", null);
+            DrawCardTitle(sb, font, pAttack, "TẤN CÔNG", null, in style);
             {
-                var content = GetCardContentRect(layout.Col2Attack);
-                int rowGap = 6;
+                var content = GetCardContentRect(pAttack, scaleY);
+                int rowGap = ScalePx(6f, scaleY);
                 int rowCount = 5;
-                int rowH = Math.Clamp((content.Height - rowGap * (rowCount - 1)) / 7, 26, 44);
+                int rowH = Math.Clamp((content.Height - rowGap * (rowCount - 1)) / 7, ScalePx(26f, scaleY), ScalePx(44f, scaleY));
 
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
-                    "ST vật lý", _physDmgText, Theme.TextGold);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
-                    "ST phép", _magicDmgText, Theme.TextBonus);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
-                    "Chính xác", _pvmAtkText, Theme.TextValue);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 3, content.Width, rowH),
-                    "Tốc đánh", _atkSpeedText, Theme.TextValue);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 4, content.Width, rowH),
-                    "Tốc phép", _magicSpeedText, Theme.TextValue);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
+                    "ST vật lý", _physDmgText, Theme.TextGold, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
+                    "ST phép", _magicDmgText, Theme.TextBonus, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
+                    "Chính xác", _pvmAtkText, Theme.TextValue, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 3, content.Width, rowH),
+                    "Tốc đánh", _atkSpeedText, Theme.TextValue, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 4, content.Width, rowH),
+                    "Tốc phép", _magicSpeedText, Theme.TextValue, scaleX, in style);
 
                 // Per-class accurate hint panel in remaining space of TẤN CÔNG column
-                int noteY = content.Y + (rowH + rowGap) * rowCount + 8;
+                int noteY = content.Y + (rowH + rowGap) * rowCount + ScalePx(8f, scaleY);
                 int noteH = content.Bottom - noteY;
-                if (noteH >= 48)
+                if (noteH >= ScalePx(48f, scaleY))
                 {
                     var noteRect = new Rectangle(content.X, noteY, content.Width, noteH);
-                    sb.Draw(pixel, noteRect, Theme.BgDarkest * (0.5f * Alpha));
-                    UiDrawHelper.DrawBorder(sb, noteRect, Theme.Divider * 0.45f, 1);
+                    MobileHudTheme.DrawRoundedPanel(
+                        sb, gd, pixel, noteRect, style.ElementRadius, style.ThinBorder,
+                        Theme.BgDarkest * (0.50f * Alpha), Theme.Divider * (0.45f * Alpha));
                     int maxLines = Math.Max(1, _hintLines.Length) + 1;
-                    int lineH = Math.Clamp((noteH - 8) / maxLines, 14, 24);
-                    DrawTextFitLeft(sb, font, "Gợi ý chỉ số", new Rectangle(noteRect.X + 8, noteRect.Y + 4, noteRect.Width - 16, lineH), 0.46f, Theme.TextGold * Alpha, shadow: false);
+                    int notePadX = ScalePx(8f, scaleX);
+                    int notePadY = ScalePx(4f, scaleY);
+                    int lineH = Math.Clamp((noteH - notePadY * 2) / maxLines, ScalePx(14f, scaleY), ScalePx(24f, scaleY));
+                    DrawTextFitLeft(sb, font, "Gợi ý chỉ số", new Rectangle(noteRect.X + notePadX, noteRect.Y + notePadY, noteRect.Width - notePadX * 2, lineH), 0.46f * style.FontScale, Theme.TextGold * Alpha, shadow: false);
                     for (int h = 0; h < _hintLines.Length; h++)
                     {
-                        int ly = noteRect.Y + 4 + lineH * (h + 1);
+                        int ly = noteRect.Y + notePadY + lineH * (h + 1);
                         if (ly + lineH > noteRect.Bottom - 2)
                             break;
-                        DrawTextFitLeft(sb, font, _hintLines[h], new Rectangle(noteRect.X + 8, ly, noteRect.Width - 16, lineH), 0.40f, Theme.TextMuted * Alpha, shadow: false);
+                        DrawTextFitLeft(sb, font, _hintLines[h], new Rectangle(noteRect.X + notePadX, ly, noteRect.Width - notePadX * 2, lineH), 0.40f * style.FontScale, Theme.TextMuted * Alpha, shadow: false);
                     }
                 }
             }
 
             // Column 3 Top: PHÒNG THỦ
-            DrawCardTitle(sb, font, layout.Col3Defense, "PHÒNG THỦ", null);
+            DrawCardTitle(sb, font, pDefense, "PHÒNG THỦ", null, in style);
             {
-                var content = GetCardContentRect(layout.Col3Defense);
-                int rowGap = 6;
-                int rowH = Math.Clamp((content.Height - rowGap * 2) / 3, 26, 44);
+                var content = GetCardContentRect(pDefense, scaleY);
+                int rowGap = ScalePx(6f, scaleY);
+                int rowH = Math.Clamp((content.Height - rowGap * 2) / 3, ScalePx(26f, scaleY), ScalePx(44f, scaleY));
 
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
-                    "Phòng thủ", _defenseText, Theme.TextGold);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
-                    "Né tránh", _pvmDefText, Theme.TextValue);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
-                    "Giáp SD", _sdText, Theme.SdFillTop);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
+                    "Phòng thủ", _defenseText, Theme.TextGold, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
+                    "Né tránh", _pvmDefText, Theme.TextValue, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 2, content.Width, rowH),
+                    "Giáp SD", _sdText, Theme.SdFillTop, scaleX, in style);
             }
 
             // Column 3 Bottom: PVP
-            DrawCardTitle(sb, font, layout.Col3Pvp, "PVP", null);
+            DrawCardTitle(sb, font, pPvp, "PVP", null, in style);
             {
-                var content = GetCardContentRect(layout.Col3Pvp);
-                int rowGap = 6;
-                int rowH = Math.Clamp((content.Height - rowGap) / 2, 26, 44);
+                var content = GetCardContentRect(pPvp, scaleY);
+                int rowGap = ScalePx(6f, scaleY);
+                int rowH = Math.Clamp((content.Height - rowGap) / 2, ScalePx(26f, scaleY), ScalePx(44f, scaleY));
 
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
-                    "Tấn công PvP", _pvpAtkText, Theme.TextGold);
-                DrawKeyValueRow(sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
-                    "Phòng thủ PvP", _pvpDefText, Theme.TextValue);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 0, content.Width, rowH),
+                    "Tấn công PvP", _pvpAtkText, Theme.TextGold, scaleX, in style);
+                DrawKeyValueRow(gd, sb, pixel, font, new Rectangle(content.X, content.Y + (rowH + rowGap) * 1, content.Width, rowH),
+                    "Phòng thủ PvP", _pvpDefText, Theme.TextValue, scaleX, in style);
             }
         }
 
@@ -2259,22 +2294,29 @@ namespace Client.Main.Controls.UI.Mobile
             return part.DrawForPreview(gd, alphaEffect, basicEffect, relWorld);
         }
 
-        private void DrawCharacterTab(SpriteBatch sb, Texture2D pixel, SpriteFont font, in WindowLayout layout, bool has3DPreview)
+        private void DrawCharacterTab(
+            GraphicsDevice gd,
+            SpriteBatch sb,
+            Texture2D pixel,
+            SpriteFont font,
+            in WindowLayout layout,
+            bool has3DPreview,
+            float scaleX,
+            float scaleY,
+            in FrameStyle style)
         {
             var inv = _inventoryControl ?? InventoryControl.Instance;
 
             // Left panel: free-standing 3D character model flanked by 6 carved-stone equipment slots per side
-            // (No TRANG BỊ header, no Lv.400 label, no inner frame box, no brown pedestal, no "Kéo để xoay" text)
-            Rectangle modelRect = layout.ModelPreviewRect;
+            Rectangle modelRect = ToPhys(layout.ModelPreviewRect, scaleX, scaleY);
             if (has3DPreview && _charPreviewTarget != null && !_charPreviewTarget.IsDisposed)
             {
                 sb.Draw(_charPreviewTarget, modelRect, Color.White * Alpha);
             }
             else if (_portraitTexture != null && !_portraitTexture.IsDisposed)
             {
-                float y2x = MathF.Max(0.25f, MobileHudMetrics.HeightToWidthAspectFactor);
-                int ph = Math.Clamp((int)MathF.Round(modelRect.Height * 0.45f), 64, 140);
-                int pw = Math.Clamp((int)MathF.Round(ph * y2x), 64, Math.Max(64, modelRect.Width - 16));
+                int ph = Math.Clamp((int)MathF.Round(modelRect.Height * 0.45f), 64, 280);
+                int pw = Math.Clamp(ph, 64, Math.Max(64, modelRect.Width - 16));
                 var pr = new Rectangle(modelRect.X + (modelRect.Width - pw) / 2, modelRect.Y + (modelRect.Height - ph) / 2, pw, ph);
                 sb.Draw(_portraitTexture, pr, Color.White * Alpha);
             }
@@ -2282,30 +2324,32 @@ namespace Client.Main.Controls.UI.Mobile
             // 6 left equipment slots + 6 right equipment slots (tall weapon/shield, low pendant/rings)
             for (int i = 0; i < 6; i++)
             {
-                DrawEquipSlot(sb, pixel, font, layout.GetEquipSlotRect(false, i), LeftEquipSlotIds[i], LeftEquipSlotLabels[i], inv);
-                DrawEquipSlot(sb, pixel, font, layout.GetEquipSlotRect(true, i), RightEquipSlotIds[i], RightEquipSlotLabels[i], inv);
+                DrawEquipSlot(gd, sb, pixel, font, ToPhys(layout.GetEquipSlotRect(false, i), scaleX, scaleY), LeftEquipSlotIds[i], LeftEquipSlotLabels[i], inv, in style);
+                DrawEquipSlot(gd, sb, pixel, font, ToPhys(layout.GetEquipSlotRect(true, i), scaleX, scaleY), RightEquipSlotIds[i], RightEquipSlotLabels[i], inv, in style);
             }
 
             // Bottom of left panel: compact Zen display + KỸ NĂNG button (kept cleanly below slots, no overlap)
-            DrawNineSlice(sb, _slotRoundFillTex, layout.ZenBarRect, 4, Theme.SlotEmptyBg * Alpha);
-            DrawNineSlice(sb, _slotRoundBorderTex, layout.ZenBarRect, 4, Theme.BorderInner * Alpha);
-            int coinSize = Math.Clamp(layout.ZenBarRect.Height - 10, 8, 14);
-            var coinRect = new Rectangle(layout.ZenBarRect.X + 6, layout.ZenBarRect.Y + (layout.ZenBarRect.Height - coinSize) / 2, coinSize, coinSize);
-            sb.Draw(pixel, coinRect, Theme.TextPoints * Alpha);
-            int zenTextX = coinRect.Right + 6;
+            Rectangle pZen = ToPhys(layout.ZenBarRect, scaleX, scaleY);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pZen, style.ElementRadius, style.ThinBorder, Theme.SlotEmptyBg * Alpha, Theme.BorderInner * Alpha);
+            int coinSize = Math.Clamp(pZen.Height - ScalePx(10f, scaleY), 10, 28);
+            var coinRect = new Rectangle(pZen.X + ScalePx(6f, scaleX), pZen.Y + (pZen.Height - coinSize) / 2, coinSize, coinSize);
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, coinRect, coinSize / 2, Theme.TextPoints * Alpha);
+            int zenTextX = coinRect.Right + ScalePx(6f, scaleX);
             DrawTextFitLeft(
                 sb, font, $"Zen: {_zenText}",
-                new Rectangle(zenTextX, layout.ZenBarRect.Y, Math.Max(20, layout.ZenBarRect.Right - zenTextX - 4), layout.ZenBarRect.Height),
-                0.42f, Theme.TabActiveText * Alpha, shadow: false);
+                new Rectangle(zenTextX, pZen.Y, Math.Max(20, pZen.Right - zenTextX - ScalePx(4f, scaleX)), pZen.Height),
+                0.42f * style.FontScale, Theme.TabActiveText * Alpha, shadow: false);
 
+            Rectangle pSkill = ToPhys(layout.SkillButtonRect, scaleX, scaleY);
             bool skillPressed = _pressedTarget == HitTarget.SkillButton;
-            DrawNineSlice(sb, _tabRoundFillTex, layout.SkillButtonRect, 5, (skillPressed ? Theme.BgLightest : Theme.TabInactiveBg) * Alpha);
-            DrawNineSlice(sb, _tabRoundBorderTex, layout.SkillButtonRect, 5, Theme.BorderInner * Alpha);
-            DrawTextFitCenter(sb, font, "KỸ NĂNG", layout.SkillButtonRect, 0.40f, Theme.TabActiveText * Alpha, padX: 4, shadow: false);
+            MobileHudTheme.DrawRoundedPanel(
+                sb, gd, pixel, pSkill, style.ElementRadius, style.ThinBorder,
+                (skillPressed ? Theme.BgLightest : Theme.TabInactiveBg) * Alpha, Theme.BorderInner * Alpha);
+            DrawTextFitCenter(sb, font, "KỸ NĂNG", pSkill, 0.40f * style.FontScale, Theme.TabActiveText * Alpha, padX: ScalePx(4f, scaleX), shadow: false);
 
-            // Right panel: compact top-left CHÍNH / MỞ RỘNG tabs (no TÚI ĐỒ header, no count, no persistent hint text)
-            DrawTabButton(sb, pixel, font, layout.BagTabMainRect, "CHÍNH", _activeBagTab == InventoryPageTab.Main, _pressedTarget == HitTarget.BagTabMain, 0.36f);
-            DrawTabButton(sb, pixel, font, layout.BagTabExtendedRect, "MỞ RỘNG", _activeBagTab == InventoryPageTab.Extended, _pressedTarget == HitTarget.BagTabExtended, 0.36f);
+            // Right panel: compact top-left CHÍNH / MỞ RỘNG tabs
+            DrawTabButton(gd, sb, pixel, font, ToPhys(layout.BagTabMainRect, scaleX, scaleY), "CHÍNH", _activeBagTab == InventoryPageTab.Main, _pressedTarget == HitTarget.BagTabMain, 0.36f * style.FontScale, in style);
+            DrawTabButton(gd, sb, pixel, font, ToPhys(layout.BagTabExtendedRect, scaleX, scaleY), "MỞ RỘNG", _activeBagTab == InventoryPageTab.Extended, _pressedTarget == HitTarget.BagTabExtended, 0.36f * style.FontScale, in style);
 
             Rectangle gridRect = layout.BagGridRect;
             int cellW = layout.BagCellW;
@@ -2313,50 +2357,32 @@ namespace Client.Main.Controls.UI.Mobile
             int stepX = layout.BagStepX;
             int stepY = layout.BagStepY;
 
-            // 8x8 stepped grid: rounded #060606 cells with #161616 border (no newui_item_box.tga inner square)
+            // 8x8 stepped grid: flat rounded #060606 cells with crisp 1px #161616 border
+            int slotR = Math.Min(style.ElementRadius, 4);
             for (int r = 0; r < InventoryControl.Rows; r++)
             {
                 for (int c = 0; c < InventoryControl.Columns; c++)
                 {
-                    var cellRect = new Rectangle(gridRect.X + c * stepX, gridRect.Y + r * stepY, cellW, cellH);
-                    if (_slotRoundFillTex != null && !_slotRoundFillTex.IsDisposed)
-                    {
-                        DrawNineSlice(sb, _slotRoundFillTex, cellRect, 4, Theme.SlotEmptyBg * Alpha);
-                        DrawNineSlice(sb, _slotRoundBorderTex, cellRect, 4, Theme.SlotEmptyBorder * Alpha);
-                    }
-                    else
-                    {
-                        sb.Draw(pixel, cellRect, Theme.SlotEmptyBg * Alpha);
-                        UiDrawHelper.DrawBorder(sb, cellRect, Theme.SlotEmptyBorder * Alpha, 1);
-                    }
+                    var cellRect = ToPhys(new Rectangle(gridRect.X + c * stepX, gridRect.Y + r * stepY, cellW, cellH), scaleX, scaleY);
+                    MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, cellRect, slotR, style.ThinBorder, Theme.SlotEmptyBg * Alpha, Theme.SlotEmptyBorder * Alpha);
                 }
             }
 
-            // Draw items in the active 8x8 page with teal #1E2E2E background covering exact multi-slot footprint (no white glow)
+            // Draw items in the active 8x8 page with teal #1E2E2E background covering exact multi-slot footprint
             _jewelShineScratch.Clear();
             for (int i = 0; i < _bagItems.Count; i++)
             {
                 var item = _bagItems[i];
                 int iw = Math.Max(1, item.Definition.Width);
                 int ih = Math.Max(1, item.Definition.Height);
-                var itemRect = new Rectangle(
+                var itemRect = ToPhys(new Rectangle(
                     gridRect.X + item.GridPosition.X * stepX,
                     gridRect.Y + item.GridPosition.Y * stepY,
                     (iw - 1) * stepX + cellW,
-                    (ih - 1) * stepY + cellH);
+                    (ih - 1) * stepY + cellH), scaleX, scaleY);
 
-                if (_slotRoundFillTex != null && !_slotRoundFillTex.IsDisposed)
-                {
-                    DrawNineSlice(sb, _slotRoundFillTex, itemRect, 4, Theme.SlotFilledBg * Alpha);
-                    DrawNineSlice(sb, _slotRoundBorderTex, itemRect, 4, Theme.BorderInner * (0.65f * Alpha));
-                }
-                else
-                {
-                    sb.Draw(pixel, itemRect, Theme.SlotFilledBg * Alpha);
-                    UiDrawHelper.DrawBorder(sb, itemRect, Theme.BorderInner * (0.65f * Alpha), 1);
-                }
+                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, itemRect, slotR, style.ThinBorder, Theme.SlotFilledBg * Alpha, Theme.BorderInner * (0.65f * Alpha));
 
-                // Slightly inset icon so stack count & rounded corners stay clean
                 int iconPad = Math.Max(2, Math.Min(itemRect.Width, itemRect.Height) / 14);
                 var iconRect = new Rectangle(
                     itemRect.X + iconPad,
@@ -2394,7 +2420,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (_jewelShineScratch.Count > 0)
             {
-                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, Alpha, UiScaler.SpriteTransform);
+                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, Alpha, Matrix.Identity);
             }
 
             // Dim locked rows on MỞ RỘNG tab based on InventoryExpansionState
@@ -2404,10 +2430,9 @@ namespace Client.Main.Controls.UI.Mobile
                 if (unlockedRows < InventoryControl.Rows)
                 {
                     int lockY = gridRect.Y + unlockedRows * stepY;
-                    var lockRect = new Rectangle(gridRect.X, lockY, gridRect.Width, gridRect.Bottom - lockY);
-                    sb.Draw(pixel, lockRect, LockedOverlayColor * Alpha);
-                    UiDrawHelper.DrawBorder(sb, lockRect, Theme.Divider * (0.6f * Alpha), 1);
-                    DrawTextFitCenter(sb, font, "Chưa mở khóa", lockRect, 0.48f, Theme.TextMuted * Alpha, padX: 8, shadow: true);
+                    var lockRect = ToPhys(new Rectangle(gridRect.X, lockY, gridRect.Width, gridRect.Bottom - lockY), scaleX, scaleY);
+                    MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, lockRect, slotR, style.ThinBorder, LockedOverlayColor * Alpha, Theme.Divider * (0.6f * Alpha));
+                    DrawTextFitCenter(sb, font, "Chưa mở khóa", lockRect, 0.48f * style.FontScale, Theme.TextMuted * Alpha, padX: ScalePx(8f, scaleX), shadow: true);
                 }
             }
 
@@ -2415,44 +2440,37 @@ namespace Client.Main.Controls.UI.Mobile
             if (!string.IsNullOrEmpty(_statusMessage))
             {
                 Color c = _statusIsError ? StatusErrColor : StatusOkColor;
-                DrawTextFitCenter(sb, font, _statusMessage, layout.BagStatusRect, 0.42f, c * Alpha, padX: 4, shadow: true);
+                DrawTextFitCenter(sb, font, _statusMessage, ToPhys(layout.BagStatusRect, scaleX, scaleY), 0.42f * style.FontScale, c * Alpha, padX: ScalePx(4f, scaleX), shadow: true);
             }
         }
 
         private void DrawEquipSlot(
+            GraphicsDevice gd,
             SpriteBatch sb,
             Texture2D pixel,
             SpriteFont font,
             Rectangle rect,
             byte slotId,
             string label,
-            InventoryControl? inv)
+            InventoryControl? inv,
+            in FrameStyle style)
         {
             bool hasItem = _equippedItems.TryGetValue(slotId, out var item) && item != null;
 
-            // Clean rounded slot backing (NO newui_item_box.tga to avoid skewed inner border)
             Color bgColor = hasItem ? Theme.SlotFilledBg : Theme.SlotEmptyBg;
             Color borderColor = hasItem ? Theme.TabActiveBg : Theme.BorderInner;
-            if (_slotRoundFillTex != null && !_slotRoundFillTex.IsDisposed)
-            {
-                DrawNineSlice(sb, _slotRoundFillTex, rect, 4, bgColor * Alpha);
-                DrawNineSlice(sb, _slotRoundBorderTex, rect, 4, borderColor * Alpha);
-            }
-            else
-            {
-                sb.Draw(pixel, rect, bgColor * Alpha);
-                UiDrawHelper.DrawBorder(sb, rect, borderColor * Alpha, 1);
-            }
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, Math.Min(style.ElementRadius, 5), style.ThinBorder, bgColor * Alpha, borderColor * Alpha);
 
             // Standard MU carved-stone silver equipment slot icon from local Data/Interface/ when available
             if (_equipSlotTextures.TryGetValue(slotId, out var iconTex) && iconTex != null && !iconTex.IsDisposed)
             {
-                var bgIconRect = new Rectangle(rect.X + 2, rect.Y + 2, Math.Max(4, rect.Width - 4), Math.Max(4, rect.Height - 4));
+                int inset = Math.Max(2, style.ThinBorder + 1);
+                var bgIconRect = new Rectangle(rect.X + inset, rect.Y + inset, Math.Max(4, rect.Width - inset * 2), Math.Max(4, rect.Height - inset * 2));
                 sb.Draw(iconTex, bgIconRect, Color.White * (hasItem ? 0.40f * Alpha : 0.92f * Alpha));
             }
             else if (!hasItem)
             {
-                DrawTextFitCenter(sb, font, label, rect, 0.34f, Theme.TextMuted * (0.65f * Alpha), padX: 2, shadow: false);
+                DrawTextFitCenter(sb, font, label, rect, 0.34f * style.FontScale, Theme.TextMuted * (0.65f * Alpha), padX: 2, shadow: false);
             }
 
             if (hasItem && item != null)
@@ -2479,12 +2497,12 @@ namespace Client.Main.Controls.UI.Mobile
             }
         }
 
-        private static Rectangle GetCardContentRect(Rectangle card)
+        private static Rectangle GetCardContentRect(Rectangle card, float scaleY)
         {
-            int headerH = Math.Clamp((int)MathF.Round(card.Height * 0.14f), 22, 32);
+            int headerH = Math.Clamp((int)MathF.Round(card.Height * 0.14f), 22, 64);
             headerH = Math.Min(headerH, Math.Max(18, card.Height / 3));
-            int padX = Math.Clamp((int)MathF.Round(card.Width * 0.045f), 6, 14);
-            int padY = 8;
+            int padX = Math.Clamp((int)MathF.Round(card.Width * 0.045f), 8, 28);
+            int padY = ScalePx(8f, scaleY);
             return new Rectangle(
                 card.X + padX,
                 card.Y + headerH + padY,
@@ -2492,27 +2510,28 @@ namespace Client.Main.Controls.UI.Mobile
                 Math.Max(20, card.Height - headerH - padY * 2));
         }
 
-        private void DrawCardTitle(SpriteBatch sb, SpriteFont font, Rectangle card, string title, string? rightBadge)
+        private void DrawCardTitle(SpriteBatch sb, SpriteFont font, Rectangle card, string title, string? rightBadge, in FrameStyle style)
         {
-            int headerH = Math.Clamp((int)MathF.Round(card.Height * 0.14f), 22, 32);
+            int headerH = Math.Clamp((int)MathF.Round(card.Height * 0.14f), 22, 64);
             headerH = Math.Min(headerH, Math.Max(18, card.Height / 3));
-            int padX = Math.Clamp((int)MathF.Round(card.Width * 0.045f), 6, 14);
+            int padX = Math.Clamp((int)MathF.Round(card.Width * 0.045f), 8, 28);
 
             DrawTextFitLeft(
                 sb, font, title,
                 new Rectangle(card.X + padX, card.Y + 1, Math.Max(20, card.Width - padX * 2), headerH),
-                0.52f, Theme.TextGold * Alpha, shadow: true);
+                0.52f * style.FontScale, Theme.TextGold * Alpha, shadow: true);
 
             if (!string.IsNullOrEmpty(rightBadge))
             {
                 DrawTextFitRight(
                     sb, font, rightBadge,
                     new Rectangle(card.X + padX, card.Y + 1, Math.Max(20, card.Width - padX * 2), headerH),
-                    0.48f, Theme.TextPoints * Alpha, shadow: true);
+                    0.48f * style.FontScale, Theme.TextPoints * Alpha, shadow: true);
             }
         }
 
         private void DrawBarStatRow(
+            GraphicsDevice gd,
             SpriteBatch sb,
             Texture2D pixel,
             SpriteFont font,
@@ -2522,47 +2541,63 @@ namespace Client.Main.Controls.UI.Mobile
             float ratio,
             Color track,
             Color fillTop,
-            Color fillBottom)
+            Color fillBottom,
+            float scaleX,
+            float scaleY,
+            in FrameStyle style)
         {
-            int labelW = Math.Clamp((int)MathF.Round(rect.Width * 0.24f), 36, 56);
-            DrawTextFitLeft(sb, font, label, new Rectangle(rect.X, rect.Y, labelW, rect.Height), 0.50f, Theme.TextPrimary * Alpha, shadow: true);
+            int labelW = Math.Clamp((int)MathF.Round(rect.Width * 0.24f), ScalePx(36f, scaleX), ScalePx(56f, scaleX));
+            DrawTextFitLeft(sb, font, label, new Rectangle(rect.X, rect.Y, labelW, rect.Height), 0.50f * style.FontScale, Theme.TextPrimary * Alpha, shadow: true);
 
-            var barRect = new Rectangle(rect.X + labelW + 4, rect.Y + 2, Math.Max(20, rect.Width - labelW - 4), Math.Max(12, rect.Height - 4));
-            sb.Draw(pixel, barRect, Theme.BorderOuter * Alpha);
-            var inner = new Rectangle(barRect.X + 1, barRect.Y + 1, Math.Max(1, barRect.Width - 2), Math.Max(1, barRect.Height - 2));
-            sb.Draw(pixel, inner, track * Alpha);
+            int padY = ScalePx(2f, scaleY);
+            int barX = rect.X + labelW + ScalePx(4f, scaleX);
+            var barRect = new Rectangle(barX, rect.Y + padY, Math.Max(20, rect.Right - barX), Math.Max(12, rect.Height - padY * 2));
+            int t = style.ThinBorder;
+            int barR = Math.Min(style.ElementRadius, barRect.Height / 2);
 
+            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, barRect, barR, track * Alpha);
+
+            var inner = new Rectangle(barRect.X + t, barRect.Y + t, Math.Max(1, barRect.Width - t * 2), Math.Max(1, barRect.Height - t * 2));
             int fillW = (int)MathF.Round(inner.Width * MathHelper.Clamp(ratio, 0f, 1f));
             if (fillW > 0)
             {
+                int innerR = Math.Clamp(barR - t, 0, Math.Min(fillW, inner.Height) / 2);
                 int topH = Math.Max(1, inner.Height / 2);
-                sb.Draw(pixel, new Rectangle(inner.X, inner.Y, fillW, topH), fillTop * Alpha);
+                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, new Rectangle(inner.X, inner.Y, fillW, topH), innerR, fillTop * Alpha, roundTop: true, roundBottom: false);
                 if (inner.Height - topH > 0)
-                    sb.Draw(pixel, new Rectangle(inner.X, inner.Y + topH, fillW, inner.Height - topH), fillBottom * Alpha);
+                {
+                    MobileHudTheme.DrawRoundedRect(sb, gd, pixel, new Rectangle(inner.X, inner.Y + topH, fillW, inner.Height - topH), innerR, fillBottom * Alpha, roundTop: false, roundBottom: true);
+                }
             }
 
-            DrawTextFitCenter(sb, font, valueText, inner, 0.48f, Theme.TextPrimary * Alpha, padX: 4, shadow: true);
+            MobileHudTheme.DrawRoundedRectBorder(sb, gd, pixel, barRect, barR, t, Theme.BorderOuter * Alpha);
+            DrawTextFitCenter(sb, font, valueText, inner, 0.48f * style.FontScale, Theme.TextPrimary * Alpha, padX: ScalePx(4f, scaleX), shadow: true);
         }
 
         private void DrawKeyValueRow(
+            GraphicsDevice gd,
             SpriteBatch sb,
             Texture2D pixel,
             SpriteFont font,
             Rectangle rect,
             string label,
             string valueText,
-            Color valueColor)
+            Color valueColor,
+            float scaleX,
+            in FrameStyle style)
         {
-            sb.Draw(pixel, rect, Theme.BgDarkest * (0.62f * Alpha));
-            UiDrawHelper.DrawBorder(sb, rect, Theme.Divider * 0.55f, 1);
+            MobileHudTheme.DrawRoundedPanel(
+                sb, gd, pixel, rect, style.ElementRadius, style.ThinBorder,
+                Theme.BgDarkest * (0.62f * Alpha), Theme.Divider * (0.55f * Alpha));
 
-            int padX = 8;
+            int padX = ScalePx(8f, scaleX);
+            int gap = ScalePx(4f, scaleX);
             int innerW = Math.Max(20, rect.Width - padX * 2);
             int labelW = (int)MathF.Round(innerW * 0.56f);
-            int valW = Math.Max(20, innerW - labelW - 4);
+            int valW = Math.Max(20, innerW - labelW - gap);
 
-            DrawTextFitLeft(sb, font, label, new Rectangle(rect.X + padX, rect.Y, labelW, rect.Height), 0.49f, Theme.TextMuted * Alpha, shadow: true);
-            DrawTextFitRight(sb, font, valueText, new Rectangle(rect.X + padX + labelW + 4, rect.Y, valW, rect.Height), 0.52f, valueColor * Alpha, shadow: true);
+            DrawTextFitLeft(sb, font, label, new Rectangle(rect.X + padX, rect.Y, labelW, rect.Height), 0.49f * style.FontScale, Theme.TextMuted * Alpha, shadow: true);
+            DrawTextFitRight(sb, font, valueText, new Rectangle(rect.X + padX + labelW + gap, rect.Y, valW, rect.Height), 0.52f * style.FontScale, valueColor * Alpha, shadow: true);
         }
 
         private static void DrawTextFitLeft(SpriteBatch sb, SpriteFont font, string text, Rectangle rect, float baseScale, Color color, bool shadow)
@@ -2571,7 +2606,7 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
 
             float scale = FitScale(font, text, rect.Width, rect.Height, baseScale, out Vector2 size);
-            Vector2 pos = new(rect.X, rect.Y + (rect.Height - size.Y) * 0.5f);
+            Vector2 pos = new(MathF.Round(rect.X), MathF.Round(rect.Y + (rect.Height - size.Y) * 0.5f));
             if (shadow)
                 sb.DrawString(font, text, pos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
@@ -2583,7 +2618,7 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
 
             float scale = FitScale(font, text, rect.Width, rect.Height, baseScale, out Vector2 size);
-            Vector2 pos = new(rect.Right - size.X, rect.Y + (rect.Height - size.Y) * 0.5f);
+            Vector2 pos = new(MathF.Round(rect.Right - size.X), MathF.Round(rect.Y + (rect.Height - size.Y) * 0.5f));
             if (shadow)
                 sb.DrawString(font, text, pos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
@@ -2597,8 +2632,8 @@ namespace Client.Main.Controls.UI.Mobile
 
             float scale = FitScale(font, text, availW, rect.Height, baseScale, out Vector2 size);
             Vector2 pos = new(
-                rect.X + (rect.Width - size.X) * 0.5f,
-                rect.Y + (rect.Height - size.Y) * 0.5f);
+                MathF.Round(rect.X + (rect.Width - size.X) * 0.5f),
+                MathF.Round(rect.Y + (rect.Height - size.Y) * 0.5f));
             if (shadow)
                 sb.DrawString(font, text, pos + Vector2.One, Color.Black * 0.88f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);

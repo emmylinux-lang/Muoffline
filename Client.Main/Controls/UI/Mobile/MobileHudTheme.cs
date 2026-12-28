@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -340,6 +341,287 @@ namespace Client.Main.Controls.UI.Mobile
             if (dstMidW > 0 && dstMidH > 0)
             {
                 sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(sc, sc, srcMidW, srcMidH), color);
+            }
+        }
+
+        // Cached 1:1 analytic 8x8 SSAA quarter-circle corner masks (top-left quadrant, flipped for other 3 corners).
+        // Straight edges and interiors are drawn directly with the 1x1 white pixel texture so borders stay razor-sharp,
+        // flat, exact-thickness (1-2px), and free of 9-slice curve bleed or Stretch-mode distortion.
+        private static GraphicsDevice? _cornerCacheDevice;
+        private static readonly Dictionary<int, Texture2D> _quarterFillCache = new();
+        private static readonly Dictionary<int, Texture2D> _quarterBorderCache = new();
+
+        private static void EnsureCornerCacheDevice(GraphicsDevice gd)
+        {
+            if (ReferenceEquals(_cornerCacheDevice, gd))
+                return;
+
+            foreach (var tex in _quarterFillCache.Values)
+            {
+                if (!tex.IsDisposed) tex.Dispose();
+            }
+            _quarterFillCache.Clear();
+
+            foreach (var tex in _quarterBorderCache.Values)
+            {
+                if (!tex.IsDisposed) tex.Dispose();
+            }
+            _quarterBorderCache.Clear();
+
+            _cornerCacheDevice = gd;
+        }
+
+        private static Texture2D GetQuarterFillTexture(GraphicsDevice gd, int radius)
+        {
+            EnsureCornerCacheDevice(gd);
+            if (_quarterFillCache.TryGetValue(radius, out var cached) && !cached.IsDisposed)
+                return cached;
+
+            const int samples = 8;
+            const float invSamples = 1f / samples;
+            const float invTotal = 1f / (samples * samples);
+            float r = radius;
+            float rSq = r * r;
+
+            var pixels = new Color[radius * radius];
+            for (int py = 0; py < radius; py++)
+            {
+                for (int px = 0; px < radius; px++)
+                {
+                    int hits = 0;
+                    for (int iy = 0; iy < samples; iy++)
+                    {
+                        float dy = r - (py + (iy + 0.5f) * invSamples);
+                        float dySq = dy * dy;
+                        for (int ix = 0; ix < samples; ix++)
+                        {
+                            float dx = r - (px + (ix + 0.5f) * invSamples);
+                            if (dx * dx + dySq <= rSq)
+                                hits++;
+                        }
+                    }
+
+                    pixels[py * radius + px] = AlphaPixel(hits * invTotal);
+                }
+            }
+
+            var tex = new Texture2D(gd, radius, radius, false, SurfaceFormat.Color);
+            tex.SetData(pixels);
+            _quarterFillCache[radius] = tex;
+            return tex;
+        }
+
+        private static Texture2D GetQuarterBorderTexture(GraphicsDevice gd, int radius, int thickness)
+        {
+            EnsureCornerCacheDevice(gd);
+            int clampedT = Math.Clamp(thickness, 1, radius);
+            int key = (radius << 8) | clampedT;
+            if (_quarterBorderCache.TryGetValue(key, out var cached) && !cached.IsDisposed)
+                return cached;
+
+            const int samples = 8;
+            const float invSamples = 1f / samples;
+            const float invTotal = 1f / (samples * samples);
+            float outerR = radius;
+            float outerRSq = outerR * outerR;
+            float innerR = Math.Max(0f, outerR - clampedT);
+            float innerRSq = innerR * innerR;
+
+            var pixels = new Color[radius * radius];
+            for (int py = 0; py < radius; py++)
+            {
+                for (int px = 0; px < radius; px++)
+                {
+                    int hits = 0;
+                    for (int iy = 0; iy < samples; iy++)
+                    {
+                        float dy = outerR - (py + (iy + 0.5f) * invSamples);
+                        float dySq = dy * dy;
+                        for (int ix = 0; ix < samples; ix++)
+                        {
+                            float dx = outerR - (px + (ix + 0.5f) * invSamples);
+                            float dSq = dx * dx + dySq;
+                            if (dSq <= outerRSq && dSq >= innerRSq)
+                                hits++;
+                        }
+                    }
+
+                    pixels[py * radius + px] = AlphaPixel(hits * invTotal);
+                }
+            }
+
+            var tex = new Texture2D(gd, radius, radius, false, SurfaceFormat.Color);
+            tex.SetData(pixels);
+            _quarterBorderCache[key] = tex;
+            return tex;
+        }
+
+        /// <summary>
+        /// Draws a flat anti-aliased rounded rectangle fill in exact pixel coordinates using cached 8x8 SSAA corners.
+        /// Set <paramref name="roundTop"/> or <paramref name="roundBottom"/> to false for card header bands or clipped strips.
+        /// </summary>
+        public static void DrawRoundedRect(
+            SpriteBatch sb,
+            GraphicsDevice gd,
+            Texture2D pixel,
+            Rectangle rect,
+            int radius,
+            Color fillColor,
+            bool roundTop = true,
+            bool roundBottom = true)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0 || fillColor.A == 0 || gd.IsDisposed)
+                return;
+
+            int maxR = Math.Min(rect.Width, rect.Height) / 2;
+            int r = Math.Clamp(radius, 0, Math.Min(maxR, 32));
+            if (r <= 0 || (!roundTop && !roundBottom))
+            {
+                sb.Draw(pixel, rect, fillColor);
+                return;
+            }
+
+            int midW = rect.Width - r * 2;
+            int topInset = roundTop ? r : 0;
+            int botInset = roundBottom ? r : 0;
+            int midH = rect.Height - topInset - botInset;
+
+            if (midW > 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X + r, rect.Y, midW, rect.Height), fillColor);
+            }
+            if (midH > 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X, rect.Y + topInset, r, midH), fillColor);
+                sb.Draw(pixel, new Rectangle(rect.Right - r, rect.Y + topInset, r, midH), fillColor);
+            }
+
+            var corner = GetQuarterFillTexture(gd, r);
+            if (roundTop)
+            {
+                sb.Draw(corner, new Rectangle(rect.X, rect.Y, r, r), null, fillColor, 0f, Vector2.Zero, SpriteEffects.None, 0f);
+                sb.Draw(corner, new Rectangle(rect.Right - r, rect.Y, r, r), null, fillColor, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally, 0f);
+            }
+            if (roundBottom)
+            {
+                sb.Draw(corner, new Rectangle(rect.X, rect.Bottom - r, r, r), null, fillColor, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
+                sb.Draw(corner, new Rectangle(rect.Right - r, rect.Bottom - r, r, r), null, fillColor, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically, 0f);
+            }
+        }
+
+        /// <summary>
+        /// Draws a crisp flat rounded-rectangle outline with exact pixel border thickness (1-2px) and cached 8x8 SSAA corners.
+        /// </summary>
+        public static void DrawRoundedRectBorder(
+            SpriteBatch sb,
+            GraphicsDevice gd,
+            Texture2D pixel,
+            Rectangle rect,
+            int radius,
+            int thickness,
+            Color borderColor)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0 || thickness <= 0 || borderColor.A == 0 || gd.IsDisposed)
+                return;
+
+            int t = Math.Clamp(thickness, 1, Math.Min(rect.Width, rect.Height) / 2);
+            int maxR = Math.Min(rect.Width, rect.Height) / 2;
+            int r = Math.Clamp(radius, 0, Math.Min(maxR, 32));
+            if (r <= 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X, rect.Y, rect.Width, t), borderColor);
+                sb.Draw(pixel, new Rectangle(rect.X, rect.Bottom - t, rect.Width, t), borderColor);
+                int innerH = rect.Height - t * 2;
+                if (innerH > 0)
+                {
+                    sb.Draw(pixel, new Rectangle(rect.X, rect.Y + t, t, innerH), borderColor);
+                    sb.Draw(pixel, new Rectangle(rect.Right - t, rect.Y + t, t, innerH), borderColor);
+                }
+                return;
+            }
+
+            int midW = rect.Width - r * 2;
+            int midH = rect.Height - r * 2;
+
+            if (midW > 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X + r, rect.Y, midW, t), borderColor);
+                sb.Draw(pixel, new Rectangle(rect.X + r, rect.Bottom - t, midW, t), borderColor);
+            }
+            if (midH > 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X, rect.Y + r, t, midH), borderColor);
+                sb.Draw(pixel, new Rectangle(rect.Right - t, rect.Y + r, t, midH), borderColor);
+            }
+
+            var corner = GetQuarterBorderTexture(gd, r, t);
+            sb.Draw(corner, new Rectangle(rect.X, rect.Y, r, r), null, borderColor, 0f, Vector2.Zero, SpriteEffects.None, 0f);
+            sb.Draw(corner, new Rectangle(rect.Right - r, rect.Y, r, r), null, borderColor, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally, 0f);
+            sb.Draw(corner, new Rectangle(rect.X, rect.Bottom - r, r, r), null, borderColor, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
+            sb.Draw(corner, new Rectangle(rect.Right - r, rect.Bottom - r, r, r), null, borderColor, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically, 0f);
+        }
+
+        /// <summary>
+        /// Draws a flat rounded-rectangle fill followed by a crisp exact-thickness anti-aliased border.
+        /// Single shared frame helper for all mobile modal panels, cards, rows, bars, tabs, buttons, and slots.
+        /// </summary>
+        public static void DrawRoundedPanel(
+            SpriteBatch sb,
+            GraphicsDevice gd,
+            Texture2D pixel,
+            Rectangle rect,
+            int radius,
+            int borderThickness,
+            Color fillColor,
+            Color borderColor)
+        {
+            DrawRoundedRect(sb, gd, pixel, rect, radius, fillColor);
+            if (borderThickness > 0 && borderColor.A > 0)
+            {
+                DrawRoundedRectBorder(sb, gd, pixel, rect, radius, borderThickness, borderColor);
+            }
+        }
+
+        /// <summary>
+        /// Draws a vertical gradient fill clipped cleanly inside a rounded rectangle with zero edge bulge.
+        /// </summary>
+        public static void DrawRoundedVerticalGradient(
+            SpriteBatch sb,
+            GraphicsDevice gd,
+            Texture2D pixel,
+            Rectangle rect,
+            int radius,
+            Texture2D? gradTex,
+            Color topColor,
+            Color bottomColor,
+            float alpha = 1f)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0 || alpha <= 0f || gd.IsDisposed)
+                return;
+
+            int maxR = Math.Min(rect.Width, rect.Height) / 2;
+            int r = Math.Clamp(radius, 0, Math.Min(maxR, 32));
+            if (r <= 0)
+            {
+                if (gradTex != null && !gradTex.IsDisposed)
+                    sb.Draw(gradTex, rect, Color.White * alpha);
+                else
+                    sb.Draw(pixel, rect, topColor * alpha);
+                return;
+            }
+
+            // Rounded top & bottom caps flush with the middle gradient band (no pixel-0 bulge).
+            DrawRoundedRect(sb, gd, pixel, new Rectangle(rect.X, rect.Y, rect.Width, r), r, topColor * alpha, roundTop: true, roundBottom: false);
+            DrawRoundedRect(sb, gd, pixel, new Rectangle(rect.X, rect.Bottom - r, rect.Width, r), r, bottomColor * alpha, roundTop: false, roundBottom: true);
+
+            int midH = rect.Height - r * 2;
+            if (midH > 0)
+            {
+                var midRect = new Rectangle(rect.X, rect.Y + r, rect.Width, midH);
+                if (gradTex != null && !gradTex.IsDisposed)
+                    sb.Draw(gradTex, midRect, Color.White * alpha);
+                else
+                    sb.Draw(pixel, midRect, Color.Lerp(topColor, bottomColor, 0.5f) * alpha);
             }
         }
     }

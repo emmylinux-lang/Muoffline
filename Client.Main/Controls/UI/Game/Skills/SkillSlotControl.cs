@@ -29,8 +29,7 @@ namespace Client.Main.Controls.UI.Game.Skills
         public const int SLOT_HEIGHT = 108;
 
         private static GraphicsDevice? _iconCacheDevice;
-        private static Texture2D? _slotFillTex;
-        private static Texture2D? _slotBorderTex;
+        // Corner masks are owned and cached centrally by MobileHudTheme.
         private static readonly Dictionary<int, Texture2D> _skillIconCache = new();
 
         public SkillEntryState? Skill
@@ -168,16 +167,8 @@ namespace Client.Main.Controls.UI.Game.Skills
                 ? MobileHudTheme.WindowTabActiveText
                 : (IsMouseOver ? MobileHudTheme.WindowTabActiveBg : MobileHudTheme.WindowPanelBorder);
 
-            if (_slotFillTex != null && !_slotFillTex.IsDisposed)
-            {
-                DrawNineSlice(sb, _slotFillTex, rect, 8, bg * Alpha);
-                DrawNineSlice(sb, _slotBorderTex, rect, 8, border * Alpha);
-            }
-            else
-            {
-                sb.Draw(pixel, rect, bg * Alpha);
-                UiDrawHelper.DrawBorder(sb, rect, border * Alpha, _isSelected ? 2 : 1);
-            }
+            int slotR = Math.Clamp((int)MathF.Round(Math.Min(rect.Width, rect.Height) * 0.06f), 3, 6);
+            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, slotR, _isSelected ? 2 : 1, bg * Alpha, border * Alpha);
 
             if (_skill != null)
             {
@@ -210,12 +201,8 @@ namespace Client.Main.Controls.UI.Game.Skills
 
         private static void EnsureCache(GraphicsDevice gd)
         {
-            if (ReferenceEquals(_iconCacheDevice, gd) &&
-                _slotFillTex != null && !_slotFillTex.IsDisposed &&
-                _slotBorderTex != null && !_slotBorderTex.IsDisposed)
-            {
+            if (ReferenceEquals(_iconCacheDevice, gd))
                 return;
-            }
 
             foreach (var tex in _skillIconCache.Values)
             {
@@ -223,11 +210,6 @@ namespace Client.Main.Controls.UI.Game.Skills
                     tex.Dispose();
             }
             _skillIconCache.Clear();
-
-            _slotFillTex?.Dispose();
-            _slotBorderTex?.Dispose();
-            _slotFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 8f);
-            _slotBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 8f, 1.5f);
             _iconCacheDevice = gd;
         }
 
@@ -344,47 +326,6 @@ namespace Client.Main.Controls.UI.Game.Skills
 
             tex.SetData(pixels);
             return tex;
-        }
-
-        private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
-        {
-            if (tex == null || tex.IsDisposed || dest.Width <= 0 || dest.Height <= 0)
-                return;
-
-            int tw = tex.Width;
-            int th = tex.Height;
-            int c = Math.Min(corner, Math.Min(tw / 2, th / 2));
-            int dc = Math.Min(c, Math.Min(dest.Width / 2, dest.Height / 2));
-            if (dc <= 0)
-            {
-                sb.Draw(tex, dest, color);
-                return;
-            }
-
-            int srcMidW = tw - c * 2;
-            int srcMidH = th - c * 2;
-            int dstMidW = dest.Width - dc * 2;
-            int dstMidH = dest.Height - dc * 2;
-
-            sb.Draw(tex, new Rectangle(dest.X, dest.Y, dc, dc), new Rectangle(0, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y, dc, dc), new Rectangle(tw - c, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.X, dest.Bottom - dc, dc, dc), new Rectangle(0, th - c, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Bottom - dc, dc, dc), new Rectangle(tw - c, th - c, c, c), color);
-
-            if (dstMidW > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y, dstMidW, dc), new Rectangle(c, 0, srcMidW, c), color);
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Bottom - dc, dstMidW, dc), new Rectangle(c, th - c, srcMidW, c), color);
-            }
-            if (dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X, dest.Y + dc, dc, dstMidH), new Rectangle(0, c, c, srcMidH), color);
-                sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y + dc, dc, dstMidH), new Rectangle(tw - c, c, c, srcMidH), color);
-            }
-            if (dstMidW > 0 && dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(c, c, srcMidW, srcMidH), color);
-            }
         }
 
         private void RenderTooltip()
