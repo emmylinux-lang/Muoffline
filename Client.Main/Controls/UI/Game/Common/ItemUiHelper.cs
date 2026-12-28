@@ -141,6 +141,73 @@ namespace Client.Main.Controls.UI.Game.Common
             return 20 + baseRequirement * (itemLevel + level * 3) * 3 / 100;
         }
 
+        public static bool CanEquipItem(
+            ItemDefinition def,
+            ItemDatabase.ItemDetails details,
+            Core.Client.CharacterState characterState,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (def == null)
+            {
+                reason = "Dữ liệu vật phẩm không hợp lệ.";
+                return false;
+            }
+
+            if (characterState == null)
+                return true;
+
+            if (def.AllowedClasses != null && def.AllowedClasses.Count > 0)
+            {
+                string className = CharacterClassDatabase.GetClassName(characterState.Class);
+                if (!string.IsNullOrEmpty(className) &&
+                    !def.AllowedClasses.Contains(className))
+                {
+                    reason = $"Nhân vật {className} không thể mặc vật phẩm này.";
+                    return false;
+                }
+            }
+
+            if (def.RequiredLevel > 0 && characterState.Level < def.RequiredLevel)
+            {
+                reason = $"Không đủ cấp (cần Lv {def.RequiredLevel}).";
+                return false;
+            }
+
+            bool isExc = details.IsExcellent;
+            if (def.RequiredStrength > 0)
+            {
+                int reqStr = CalculateRequirement(def.RequiredStrength, details.Level, isExc, def.DropLevel);
+                if (characterState.TotalStrength < reqStr)
+                {
+                    reason = $"Không đủ Sức mạnh (cần {reqStr}).";
+                    return false;
+                }
+            }
+
+            if (def.RequiredDexterity > 0)
+            {
+                int reqDex = CalculateRequirement(def.RequiredDexterity, details.Level, isExc, def.DropLevel);
+                if (characterState.TotalAgility < reqDex)
+                {
+                    reason = $"Không đủ Nhanh nhẹn (cần {reqDex}).";
+                    return false;
+                }
+            }
+
+            if (def.RequiredEnergy > 0)
+            {
+                int reqEne = 20 + def.RequiredEnergy * (def.DropLevel + details.Level * 3) * 4 / 10;
+                if (characterState.TotalEnergy < reqEne)
+                {
+                    reason = $"Không đủ Năng lượng (cần {reqEne}).";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public static Color GetItemGlowColor(InventoryItem item, ItemGlowPalette palette)
         {
             if (item?.Details is null)

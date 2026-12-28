@@ -3291,6 +3291,13 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return false;
             }
 
+            if (def != null && !Client.Main.Controls.UI.Game.Common.ItemUiHelper.CanEquipItem(
+                    def, ItemDatabase.ParseItemDetails(rawData), state, out string reqReason))
+            {
+                statusMessage = reqReason;
+                return false;
+            }
+
             if (isOffline)
             {
                 if (allItems.TryGetValue(equipSlot, out var existingRaw) && existingRaw != null)
