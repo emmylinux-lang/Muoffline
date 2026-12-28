@@ -743,6 +743,12 @@ namespace Client.Main.Scenes
             }
 
             _virtualJoystick?.ProcessTouchInput();
+            if (World != null && World.Status == GameControlStatus.Ready)
+            {
+                // Apply joystick input before base.Update so Hero animation, speed,
+                // walk/run state, and facing update on the exact same frame (zero 1-frame lag).
+                UpdateJoystickMovement(gameTime);
+            }
             if (_mobileHud != null)
             {
                 UpdateMobileChatPositions();
@@ -792,7 +798,8 @@ namespace Client.Main.Scenes
                 _mobileHud?.SetTargetLockActive(false);
             }
 
-            UpdateJoystickMovement(gameTime);
+            if (_virtualJoystick?.Visible == true && _virtualJoystick.IsConsumingInput)
+                SetMouseInputConsumed();
             UpdateMobileHelper(gameTime);
 
             var uiMouse = MuGame.Instance.UiMouseState;

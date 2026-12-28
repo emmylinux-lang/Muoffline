@@ -3147,10 +3147,11 @@ namespace Client.Main.Objects.Player
 
             Vector2 start = new((int)Location.X, (int)Location.Y);
             Vector2 npcTile = new((int)npc.Location.X, (int)npc.Location.Y);
+            HashSet<Vector2> blockedTiles = world.SnapshotBlockedTiles(this, start, npcTile);
 
             _ = Task.Run(() =>
             {
-                var path = BuildNpcApproachPath(start, npcTile, world);
+                var path = BuildNpcApproachPath(start, npcTile, world, blockedTiles);
 
                 MuGame.ScheduleOnMainThread(() =>
                 {
@@ -3197,9 +3198,9 @@ namespace Client.Main.Objects.Player
             _pendingNpcNetworkId = 0;
         }
 
-        private static List<Vector2> BuildNpcApproachPath(Vector2 start, Vector2 npcTile, WalkableWorldControl world)
+        private static List<Vector2> BuildNpcApproachPath(Vector2 start, Vector2 npcTile, WalkableWorldControl world, HashSet<Vector2> blockedTiles)
         {
-            var directPath = Pathfinding.FindPath(start, npcTile, world);
+            var directPath = Pathfinding.FindPath(start, npcTile, world, blockedTiles);
             if (directPath != null && directPath.Count > 0)
             {
                 TrimPathBeforeNpc(directPath, npcTile);
@@ -3207,7 +3208,7 @@ namespace Client.Main.Objects.Player
                     return directPath;
             }
 
-            var nearbyPath = FindPathToNearbyNpcTile(start, npcTile, world);
+            var nearbyPath = FindPathToNearbyNpcTile(start, npcTile, world, blockedTiles);
             if (nearbyPath != null && nearbyPath.Count > 0)
                 return nearbyPath;
 
@@ -3223,25 +3224,25 @@ namespace Client.Main.Objects.Player
             }
         }
 
-        private static List<Vector2> FindPathToNearbyNpcTile(Vector2 start, Vector2 npcTile, WalkableWorldControl world)
+        private static List<Vector2> FindPathToNearbyNpcTile(Vector2 start, Vector2 npcTile, WalkableWorldControl world, HashSet<Vector2> blockedTiles)
         {
             for (int radius = 1; radius <= NpcApproachSearchRadius; radius++)
             {
                 // Top/bottom edges of the square ring
                 for (int dx = -radius; dx <= radius; dx++)
                 {
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y + radius), world, out var path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y + radius), world, blockedTiles, out var path))
                         return path;
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y - radius), world, out path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y - radius), world, blockedTiles, out path))
                         return path;
                 }
 
                 // Left/right edges (excluding corners already checked)
                 for (int dy = -radius + 1; dy <= radius - 1; dy++)
                 {
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + radius, npcTile.Y + dy), world, out var path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + radius, npcTile.Y + dy), world, blockedTiles, out var path))
                         return path;
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X - radius, npcTile.Y + dy), world, out path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X - radius, npcTile.Y + dy), world, blockedTiles, out path))
                         return path;
                 }
             }
@@ -3249,7 +3250,7 @@ namespace Client.Main.Objects.Player
             return null;
         }
 
-        private static bool TryFindPathToCandidate(Vector2 start, Vector2 candidate, WalkableWorldControl world, out List<Vector2> path)
+        private static bool TryFindPathToCandidate(Vector2 start, Vector2 candidate, WalkableWorldControl world, HashSet<Vector2> blockedTiles, out List<Vector2> path)
         {
             path = null;
 
@@ -3259,7 +3260,10 @@ namespace Client.Main.Objects.Player
             if (!world.IsWalkable(candidate))
                 return false;
 
-            path = Pathfinding.FindPath(start, candidate, world);
+            if (blockedTiles != null && blockedTiles.Contains(candidate))
+                return false;
+
+            path = Pathfinding.FindPath(start, candidate, world, blockedTiles);
             return path != null && path.Count > 0;
         }
 
@@ -3276,15 +3280,26 @@ namespace Client.Main.Objects.Player
 
             while (current != goal)
             {
-                float nextX = current.X + Math.Sign(goal.X - current.X);
-                float nextY = current.Y + Math.Sign(goal.Y - current.Y);
-                Vector2 next = new(nextX, nextY);
+                int dx = Math.Sign(goal.X - current.X);
+                int dy = Math.Sign(goal.Y - current.Y);
+                Vector2 next = new(current.X + dx, current.Y + dy);
 
                 if (next == goal)
                     break;
 
                 if (!IsWithinMapBounds(next) || !world.IsWalkable(next))
                     break;
+
+                if (dx != 0 && dy != 0)
+                {
+                    Vector2 sideX = new(current.X + dx, current.Y);
+                    Vector2 sideY = new(current.X, current.Y + dy);
+                    if (!IsWithinMapBounds(sideX) || !world.IsWalkable(sideX) ||
+                        !IsWithinMapBounds(sideY) || !world.IsWalkable(sideY))
+                    {
+                        break;
+                    }
+                }
 
                 path.Add(next);
                 current = next;

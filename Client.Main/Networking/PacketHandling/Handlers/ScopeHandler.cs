@@ -1437,7 +1437,14 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                         var objToMove = world.FindWalkerById(maskedId);
                         if (objToMove != null)
                         {
-                            objToMove.Location = new Vector2(x, y);
+                            if (maskedId == _characterState.Id)
+                            {
+                                objToMove.ApplyServerPositionCorrection(x, y);
+                            }
+                            else
+                            {
+                                objToMove.Location = new Vector2(x, y);
+                            }
                             _logger.LogDebug("Updated visual position for {Type} {Id:X4}", objToMove.GetType().Name, maskedId);
                         }
                     }

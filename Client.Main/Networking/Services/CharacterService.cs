@@ -803,6 +803,11 @@ namespace Client.Main.Networking.Services
         /// </summary>
         public async Task SendWalkRequestAsync(byte startX, byte startY, byte[] path)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send walk request.");

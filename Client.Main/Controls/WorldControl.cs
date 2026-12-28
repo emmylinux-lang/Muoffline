@@ -339,6 +339,122 @@ namespace Client.Main.Controls
             return !hasNoMove;
         }
 
+        public bool IsTileInSafeZone(int tileX, int tileY)
+        {
+            if (tileX < 0 || tileX >= Constants.TERRAIN_SIZE || tileY < 0 || tileY >= Constants.TERRAIN_SIZE)
+                return false;
+
+            return Terrain.RequestTerrainFlag(tileX, tileY).HasFlag(TWFlags.SafeZone);
+        }
+
+        private bool IsWalkerBlocking(WalkerObject other, WalkerObject self, bool selfInSafeZone)
+        {
+            if (other == null || ReferenceEquals(other, self) || other.Hidden)
+                return false;
+
+            if (other is MonsterObject monster)
+                return !monster.IsDead;
+
+            if (other is NPCObject)
+                return true;
+
+            if (other is PlayerObject player)
+            {
+                if (player.IsDead)
+                    return false;
+
+                // In safe zones, players are allowed to stack / pass through each other.
+                if (selfInSafeZone)
+                    return false;
+
+                int otherTileX = Math.Clamp((int)other.Location.X, 0, Constants.TERRAIN_SIZE - 1);
+                int otherTileY = Math.Clamp((int)other.Location.Y, 0, Constants.TERRAIN_SIZE - 1);
+                if (IsTileInSafeZone(otherTileX, otherTileY))
+                    return false;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Zero-allocation check for continuous movement against NPCs, alive monsters, and non-safe-zone players.
+        /// Allows moving outward if the mover is already overlapping an entity so it never gets trapped.
+        /// </summary>
+        public bool IsBlockedByDynamicEntity(WalkerObject self, float curX, float curY, float nextX, float nextY, float blockRadius = 52f)
+        {
+            int selfTileX = Math.Clamp((int)(curX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            int selfTileY = Math.Clamp((int)(curY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            bool selfInSafeZone = IsTileInSafeZone(selfTileX, selfTileY);
+
+            float radiusSq = blockRadius * blockRadius;
+            var walkers = _walkers;
+            for (int i = 0; i < walkers.Count; i++)
+            {
+                var other = walkers[i];
+                if (!IsWalkerBlocking(other, self, selfInSafeZone))
+                    continue;
+
+                float ox = other.Position.X;
+                float oy = other.Position.Y;
+                if (ox == 0f && oy == 0f)
+                {
+                    ox = (other.Location.X + 0.5f) * Constants.TERRAIN_SCALE;
+                    oy = (other.Location.Y + 0.5f) * Constants.TERRAIN_SCALE;
+                }
+
+                float ndx = nextX - ox;
+                float ndy = nextY - oy;
+                float nextDistSq = ndx * ndx + ndy * ndy;
+                if (nextDistSq >= radiusSq)
+                    continue;
+
+                // Already overlapping: allow stepping strictly further away to escape.
+                float cdx = curX - ox;
+                float cdy = curY - oy;
+                float curDistSq = cdx * cdx + cdy * cdy;
+                if (curDistSq < radiusSq && nextDistSq > curDistSq + 0.001f)
+                    continue;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Captures occupied dynamic entity tiles on the main thread for thread-safe A* pathfinding.
+        /// Excludes start and goal tiles so attacks/interactions targeting an occupied tile still path cleanly.
+        /// </summary>
+        public HashSet<Vector2> SnapshotBlockedTiles(WalkerObject self, Vector2 start, Vector2 goal)
+        {
+            int selfTileX = Math.Clamp((int)start.X, 0, Constants.TERRAIN_SIZE - 1);
+            int selfTileY = Math.Clamp((int)start.Y, 0, Constants.TERRAIN_SIZE - 1);
+            bool selfInSafeZone = IsTileInSafeZone(selfTileX, selfTileY);
+
+            HashSet<Vector2> blocked = null;
+            var walkers = _walkers;
+            for (int i = 0; i < walkers.Count; i++)
+            {
+                var other = walkers[i];
+                if (!IsWalkerBlocking(other, self, selfInSafeZone))
+                    continue;
+
+                var tile = new Vector2(
+                    Math.Clamp((int)other.Location.X, 0, Constants.TERRAIN_SIZE - 1),
+                    Math.Clamp((int)other.Location.Y, 0, Constants.TERRAIN_SIZE - 1));
+
+                if (tile == start || tile == goal)
+                    continue;
+
+                blocked ??= new HashSet<Vector2>();
+                blocked.Add(tile);
+            }
+
+            return blocked;
+        }
+
         private void OnObjectAdded(object sender, ChildrenEventArgs<WorldObject> e)
         {
             e.Control.World = this;

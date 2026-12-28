@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls;
+using Client.Main.Controls;
 using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
@@ -46,7 +46,7 @@ namespace Client.Main.Core.Utilities
         // Thread-local buffers to avoid per-call allocations in A*
         private static readonly ThreadLocal<PathfindingContext> _ctx = new(() => new PathfindingContext());
 
-        public static List<Vector2> FindPath(Vector2 start, Vector2 goal, WorldControl world)
+        public static List<Vector2> FindPath(Vector2 start, Vector2 goal, WorldControl world, HashSet<Vector2> blockedTiles = null)
         {
             var ctx = _ctx.Value;
             ctx.Clear();
@@ -74,13 +74,32 @@ namespace Client.Main.Core.Utilities
                     continue; // Node has already been processed
                 }
 
-                foreach (Vector2 neighborPos in GetNeighbors(currentNode.Position, world))
+                Vector2 curPos = currentNode.Position;
+                for (int i = 0; i < Directions.Length; i++)
                 {
+                    Vector2 dir = Directions[i];
+                    Vector2 neighborPos = curPos + dir;
+
                     if (ctx.ClosedSet.Contains(neighborPos))
                         continue;
 
+                    if (!IsTileTraversable(neighborPos, goal, world, blockedTiles))
+                        continue;
+
+                    // Prevent diagonal corner-cutting across walls or dynamic blockers.
+                    if (dir.X != 0f && dir.Y != 0f)
+                    {
+                        Vector2 sideX = new Vector2(curPos.X + dir.X, curPos.Y);
+                        Vector2 sideY = new Vector2(curPos.X, curPos.Y + dir.Y);
+                        if (!IsTileTraversable(sideX, goal, world, blockedTiles) ||
+                            !IsTileTraversable(sideY, goal, world, blockedTiles))
+                        {
+                            continue;
+                        }
+                    }
+
                     PathNode neighborNode = ctx.GetOrCreateNode(neighborPos);
-                    float tentativeGCost = currentNode.GCost + Distance(currentNode.Position, neighborPos);
+                    float tentativeGCost = currentNode.GCost + Distance(curPos, neighborPos);
 
                     if (tentativeGCost < neighborNode.GCost)
                     {
@@ -97,6 +116,17 @@ namespace Client.Main.Core.Utilities
             return null; // Path not found
         }
 
+        private static bool IsTileTraversable(Vector2 pos, Vector2 goal, WorldControl world, HashSet<Vector2> blockedTiles)
+        {
+            if (!IsWithinMapBounds(pos, world) || !world.IsWalkable(pos))
+                return false;
+
+            if (blockedTiles != null && pos != goal && blockedTiles.Contains(pos))
+                return false;
+
+            return true;
+        }
+
         private static float Heuristic(Vector2 a, Vector2 b)
         {
             return Vector2.Distance(a, b);
@@ -105,18 +135,6 @@ namespace Client.Main.Core.Utilities
         private static float Distance(Vector2 a, Vector2 b)
         {
             return Vector2.Distance(a, b);
-        }
-
-        private static IEnumerable<Vector2> GetNeighbors(Vector2 position, WorldControl world)
-        {
-            foreach (var direction in Directions)
-            {
-                Vector2 neighbor = position + direction;
-                if (IsWithinMapBounds(neighbor, world) && world.IsWalkable(neighbor))
-                {
-                    yield return neighbor;
-                }
-            }
         }
 
         private static bool IsWithinMapBounds(Vector2 position, WorldControl world)

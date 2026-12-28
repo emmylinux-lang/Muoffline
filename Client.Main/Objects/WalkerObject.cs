@@ -102,7 +102,8 @@ namespace Client.Main.Objects
 
         public Vector3 MoveTargetPosition { get; set; }
         public float MoveSpeed { get; set; } = Constants.MOVE_SPEED;
-        public bool IsMoving => Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
+        public bool IsMoving => !(_holdPosition && MoveTargetPosition != Vector3.Zero) &&
+                                Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
         public new ushort NetworkId { get; set; }
 
         public ushort idanim = 0;
@@ -151,6 +152,10 @@ namespace Client.Main.Objects
             _currentPath = null;
             MoveTargetPosition = Vector3.Zero;
             _movementIntent = false;
+            _holdPosition = false;
+            _isJoystickControlled = false;
+            _joystickSpeedMultiplier = 0f;
+            ActiveMoveSpeedMultiplier = 1f;
 
             // Reset animation state to clear any stuck death animations
             _animationController?.Reset();
@@ -175,26 +180,39 @@ namespace Client.Main.Objects
             ActiveMoveSpeedMultiplier = 1f;
 
             // Freeze the object at its current rendered XY position on raw terrain Z
-            // so IsMoving compares like-for-like heights with TargetPosition.
+            // and hold position so IsMoving/UpdateMoveTargetPosition never pull it back to tile center.
             float terrainZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? Position.Z;
             MoveTargetPosition = new Vector3(Position.X, Position.Y, terrainZ);
+            _holdPosition = true;
 
             // Update the logical tile position without invoking OnLocationChanged
             _location = new Vector2(
-                (int)(Position.X / Constants.TERRAIN_SCALE),
-                (int)(Position.Y / Constants.TERRAIN_SCALE));
+                Math.Clamp((int)(Position.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1),
+                Math.Clamp((int)(Position.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1));
 
             // Align target angle with current rotation to prevent snapping
             _targetAngle = Angle;
         }
 
         private const float JoystickSpeedLerpSeconds = 0.15f;
+        private const float JoystickInitialSpeedFloor = 0.35f;
+        private const float JoystickInitialSpeedRatio = 0.45f;
+        private const float JoystickEntityBlockRadius = 52f;
+        private static readonly float[] SlideDeflectionAnglesRad =
+        {
+            MathHelper.ToRadians(30f),
+            MathHelper.ToRadians(-30f),
+            MathHelper.ToRadians(60f),
+            MathHelper.ToRadians(-60f),
+            MathHelper.ToRadians(90f),
+            MathHelper.ToRadians(-90f)
+        };
         private float _joystickSpeedMultiplier;
 
         public float ActiveMoveSpeedMultiplier { get; protected set; } = 1f;
 
         /// <summary>
-        /// Moves the walker continuously along a world-space XY direction with separate X/Y wall sliding.
+        /// Moves the walker continuously along a world-space XY direction with obstacle/entity avoidance and wall sliding.
         /// Cancels any active tap-to-move pathfinding to prevent rubber-banding.
         /// </summary>
         public void MoveWithDirection(Vector2 worldDirection, float magnitude, GameTime gameTime, WorldControl world)
@@ -221,58 +239,48 @@ namespace Client.Main.Objects
             if (_currentPath != null && _currentPath.Count > 0)
                 _currentPath.Clear();
             _currentPath = null;
+            _holdPosition = false;
 
             float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
 
             if (!_isJoystickControlled)
             {
-                _joystickSpeedMultiplier = 0f;
+                // Start from a responsive floor so a quick light flick still moves a visible short step,
+                // while preserving the ~0.15s smooth ramp up to full analog speed.
+                float initialFloor = MathF.Max(JoystickInitialSpeedFloor, clampedMagnitude * JoystickInitialSpeedRatio);
+                _joystickSpeedMultiplier = MathF.Min(clampedMagnitude, initialFloor);
+            }
+            else
+            {
+                // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds (~0.15s).
+                float tau = JoystickSpeedLerpSeconds / 3f;
+                float lerpAlpha = deltaTime > 0f ? 1f - MathF.Exp(-deltaTime / tau) : 0f;
+                _joystickSpeedMultiplier = MathHelper.Lerp(_joystickSpeedMultiplier, clampedMagnitude, lerpAlpha);
+                if (MathF.Abs(_joystickSpeedMultiplier - clampedMagnitude) < 0.001f)
+                    _joystickSpeedMultiplier = clampedMagnitude;
             }
 
-            // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds (~0.15s).
-            float tau = JoystickSpeedLerpSeconds / 3f;
-            float lerpAlpha = deltaTime > 0f ? 1f - MathF.Exp(-deltaTime / tau) : 0f;
-            _joystickSpeedMultiplier = MathHelper.Lerp(_joystickSpeedMultiplier, clampedMagnitude, lerpAlpha);
-            if (MathF.Abs(_joystickSpeedMultiplier - clampedMagnitude) < 0.001f)
-                _joystickSpeedMultiplier = clampedMagnitude;
-
             _isJoystickControlled = true;
-            _movementIntent = true;
             ActiveMoveSpeedMultiplier = _joystickSpeedMultiplier;
 
             if (this is PlayerObject player)
                 player.OnPlayerMoved();
 
-            // Smooth facing rotation via _targetAngle interpolation in UpdatePosition.
+            // Always rotate toward push direction, even if completely blocked against a wall/obstacle.
             UpdateFacingFromVector(dir);
 
             if (MoveTargetPosition == Vector3.Zero)
                 MoveTargetPosition = TargetPosition;
 
             float step = MoveSpeed * _joystickSpeedMultiplier * deltaTime;
-
             float curX = MoveTargetPosition.X;
             float curY = MoveTargetPosition.Y;
-            float dx = dir.X * step;
-            float dy = dir.Y * step;
 
-            float nextX = curX;
-            float nextY = curY;
+            bool moved = TryResolveContinuousStep(world, curX, curY, dir, step, out float nextX, out float nextY);
+            _movementIntent = moved;
 
-            // Separate X and Y walkability checks for smooth wall sliding.
-            if (IsWorldPointWalkable(world, curX + dx, curY + dy))
-            {
-                nextX = curX + dx;
-                nextY = curY + dy;
-            }
-            else if (MathF.Abs(dx) > 0.0001f && IsWorldPointWalkable(world, curX + dx, curY))
-            {
-                nextX = curX + dx;
-            }
-            else if (MathF.Abs(dy) > 0.0001f && IsWorldPointWalkable(world, curX, curY + dy))
-            {
-                nextY = curY + dy;
-            }
+            if (!moved)
+                return;
 
             float terrainZ = world.Terrain.RequestTerrainHeight(nextX, nextY);
             UpdateCameraPosition(new Vector3(nextX, nextY, terrainZ));
@@ -289,7 +297,10 @@ namespace Client.Main.Objects
                 var newPos = new Vector2(newTileX, newTileY);
                 _location = newPos;
 
-                if (IsMainWalker && Math.Abs(newTileX - prevTileX) <= 1 && Math.Abs(newTileY - prevTileY) <= 1)
+                if (IsMainWalker &&
+                    MuGame.AppSettings?.OfflineMode != true &&
+                    Math.Abs(newTileX - prevTileX) <= 1 &&
+                    Math.Abs(newTileY - prevTileY) <= 1)
                 {
                     var stepPath = new List<Vector2>(1) { newPos };
                     _ = Task.Run(() => SendWalkPathToServerAsync(stepPath, prevPos));
@@ -297,8 +308,103 @@ namespace Client.Main.Objects
             }
         }
 
+        private bool TryResolveContinuousStep(WorldControl world, float curX, float curY, Vector2 dir, float step, out float nextX, out float nextY)
+        {
+            nextX = curX;
+            nextY = curY;
+
+            if (step <= 0.0001f)
+                return false;
+
+            float dx = dir.X * step;
+            float dy = dir.Y * step;
+
+            // 1. Direct step along desired direction.
+            if (CanStepToWorldPoint(world, curX, curY, curX + dx, curY + dy))
+            {
+                nextX = curX + dx;
+                nextY = curY + dy;
+                return true;
+            }
+
+            // 2. Axis-aligned sliding scaled by projected component so wall-sliding never exceeds push speed.
+            bool tryXFirst = MathF.Abs(dx) >= MathF.Abs(dy);
+            if (tryXFirst)
+            {
+                if (MathF.Abs(dx) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX + dx, curY))
+                {
+                    nextX = curX + dx;
+                    return true;
+                }
+                if (MathF.Abs(dy) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX, curY + dy))
+                {
+                    nextY = curY + dy;
+                    return true;
+                }
+            }
+            else
+            {
+                if (MathF.Abs(dy) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX, curY + dy))
+                {
+                    nextY = curY + dy;
+                    return true;
+                }
+                if (MathF.Abs(dx) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX + dx, curY))
+                {
+                    nextX = curX + dx;
+                    return true;
+                }
+            }
+
+            // 3. Gentle forward deflection around round entities/corners without turning backward.
+            for (int i = 0; i < SlideDeflectionAnglesRad.Length; i++)
+            {
+                float angle = SlideDeflectionAnglesRad[i];
+                float cos = MathF.Cos(angle);
+                float sin = MathF.Sin(angle);
+                var candidateDir = new Vector2(dir.X * cos - dir.Y * sin, dir.X * sin + dir.Y * cos);
+                float dot = Vector2.Dot(candidateDir, dir);
+                if (dot <= 0.05f)
+                    continue;
+
+                float candStep = step * MathF.Max(dot, 0.5f);
+                float candX = curX + candidateDir.X * candStep;
+                float candY = curY + candidateDir.Y * candStep;
+                if (CanStepToWorldPoint(world, curX, curY, candX, candY))
+                {
+                    nextX = candX;
+                    nextY = candY;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool CanStepToWorldPoint(WorldControl world, float curX, float curY, float nextX, float nextY)
+        {
+            if (!IsWorldPointWalkable(world, nextX, nextY))
+                return false;
+
+            // Prevent diagonal corner-cutting across unwalkable terrain tiles.
+            int curTileX = Math.Clamp((int)(curX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            int curTileY = Math.Clamp((int)(curY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            int nextTileX = Math.Clamp((int)(nextX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            int nextTileY = Math.Clamp((int)(nextY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+            if (nextTileX != curTileX && nextTileY != curTileY)
+            {
+                if (!world.IsWalkable(new Vector2(nextTileX, curTileY)) ||
+                    !world.IsWalkable(new Vector2(curTileX, nextTileY)))
+                {
+                    return false;
+                }
+            }
+
+            return !world.IsBlockedByDynamicEntity(this, curX, curY, nextX, nextY, JoystickEntityBlockRadius);
+        }
+
         /// <summary>
-        /// Stops continuous joystick movement cleanly so the walker transitions back to idle animation.
+        /// Stops continuous joystick movement cleanly so the walker stays put with exact facing and enters idle immediately.
         /// </summary>
         public void EndJoystickMovement()
         {
@@ -310,6 +416,7 @@ namespace Client.Main.Objects
 
             _isJoystickControlled = false;
             _movementIntent = false;
+            _holdPosition = true;
 
             float terrainZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? Position.Z;
             MoveTargetPosition = new Vector3(Position.X, Position.Y, terrainZ);
@@ -454,11 +561,14 @@ namespace Client.Main.Objects
                 return;
             }
 
+            // Snapshot dynamic entity blockers on the main thread before dispatching A* to a background thread.
+            HashSet<Vector2> blockedTiles = currentWorld.SnapshotBlockedTiles(this, startPos, targetLocation);
+
             _isPathPending = true;
             _ = Task.Run(() =>
             {
                 List<Vector2> path = usePathfinding
-                    ? Pathfinding.FindPath(startPos, targetLocation, currentWorld)
+                    ? Pathfinding.FindPath(startPos, targetLocation, currentWorld, blockedTiles)
                     : Pathfinding.BuildDirectPath(startPos, targetLocation);
 
                 // If no path was found for a remote object, fall back to a simple
@@ -498,11 +608,25 @@ namespace Client.Main.Objects
                 return;
             }
 
+            bool wasHeldOffCenter = _holdPosition && MoveTargetPosition != Vector3.Zero &&
+                                    Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
+            _holdPosition = false;
+            _isJoystickControlled = false;
+            _joystickSpeedMultiplier = 0f;
+            ActiveMoveSpeedMultiplier = 1f;
+
             _currentPath = new Queue<Vector2>(path);
 
-            UpdateFacingFromVector(path[0] - Location);
+            // When resuming from an off-center stop inside the start tile, advance straight
+            // toward the first path tile instead of walking backward to the start tile center.
+            if (wasHeldOffCenter && _currentPath.Count > 0)
+            {
+                MoveTowards(_currentPath.Dequeue(), null);
+            }
 
-            if (sendToServer && IsMainWalker)
+            UpdateFacingFromVector(path[0] - (wasHeldOffCenter && pathStart.HasValue ? pathStart.Value : Location));
+
+            if (sendToServer && IsMainWalker && MuGame.AppSettings?.OfflineMode != true)
             {
                 var start = pathStart ?? new Vector2((int)Location.X, (int)Location.Y);
                 Task.Run(() => SendWalkPathToServerAsync(path, start));
@@ -570,10 +694,47 @@ namespace Client.Main.Objects
             await net.SendWalkRequestAsync(startX, startY, serverDirs.ToArray());
         }
 
+        /// <summary>
+        /// Smoothly reconciles this walker to an authoritative server position (e.g. ObjectMoved 0x15).
+        /// Large teleports snap immediately; small rejections lerp smoothly without jitter.
+        /// </summary>
+        public void ApplyServerPositionCorrection(byte x, byte y)
+        {
+            var serverTile = new Vector2(x, y);
+            _isPathPending = false;
+            _moveRequestVersion++;
+            _currentPath?.Clear();
+            _currentPath = null;
+            _isJoystickControlled = false;
+            _joystickSpeedMultiplier = 0f;
+            ActiveMoveSpeedMultiplier = 1f;
+            _holdPosition = false;
+
+            float distTiles = Vector2.Distance(Location, serverTile);
+            _location = serverTile;
+
+            if (distTiles > 6f || MoveTargetPosition == Vector3.Zero)
+            {
+                Vector3 snapped = TargetPosition;
+                UpdateCameraPosition(snapped);
+                Position = snapped;
+                _movementIntent = false;
+            }
+            else if (Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f)
+            {
+                _movementIntent = true;
+            }
+            else
+            {
+                _movementIntent = false;
+            }
+        }
+
         // Private Methods
         protected virtual void OnLocationChanged(Vector2 oldLocation, Vector2 newLocation)
         {
             if (oldLocation == newLocation) return;
+            _holdPosition = false;
             _location = new Vector2((int)newLocation.X, (int)newLocation.Y);
 
             if (oldLocation == Vector2.Zero)
@@ -636,42 +797,72 @@ namespace Client.Main.Objects
             if (_isJoystickControlled)
                 return;
 
-            Vector3 targetPosition = TargetPosition;
+            if (_holdPosition && MoveTargetPosition != Vector3.Zero)
+                return;
+
             if (MoveTargetPosition == Vector3.Zero)
             {
-                MoveTargetPosition = targetPosition;
+                _holdPosition = false;
+                MoveTargetPosition = TargetPosition;
                 UpdateCameraPosition(MoveTargetPosition);
                 return;
             }
-
-            Vector3 toTarget = targetPosition - MoveTargetPosition;
-            float distanceSq = toTarget.LengthSquared();
-            if (distanceSq <= 0.01f)
-            {
-                MoveTargetPosition = targetPosition;
-                if (!_isPathPending && (_currentPath == null || _currentPath.Count == 0))
-                    _movementIntent = false;
-                UpdateCameraPosition(MoveTargetPosition);
-                return;
-            }
-
-            float distance = MathF.Sqrt(distanceSq);
-            Vector3 direction = toTarget / distance;
-            UpdateFacingFromVector(new Vector2(direction.X, direction.Y));
 
             float deltaTime = MathF.Min(MathF.Max((float)time.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
-            float moveDistance = MoveSpeed * deltaTime;
+            float remainingDistance = MoveSpeed * deltaTime;
 
-            if (moveDistance >= distance)
+            const int maxWaypointsPerFrame = 8;
+            for (int i = 0; i < maxWaypointsPerFrame; i++)
             {
-                UpdateCameraPosition(targetPosition);
-                if (!_isPathPending && (_currentPath == null || _currentPath.Count == 0))
-                    _movementIntent = false;
+                Vector3 targetPosition = TargetPosition;
+                Vector3 toTarget = targetPosition - MoveTargetPosition;
+                float distanceSq = toTarget.LengthSquared();
+                if (distanceSq <= 0.01f)
+                {
+                    MoveTargetPosition = targetPosition;
+                    if (_currentPath != null && _currentPath.Count > 0)
+                    {
+                        MoveTowards(_currentPath.Dequeue(), time);
+                        continue;
+                    }
+
+                    if (!_isPathPending)
+                        _movementIntent = false;
+                    UpdateCameraPosition(MoveTargetPosition);
+                    return;
+                }
+
+                float distance = MathF.Sqrt(distanceSq);
+                Vector3 direction = toTarget / distance;
+                UpdateFacingFromVector(new Vector2(direction.X, direction.Y));
+
+                if (remainingDistance >= distance)
+                {
+                    MoveTargetPosition = targetPosition;
+                    remainingDistance -= distance;
+
+                    if (_currentPath != null && _currentPath.Count > 0)
+                    {
+                        MoveTowards(_currentPath.Dequeue(), time);
+                        if (remainingDistance <= 0.0001f)
+                        {
+                            UpdateCameraPosition(MoveTargetPosition);
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (!_isPathPending)
+                        _movementIntent = false;
+                    UpdateCameraPosition(MoveTargetPosition);
+                    return;
+                }
+
+                UpdateCameraPosition(MoveTargetPosition + direction * remainingDistance);
+                return;
             }
-            else
-            {
-                UpdateCameraPosition(MoveTargetPosition + direction * moveDistance);
-            }
+
+            UpdateCameraPosition(MoveTargetPosition);
         }
 
         private void UpdateCameraPosition(Vector3 position)
@@ -692,6 +883,7 @@ namespace Client.Main.Objects
 
         private void MoveTowards(Vector2 target, GameTime gameTime)
         {
+            _holdPosition = false;
             Location = target;
 
             if (this is MonsterObject monster)
@@ -800,6 +992,7 @@ namespace Client.Main.Objects
 
         protected bool _movementIntent;
         protected bool _isJoystickControlled;
+        protected bool _holdPosition;
         public bool MovementIntent => _movementIntent;
 
         // protected override void Dispose(bool disposing)
