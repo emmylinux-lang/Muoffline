@@ -143,7 +143,7 @@ namespace Client.Main
                 _graphics.SynchronizeWithVerticalRetrace = true;
                 // Screen size will be configured in Initialize() using GraphicsAdapter
                 IsFixedTimeStep = true;
-                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 30.0);
+                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 60.0);
             }
             else if (OperatingSystem.IsIOS())
             {
@@ -779,7 +779,7 @@ namespace Client.Main
                 Constants.DRAW_BOUNDING_BOXES_INTERACTIVES = !Constants.DRAW_BOUNDING_BOXES_INTERACTIVES;
         }
 
-        public bool IsBatterySaverEnabled { get; private set; } = OperatingSystem.IsAndroid();
+        public bool IsBatterySaverEnabled { get; private set; } = false;
 
         public void SetBatterySaver(bool enabled)
         {
