@@ -98,8 +98,7 @@ namespace Client.Main.Controls.Terrain
                     continue;
 
                 int textureIndex = t;
-                tasks.Add(TextureLoader.Instance.Prepare(path)
-                    .ContinueWith(_ => _terrainData.Textures[textureIndex] = TextureLoader.Instance.GetTexture2D(path)));
+                tasks.Add(LoadTerrainTextureAsync(path, textureIndex));
             }
 
             // Load lightmap or default to white
@@ -119,6 +118,11 @@ namespace Client.Main.Controls.Terrain
             _terrainData.GrassWind = new float[Constants.TERRAIN_SIZE * Constants.TERRAIN_SIZE];
 
             return _terrainData;
+        }
+
+        private async Task LoadTerrainTextureAsync(string path, int textureIndex)
+        {
+            _terrainData.Textures[textureIndex] = await TextureLoader.Instance.PrepareAndGetTexture(path).ConfigureAwait(false);
         }
     }
 }
