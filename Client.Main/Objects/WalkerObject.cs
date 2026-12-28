@@ -102,7 +102,7 @@ namespace Client.Main.Objects
         }
 
         public Vector3 MoveTargetPosition { get; set; }
-        public float MoveSpeed { get; set; } = Constants.MOVE_SPEED;
+        public float MoveSpeed { get; set; } = Constants.MOVE_SPEED * Constants.MOVE_SPEED_MULTIPLIER;
         public bool IsMoving => !(_holdPosition && MoveTargetPosition != Vector3.Zero) &&
                                 Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
         public new ushort NetworkId { get; set; }
@@ -156,6 +156,7 @@ namespace Client.Main.Objects
             _holdPosition = false;
             _isJoystickControlled = false;
             _joystickSpeedMultiplier = 0f;
+            _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
             _cameraFollowInitialized = false;
 
@@ -179,6 +180,7 @@ namespace Client.Main.Objects
             _movementIntent = false;
             _isJoystickControlled = false;
             _joystickSpeedMultiplier = 0f;
+            _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
             // Freeze the object at its current rendered XY position on raw terrain Z
@@ -196,15 +198,18 @@ namespace Client.Main.Objects
             _targetAngle = Angle;
         }
 
-        private const float JoystickSpeedLerpSeconds = 0.08f;
-        private const float JoystickInitialSpeedFloor = 0.55f;
-        private const float JoystickInitialSpeedRatio = 0.65f;
+        private const float JoystickSpeedLerpSeconds = 0.05f;
+        private const float JoystickInitialSpeedFloor = 0.70f;
+        private const float JoystickInitialSpeedRatio = 0.85f;
         private const float JoystickEntityBlockRadius = 52f;
-        private const float CameraFollowSharpness = 24f;
+        private const float MaxCollisionSubStep = 25f; // 0.25 tile max per collision check
+        private const int MaxCollisionSubSteps = 16;
+        private const float CameraFollowSharpness = 32f;
         private const float CameraSnapDistance = 300f;
         private const float HeightLerpSharpness = 25f;
         private Vector3 _smoothedCameraTarget;
         private bool _cameraFollowInitialized;
+        private float _lastRawStickMagnitude;
         private static readonly float[] SlideDeflectionAnglesRad =
         {
             MathHelper.ToRadians(30f),
@@ -239,6 +244,7 @@ namespace Client.Main.Objects
 
             Vector2 dir = worldDirection / MathF.Sqrt(dirLenSq);
             float clampedMagnitude = Math.Clamp(magnitude, 0f, 1f);
+            _lastRawStickMagnitude = clampedMagnitude;
 
             // Cancel any pending/queued tap-to-move pathfinding so joystick never fights old clicks.
             _isPathPending = false;
@@ -252,14 +258,14 @@ namespace Client.Main.Objects
 
             if (!_isJoystickControlled)
             {
-                // Start from a responsive floor so a quick light flick still moves a visible short step,
-                // while preserving the ~0.15s smooth ramp up to full analog speed.
+                // Start from a responsive floor so a quick light flick still moves visibly,
+                // while quickly smoothing up to full analog speed (~50ms / ~3 frames at 60 FPS).
                 float initialFloor = MathF.Max(JoystickInitialSpeedFloor, clampedMagnitude * JoystickInitialSpeedRatio);
                 _joystickSpeedMultiplier = MathF.Min(clampedMagnitude, initialFloor);
             }
             else
             {
-                // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds (~0.15s).
+                // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds.
                 float tau = JoystickSpeedLerpSeconds / 3f;
                 float lerpAlpha = deltaTime > 0f ? 1f - MathF.Exp(-deltaTime / tau) : 0f;
                 _joystickSpeedMultiplier = MathHelper.Lerp(_joystickSpeedMultiplier, clampedMagnitude, lerpAlpha);
@@ -281,11 +287,32 @@ namespace Client.Main.Objects
             if (MoveTargetPosition == Vector3.Zero)
                 MoveTargetPosition = TargetPosition;
 
-            float step = MoveSpeed * _joystickSpeedMultiplier * deltaTime;
+            float totalStep = MoveSpeed * _joystickSpeedMultiplier * deltaTime;
             float curX = MoveTargetPosition.X;
             float curY = MoveTargetPosition.Y;
 
-            bool moved = TryResolveContinuousStep(world, curX, curY, dir, step, out float nextX, out float nextY);
+            bool moved = false;
+            float nextX = curX;
+            float nextY = curY;
+
+            if (totalStep > 0.0001f)
+            {
+                int subSteps = totalStep > MaxCollisionSubStep
+                    ? Math.Min(MaxCollisionSubSteps, (int)MathF.Ceiling(totalStep / MaxCollisionSubStep))
+                    : 1;
+                float subStep = totalStep / subSteps;
+
+                for (int i = 0; i < subSteps; i++)
+                {
+                    if (!TryResolveContinuousStep(world, nextX, nextY, dir, subStep, out float stepX, out float stepY))
+                        break;
+
+                    nextX = stepX;
+                    nextY = stepY;
+                    moved = true;
+                }
+            }
+
             _movementIntent = moved;
 
             if (!moved)
@@ -418,6 +445,7 @@ namespace Client.Main.Objects
         public void EndJoystickMovement()
         {
             _joystickSpeedMultiplier = 0f;
+            _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
             if (!_isJoystickControlled)
@@ -813,7 +841,7 @@ namespace Client.Main.Objects
                         MoveSpeed,
                         AnimationSpeed,
                         ActiveMoveSpeedMultiplier,
-                        _isJoystickControlled ? ActiveMoveSpeedMultiplier : 0f,
+                        _isJoystickControlled ? _lastRawStickMagnitude : 0f,
                         CurrentAction);
                 }
             }

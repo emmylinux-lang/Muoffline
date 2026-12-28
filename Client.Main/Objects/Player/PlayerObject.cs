@@ -1168,7 +1168,7 @@ namespace Client.Main.Objects.Player
         {
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
             float speedRatio = Constants.MOVE_SPEED > 0.001f
-                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.55f, 2.0f)
+                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.55f, 4.0f)
                 : 1f;
 
             AnimationSpeed = BaseAnimationSpeed * speedRatio;
@@ -1951,7 +1951,8 @@ namespace Client.Main.Objects.Player
                 speedUnits = CursedTempleQuicknessSpeedUnits;
             }
 
-            MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
+            float userSpeedMultiplier = IsMainWalker ? Constants.MOVE_SPEED_MULTIPLIER : 1f;
+            MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits) * userSpeedMultiplier;
 
             return _runFrames >= RunActivationFrames;
         }

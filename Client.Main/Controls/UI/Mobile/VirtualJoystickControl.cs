@@ -18,6 +18,7 @@ namespace Client.Main.Controls.UI.Mobile
     {
         private const float DeadZone = 0.13f;
         private const float ReleaseDeadZone = 0.08f;
+        private const float FullSpeedRadius = 0.78f;
         private const float KnobSizeRatio = MobileHudMetrics.JoystickKnobRefDiameter / MobileHudMetrics.JoystickRefDiameter;
 
         private const int BaseTextureSize = 460;
@@ -339,7 +340,7 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
-            float rescaled = (normalizedDist - effectiveDeadZone) / (1f - effectiveDeadZone);
+            float rescaled = (normalizedDist - effectiveDeadZone) / (FullSpeedRadius - effectiveDeadZone);
             Vector2 dir = new Vector2(normX / normalizedDist, normY / normalizedDist);
             Direction = dir * Math.Clamp(rescaled, 0f, 1f);
         }

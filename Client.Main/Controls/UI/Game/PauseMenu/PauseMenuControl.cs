@@ -626,10 +626,12 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
             private readonly PauseMenuControl _owner;
             private readonly List<IOptionRow> _options = new();
             private readonly List<GameControl> _dynamicControls = new();
-            private const int ContentStartY = 175;
+            private const int ContentStartY = 212;
             private const int OptionRowHeight = 26;
             private readonly ButtonControl _closeButton;
             private readonly int _panelWidth;
+            private LabelControl _moveDiagLabel;
+            private double _moveDiagRefreshTimer;
 
             public OptionsPanelControl(PauseMenuControl owner)
             {
@@ -681,6 +683,8 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                     ref categoryX, categoryWidth, categoryHeight, categorySpacing, categoriesPerRow, ref categoryIndex);
                 AddCategoryButton("Performance", () => BuildPerformanceCategory(), categoryStartY,
                     ref categoryX, categoryWidth, categoryHeight, categorySpacing, categoriesPerRow, ref categoryIndex);
+                AddCategoryButton("Di chuyển", () => BuildMovementCategory(), categoryStartY,
+                    ref categoryX, categoryWidth, categoryHeight, categorySpacing, categoriesPerRow, ref categoryIndex);
 
                 _closeButton = new ButtonControl
                 {
@@ -712,6 +716,7 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 }
                 _dynamicControls.Clear();
                 _options.Clear();
+                _moveDiagLabel = null;
             }
 
             private void BuildCategory(string categoryName, CategoryBuilder builder)
@@ -971,6 +976,101 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 });
             }
 
+            private void BuildMovementCategory()
+            {
+                BuildCategory("Di chuyển", (ref int currentY) =>
+                {
+                    AddVolumeControl(
+                        "Tốc độ di chuyển",
+                        () => Constants.MOVE_SPEED_MULTIPLIER,
+                        value =>
+                        {
+                            MuGame.PersistMoveSpeedMultiplier(value);
+                            RefreshOptions();
+                        },
+                        ref currentY,
+                        34,
+                        Constants.MOVE_SPEED_MULTIPLIER_MIN,
+                        Constants.MOVE_SPEED_MULTIPLIER_MAX,
+                        Constants.MOVE_SPEED_MULTIPLIER_STEP,
+                        value => $"{value:F2}x",
+                        snapToStep: true);
+
+                    var hintLabel1 = new LabelControl
+                    {
+                        Text = "Mặc định: 1.50x (4.50 ô/s đi bộ, 5.63 ô/s chạy).",
+                        X = 20,
+                        Y = currentY,
+                        FontSize = 11f,
+                        TextColor = new Color(180, 195, 220)
+                    };
+                    Controls.Add(hintLabel1);
+                    _dynamicControls.Add(hintLabel1);
+                    currentY += 18;
+
+                    var hintLabel2 = new LabelControl
+                    {
+                        Text = "1.00x = chuẩn SourceMain5.2 (3.00 ô/s đi bộ, 3.75 ô/s chạy).",
+                        X = 20,
+                        Y = currentY,
+                        FontSize = 11f,
+                        TextColor = new Color(160, 175, 200)
+                    };
+                    Controls.Add(hintLabel2);
+                    _dynamicControls.Add(hintLabel2);
+                    currentY += 24;
+
+                    var resetButton = new ButtonControl
+                    {
+                        Text = "Đặt lại mặc định (1.50x)",
+                        ControlSize = new Point(220, 28),
+                        ViewSize = new Point(220, 28),
+                        AutoViewSize = false,
+                        X = 20,
+                        Y = currentY,
+                        BackgroundColor = new Color(50, 50, 80, 200),
+                        HoverBackgroundColor = new Color(70, 70, 110, 220),
+                        PressedBackgroundColor = new Color(40, 40, 70, 220),
+                        FontSize = 12f,
+                        TextColor = Color.White
+                    };
+                    resetButton.Click += (s, e) =>
+                    {
+                        MuGame.PersistMoveSpeedMultiplier(Constants.MOVE_SPEED_MULTIPLIER_DEFAULT);
+                        RefreshOptions();
+                    };
+                    Controls.Add(resetButton);
+                    _dynamicControls.Add(resetButton);
+                    currentY += 38;
+
+                    AddOption("Log di chuyển (1s)", () => MovementDiagnostics.Enabled, value =>
+                    {
+                        MovementDiagnostics.Enabled = value;
+                        MovementDiagnostics.Reset();
+                        if (_moveDiagLabel != null)
+                        {
+                            _moveDiagLabel.Text = value
+                                ? "Đang đo... (giữ joystick để xem tốc độ)"
+                                : "Log đang tắt.";
+                        }
+                    }, ref currentY, 32);
+
+                    _moveDiagLabel = new LabelControl
+                    {
+                        Text = MovementDiagnostics.Enabled
+                            ? (string.IsNullOrEmpty(MovementDiagnostics.LastSummaryCompact) ? "Đang đo..." : MovementDiagnostics.LastSummaryCompact)
+                            : "Log đang tắt.",
+                        X = 20,
+                        Y = currentY + 4,
+                        FontSize = 11f,
+                        TextColor = new Color(255, 230, 130)
+                    };
+                    Controls.Add(_moveDiagLabel);
+                    _dynamicControls.Add(_moveDiagLabel);
+                    currentY += 44;
+                });
+            }
+
             private void BuildDisplayCategory()
             {
                 BuildCategory("Display", (ref int currentY) =>
@@ -1159,6 +1259,25 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 currentY += 18;
             }
 
+            public override void Update(GameTime time)
+            {
+                base.Update(time);
+
+                if (!Visible || _moveDiagLabel == null || !MovementDiagnostics.Enabled)
+                    return;
+
+                _moveDiagRefreshTimer += time.ElapsedGameTime.TotalSeconds;
+                if (_moveDiagRefreshTimer >= 0.5)
+                {
+                    _moveDiagRefreshTimer = 0;
+                    if (!string.IsNullOrEmpty(MovementDiagnostics.LastSummaryCompact) &&
+                        !string.Equals(_moveDiagLabel.Text, MovementDiagnostics.LastSummaryCompact, StringComparison.Ordinal))
+                    {
+                        _moveDiagLabel.Text = MovementDiagnostics.LastSummaryCompact;
+                    }
+                }
+            }
+
             public void Refresh()
             {
                 foreach (var option in _options)
@@ -1167,9 +1286,19 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 }
             }
 
-            private void AddVolumeControl(string label, Func<float> getter, Action<float> setter, ref int currentY, int rowHeight, float minValue = 0f, float maxValue = 100f, float step = 5f)
+            private void AddVolumeControl(
+                string label,
+                Func<float> getter,
+                Action<float> setter,
+                ref int currentY,
+                int rowHeight,
+                float minValue = 0f,
+                float maxValue = 100f,
+                float step = 5f,
+                Func<float, string> formatValue = null,
+                bool snapToStep = false)
             {
-                var option = new OptionVolume(label, getter, setter, currentY, _panelWidth, minValue, maxValue, step);
+                var option = new OptionVolume(label, getter, setter, currentY, _panelWidth, minValue, maxValue, step, formatValue, snapToStep);
                 option.AddTo(Controls);
                 option.CollectControls(_dynamicControls);
                 _options.Add(option);
@@ -1257,14 +1386,28 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 private readonly float _minValue;
                 private readonly float _maxValue;
                 private readonly float _step;
+                private readonly Func<float, string> _formatValue;
+                private readonly bool _snapToStep;
 
-                public OptionVolume(string label, Func<float> getter, Action<float> setter, int y, int panelWidth, float minValue = 0f, float maxValue = 100f, float step = 5f)
+                public OptionVolume(
+                    string label,
+                    Func<float> getter,
+                    Action<float> setter,
+                    int y,
+                    int panelWidth,
+                    float minValue = 0f,
+                    float maxValue = 100f,
+                    float step = 5f,
+                    Func<float, string> formatValue = null,
+                    bool snapToStep = false)
                 {
                     _getter = getter;
                     _setter = setter;
                     _minValue = minValue;
                     _maxValue = maxValue;
                     _step = step;
+                    _formatValue = formatValue;
+                    _snapToStep = snapToStep;
 
                     _label = new LabelControl
                     {
@@ -1325,7 +1468,15 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 private void AdjustVolume(float delta)
                 {
                     float value = MathHelper.Clamp(_getter() + delta, _minValue, _maxValue);
-                    value = (float)Math.Round(value);
+                    if (_snapToStep && _step > 0f)
+                    {
+                        float steps = MathF.Round((value - _minValue) / _step);
+                        value = MathHelper.Clamp(_minValue + steps * _step, _minValue, _maxValue);
+                    }
+                    else
+                    {
+                        value = (float)Math.Round(value);
+                    }
                     _setter(value);
                     Refresh();
                 }
@@ -1341,9 +1492,9 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
                 public void Refresh()
                 {
                     float value = MathHelper.Clamp(_getter(), _minValue, _maxValue);
-                    _valueLabel.Text = $"{Math.Round(value)}%";
-                    _minusButton.Enabled = value > _minValue;
-                    _plusButton.Enabled = value < _maxValue;
+                    _valueLabel.Text = _formatValue != null ? _formatValue(value) : $"{Math.Round(value)}%";
+                    _minusButton.Enabled = value > _minValue + 0.0001f;
+                    _plusButton.Enabled = value < _maxValue - 0.0001f;
                 }
 
                 public void CollectControls(List<GameControl> controls)

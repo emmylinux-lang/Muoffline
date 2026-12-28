@@ -421,7 +421,10 @@ namespace Client.Main
                     if (AppSettings.Environment.DeviasSnow != null)
                         AppSettings.Environment.DeviasSnow.Enabled = false;
                 }
-                bootLogger.LogInformation("✅ Configuration loaded. OfflineMode={OfflineMode}", AppSettings.OfflineMode);
+                Constants.MOVE_SPEED_MULTIPLIER = Constants.ClampMoveSpeedMultiplier(AppSettings.MoveSpeedMultiplier);
+                AppSettings.MoveSpeedMultiplier = Constants.MOVE_SPEED_MULTIPLIER;
+                bootLogger.LogInformation("✅ Configuration loaded. OfflineMode={OfflineMode}, MoveSpeedMultiplier={MoveSpeedMultiplier:F2}x",
+                    AppSettings.OfflineMode, Constants.MOVE_SPEED_MULTIPLIER);
 
             // --- Initialize Network Manager ---
             // Needs CharacterState and ScopeManager - create basic instances for now
@@ -1439,6 +1442,39 @@ namespace Client.Main
             catch (Exception ex)
             {
                 logger?.LogWarning(ex, "Failed to persist display settings to disk.");
+            }
+        }
+
+        public static void PersistMoveSpeedMultiplier(float multiplier)
+        {
+            float clamped = Constants.ClampMoveSpeedMultiplier(multiplier);
+            Constants.MOVE_SPEED_MULTIPLIER = clamped;
+            if (AppSettings != null)
+            {
+                AppSettings.MoveSpeedMultiplier = clamped;
+            }
+
+            var logger = AppLoggerFactory?.CreateLogger<MuGame>();
+            try
+            {
+                Directory.CreateDirectory(ConfigDirectory ?? AppContext.BaseDirectory);
+
+                JsonObject root = LoadLocalSettings(logger);
+                if (root["MuOnlineSettings"] is not JsonObject muSettings)
+                {
+                    muSettings = new JsonObject();
+                    root["MuOnlineSettings"] = muSettings;
+                }
+
+                muSettings["MoveSpeedMultiplier"] = Math.Round(clamped, 2);
+
+                var options = new JsonSerializerOptions { WriteIndented = true };
+                File.WriteAllText(LocalSettingsPath, root.ToJsonString(options));
+                logger?.LogInformation("Saved MoveSpeedMultiplier={Multiplier:F2}x to {Path}", clamped, LocalSettingsPath);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to persist MoveSpeedMultiplier to disk.");
             }
         }
 

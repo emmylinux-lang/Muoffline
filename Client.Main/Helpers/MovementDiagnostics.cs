@@ -1,36 +1,80 @@
 #nullable enable
 using System;
+using System.Globalization;
+using System.Text;
 using Client.Main.Controllers;
 using Microsoft.Xna.Framework;
 
 namespace Client.Main.Helpers
 {
     /// <summary>
-    /// Toggleable per-frame movement and camera diagnostic logger.
+    /// Toggleable movement and camera diagnostic logger.
     /// Disabled by default (zero overhead in normal gameplay).
-    /// Enable <see cref="Enabled"/> during device testing to capture dt, position, camera, and delta spikes.
+    /// When <see cref="Enabled"/> is true, emits a 1-second summary line via <see cref="MuGame.DiagnosticLog"/>
+    /// (tiles/sec, joystick magnitude 0-1, average dt, UPS, tile coordinates) without per-frame allocations.
+    /// Set <see cref="PerFrameEnabled"/> to true only when capturing individual frame spikes.
     /// </summary>
     public static class MovementDiagnostics
     {
         /// <summary>
-        /// Set to true to emit per-frame movement/camera diagnostics via <see cref="MuGame.DiagnosticLog"/> (or stdout fallback).
+        /// Set to true to emit 1-second movement telemetry summaries via <see cref="MuGame.DiagnosticLog"/> (or stdout fallback).
         /// </summary>
         public static bool Enabled { get; set; } = false;
 
         /// <summary>
-        /// Minimum frame delta (ms) that flags a timing spike in the diagnostic line.
+        /// Set to true to additionally emit per-frame movement/camera diagnostics (verbose; requires <see cref="Enabled"/>).
+        /// </summary>
+        public static bool PerFrameEnabled { get; set; } = false;
+
+        /// <summary>
+        /// Minimum frame delta (ms) that flags a timing spike in per-frame diagnostic lines.
         /// </summary>
         public static float SpikeThresholdMs { get; set; } = 20f;
+
+        /// <summary>
+        /// Most recent 1-second telemetry summary (updated only when <see cref="Enabled"/> is true).
+        /// </summary>
+        public static string LastSummary { get; private set; } = string.Empty;
+
+        /// <summary>
+        /// Compact two-line telemetry summary formatted to fit inside the Options panel.
+        /// </summary>
+        public static string LastSummaryCompact { get; private set; } = string.Empty;
+
+        private const double SummaryIntervalSeconds = 1.0;
 
         private static bool _hasPrev;
         private static Vector3 _prevPos;
         private static Vector3 _prevCamTarget;
+
+        private static double _windowSeconds;
+        private static double _windowDistUnits;
+        private static double _windowStickSum;
+        private static int _windowStickFrames;
+        private static float _windowStickMax;
+        private static int _windowUpdates;
+        private static double _windowDtMsSum;
+        private static float _windowDtMsMax;
+        private static readonly StringBuilder _sb = new(220);
 
         public static void Reset()
         {
             _hasPrev = false;
             _prevPos = Vector3.Zero;
             _prevCamTarget = Vector3.Zero;
+            ResetWindow();
+        }
+
+        private static void ResetWindow()
+        {
+            _windowSeconds = 0.0;
+            _windowDistUnits = 0.0;
+            _windowStickSum = 0.0;
+            _windowStickFrames = 0;
+            _windowStickMax = 0f;
+            _windowUpdates = 0;
+            _windowDtMsSum = 0.0;
+            _windowDtMsMax = 0f;
         }
 
         public static void RecordFrame(
@@ -41,13 +85,14 @@ namespace Client.Main.Helpers
             float moveSpeed,
             float animSpeed,
             float speedMultiplier,
-            float stickMagnitude,
+            float rawStickMagnitude,
             int currentAction)
         {
             if (!Enabled)
                 return;
 
-            float dtMs = dtSeconds * 1000f;
+            float safeDt = dtSeconds > 0f ? dtSeconds : 0f;
+            float dtMs = safeDt * 1000f;
             Vector3 dPos = _hasPrev ? heroPos - _prevPos : Vector3.Zero;
             Vector3 dCam = _hasPrev ? camTarget - _prevCamTarget : Vector3.Zero;
             _prevPos = heroPos;
@@ -55,26 +100,94 @@ namespace Client.Main.Helpers
             _hasPrev = true;
 
             float dPosXY = MathF.Sqrt(dPos.X * dPos.X + dPos.Y * dPos.Y);
+
+            _windowSeconds += safeDt;
+            _windowDistUnits += dPosXY;
+            _windowUpdates++;
+            _windowDtMsSum += dtMs;
+            if (dtMs > _windowDtMsMax)
+                _windowDtMsMax = dtMs;
+
+            if (rawStickMagnitude > 0.001f)
+            {
+                _windowStickSum += rawStickMagnitude;
+                _windowStickFrames++;
+                if (rawStickMagnitude > _windowStickMax)
+                    _windowStickMax = rawStickMagnitude;
+            }
+
+            if (_windowSeconds >= SummaryIntervalSeconds)
+            {
+                double invWindow = _windowSeconds > 0.0001 ? 1.0 / _windowSeconds : 0.0;
+                double unitsPerSec = _windowDistUnits * invWindow;
+                double tilesPerSec = unitsPerSec / Constants.TERRAIN_SCALE;
+                double avgDtMs = _windowUpdates > 0 ? _windowDtMsSum / _windowUpdates : 0.0;
+                double updatesPerSec = _windowUpdates * invWindow;
+                double avgStick = _windowStickFrames > 0 ? _windowStickSum / _windowStickFrames : 0.0;
+                int tileX = Math.Clamp((int)(heroPos.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+                int tileY = Math.Clamp((int)(heroPos.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+
+                _sb.Clear()
+                    .Append("[MOVE_STAT] tps=").Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append(" (").Append(unitsPerSec.ToString("F0", CultureInfo.InvariantCulture)).Append("u/s)")
+                    .Append(" stick=").Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append(" (max=").Append(_windowStickMax.ToString("F2", CultureInfo.InvariantCulture)).Append(')')
+                    .Append(" dt=").Append(avgDtMs.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append("ms (max=").Append(_windowDtMsMax.ToString("F1", CultureInfo.InvariantCulture)).Append("ms)")
+                    .Append(" ups=").Append(updatesPerSec.ToString("F1", CultureInfo.InvariantCulture))
+                    .Append(" tile=(").Append(tileX).Append(',').Append(tileY).Append(')')
+                    .Append(" spd=").Append(moveSpeed.ToString("F0", CultureInfo.InvariantCulture))
+                    .Append(" mult=").Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture)).Append('x')
+                    .Append(" anim=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture))
+                    .Append(" act=").Append(currentAction);
+
+                string summary = _sb.ToString();
+                LastSummary = summary;
+                _sb.Clear()
+                    .Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture)).Append(" o/s | stick=")
+                    .Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append(" (max ").Append(_windowStickMax.ToString("F2", CultureInfo.InvariantCulture)).Append(") | ")
+                    .Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture)).Append("x\n")
+                    .Append("dt=").Append(avgDtMs.ToString("F1", CultureInfo.InvariantCulture))
+                    .Append("ms | UPS=").Append(updatesPerSec.ToString("F0", CultureInfo.InvariantCulture))
+                    .Append(" | tile=(").Append(tileX).Append(',').Append(tileY).Append(')');
+                LastSummaryCompact = _sb.ToString();
+                Emit(summary);
+                ResetWindow();
+            }
+
+            if (!PerFrameEnabled)
+                return;
+
             float dCamXY = MathF.Sqrt(dCam.X * dCam.X + dCam.Y * dCam.Y);
             float camDiff = MathF.Abs(dPosXY - dCamXY);
 
-            string flags = string.Empty;
+            _sb.Clear()
+                .Append("[MOVE_DIAG] f=").Append(frameIndex)
+                .Append(" dt=").Append(dtMs.ToString("F2", CultureInfo.InvariantCulture)).Append("ms")
+                .Append(" fps=").Append((FPSCounter.Instance.FPS_AVG > 0 ? FPSCounter.Instance.FPS_AVG : FPSCounter.Instance.FPS).ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" ups=").Append((UPSCounter.Instance.UPS_AVG > 0 ? UPSCounter.Instance.UPS_AVG : UPSCounter.Instance.UPS).ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" pos=(").Append(heroPos.X.ToString("F1", CultureInfo.InvariantCulture)).Append(',').Append(heroPos.Y.ToString("F1", CultureInfo.InvariantCulture)).Append(')')
+                .Append(" dPos=").Append(dPosXY.ToString("F2", CultureInfo.InvariantCulture))
+                .Append(" dCam=").Append(dCamXY.ToString("F2", CultureInfo.InvariantCulture))
+                .Append(" spd=").Append(moveSpeed.ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" anim=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" mult=").Append(speedMultiplier.ToString("F2", CultureInfo.InvariantCulture))
+                .Append(" stick=").Append(rawStickMagnitude.ToString("F2", CultureInfo.InvariantCulture))
+                .Append(" act=").Append(currentAction);
+
             if (dtMs > SpikeThresholdMs)
-                flags += " [DT_SPIKE]";
-            if (stickMagnitude > 0.05f && dPosXY < 0.01f)
-                flags += " [STALL]";
+                _sb.Append(" [DT_SPIKE]");
+            if (rawStickMagnitude > 0.05f && dPosXY < 0.01f)
+                _sb.Append(" [STALL]");
             if (camDiff > 1.0f)
-                flags += " [CAM_LAG]";
+                _sb.Append(" [CAM_LAG]");
 
-            double fps = FPSCounter.Instance.FPS_AVG > 0 ? FPSCounter.Instance.FPS_AVG : FPSCounter.Instance.FPS;
-            double ups = UPSCounter.Instance.UPS_AVG > 0 ? UPSCounter.Instance.UPS_AVG : UPSCounter.Instance.UPS;
+            Emit(_sb.ToString());
+        }
 
-            string line =
-                $"[MOVE_DIAG] f={frameIndex} dt={dtMs:F2}ms fps={fps:F1} ups={ups:F1} " +
-                $"pos=({heroPos.X:F2},{heroPos.Y:F2},{heroPos.Z:F2}) dPos=({dPos.X:F2},{dPos.Y:F2},{dPos.Z:F2}|{dPosXY:F2}) " +
-                $"cam=({camTarget.X:F2},{camTarget.Y:F2},{camTarget.Z:F2}) dCam=({dCam.X:F2},{dCam.Y:F2},{dCam.Z:F2}|{dCamXY:F2}) " +
-                $"spd={moveSpeed:F1} anim={animSpeed:F1} mult={speedMultiplier:F2} stick={stickMagnitude:F2} act={currentAction}{flags}";
-
+        private static void Emit(string line)
+        {
             var sink = MuGame.DiagnosticLog;
             if (sink != null)
                 sink(line);
