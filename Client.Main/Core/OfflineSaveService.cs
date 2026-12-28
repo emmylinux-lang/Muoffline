@@ -471,6 +471,23 @@ namespace Client.Main.Core
             data.Character ??= new OfflineCharacterData();
             data.Character.EquippedItems ??= new List<OfflineItemData>();
             data.Character.InventoryItems ??= new List<OfflineItemData>();
+            // Fix legacy offline drops where Bless (13), Soul (14), and Life (16) were saved under group 12 instead of 14.
+            for (int i = 0; i < data.Character.InventoryItems.Count; i++)
+            {
+                var it = data.Character.InventoryItems[i];
+                if (it != null && it.Group == 12 && (it.Number == 13 || it.Number == 14 || it.Number == 16))
+                {
+                    it.Group = 14;
+                    var raw = OfflineItemCodec.EncodeExtended(
+                        it.Group, it.Number, it.Level, it.Durability, it.OptionLevel, it.OptionType,
+                        it.HasLuck, it.HasSkill, it.ExcellentFlags, it.AncientDiscriminator,
+                        it.AncientBonusOption, it.HarmonyOption, it.HasGuardian, it.SocketBonusOption, it.SocketOptions);
+                    it.DataHex = OfflineItemCodec.ToHex(raw);
+                }
+            }
+            Utilities.InventoryGridHelper.RelocateOverlappingOfflineItems(
+                data.Character.InventoryItems,
+                data.Character.InventoryExpansionState);
             data.Character.Skills ??= new List<OfflineSkillData>();
             if (data.Character.Skills.Count == 0)
             {

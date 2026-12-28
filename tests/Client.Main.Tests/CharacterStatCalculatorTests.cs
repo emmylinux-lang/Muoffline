@@ -19,6 +19,7 @@ internal static class Program
         Run("Stat hints exist and match class family", TestStatHintLines);
         Run("Item level damage/defense bonus progression (+0..+15)", TestItemLevelBonus);
         Run("CharacterState.IncrementStat(Agility) triggers AttackSpeedsChanged", TestIncrementStatAgility);
+        InventoryGridTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

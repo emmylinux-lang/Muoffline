@@ -305,66 +305,56 @@ namespace Client.Main.Core
             {
                 if (_rand.Next(2) == 0)
                 {
-                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(GetNextAvailableInventorySlot(c), 3)))
+                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(0, 3)))
                         EmitSystemMessage("Nhặt được Bình Máu (x3).");
+                    else
+                        EmitSystemMessage("Túi đồ đã đầy, không thể nhặt Bình Máu.");
                 }
                 else
                 {
-                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(GetNextAvailableInventorySlot(c))))
+                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(0)))
                         EmitSystemMessage("Nhặt được Short Sword.");
+                    else
+                        EmitSystemMessage("Túi đồ đã đầy, không thể nhặt Short Sword.");
                 }
             }
             else
             {
-                short[] jewelNumbers = { 13, 14, 15, 16 };
-                short jewelNum = jewelNumbers[_rand.Next(jewelNumbers.Length)];
-                var jewelItem = OfflineItemCodec.CreateItem(GetNextAvailableInventorySlot(c), group: 12, number: jewelNum, level: 0, durability: 1);
+                (byte group, short number, string name)[] jewelTemplates =
+                {
+                    (14, 13, "Jewel of Bless"),
+                    (14, 14, "Jewel of Soul"),
+                    (12, 15, "Jewel of Chaos"),
+                    (14, 16, "Jewel of Life")
+                };
+                var jewel = jewelTemplates[_rand.Next(jewelTemplates.Length)];
+                var jewelItem = OfflineItemCodec.CreateItem(0, group: jewel.group, number: jewel.number, level: 0, durability: 1);
                 if (TryAddInventoryItem(c, jewelItem))
-                {
-                    string jewelName = jewelNum switch
-                    {
-                        13 => "Jewel of Bless",
-                        14 => "Jewel of Soul",
-                        15 => "Jewel of Chaos",
-                        16 => "Jewel of Life",
-                        _ => "Jewel"
-                    };
-                    EmitSystemMessage($"Nhặt được {jewelName}.");
-                }
+                    EmitSystemMessage($"Nhặt được {jewel.name}.");
+                else
+                    EmitSystemMessage($"Túi đồ đã đầy, không thể nhặt {jewel.name}.");
             }
-        }
-
-        private byte GetNextAvailableInventorySlot(OfflineCharacterData c)
-        {
-            for (byte slot = OfflineItemCodec.InventoryStartSlot; slot < 64; slot++)
-            {
-                bool occupied = false;
-                if (c.InventoryItems != null)
-                {
-                    for (int i = 0; i < c.InventoryItems.Count; i++)
-                    {
-                        if (c.InventoryItems[i].Slot == slot)
-                        {
-                            occupied = true;
-                            break;
-                        }
-                    }
-                }
-                if (!occupied) return slot;
-            }
-            return OfflineItemCodec.InventoryStartSlot;
         }
 
         private bool TryAddInventoryItem(OfflineCharacterData c, OfflineItemData item)
         {
             if (item == null) return false;
             c.InventoryItems ??= new List<OfflineItemData>();
-            if (c.InventoryItems.Count < 32)
+
+            var (w, h) = Utilities.InventoryGridHelper.GetItemSize(item.Group, item.Number);
+            if (!Utilities.InventoryGridHelper.TryFindFirstFreeSlotOffline(
+                    c.InventoryItems,
+                    w,
+                    h,
+                    c.InventoryExpansionState,
+                    out byte freeSlot))
             {
-                c.InventoryItems.Add(item);
-                return true;
+                return false;
             }
-            return false;
+
+            item.Slot = freeSlot;
+            c.InventoryItems.Add(item);
+            return true;
         }
 
         private void UseHealingPotion(OfflineCharacterData c)
