@@ -434,19 +434,30 @@ namespace Client.Main.Core.Client
         /// <returns>The raw ID of the nearest pickupable item, or <c>null</c> if no items or money are in pickup range.</returns>
         public ushort? FindNearestPickupItemRawId(out bool outOfRange)
         {
+            return FindNearestPickupItemRawId(5.0, null, out outOfRange);
+        }
+
+        /// <summary>
+        /// Finds the raw ID of the nearest pickupable item (Item or Money) in scope matching the optional filter predicate
+        /// within <paramref name="maxRangeTiles"/>. Avoids LINQ allocations for per-frame Helper polling.
+        /// </summary>
+        public ushort? FindNearestPickupItemRawId(double maxRangeTiles, Func<ScopeObject, bool> predicate, out bool outOfRange)
+        {
             outOfRange = false;
             double minDistanceSq = double.MaxValue;
             ScopeObject nearestObject = null;
+            double maxPickupDistanceSq = maxRangeTiles > 0 ? maxRangeTiles * maxRangeTiles : 25.0;
 
-            // Consider both ItemScopeObject and MoneyScopeObject as pickupable items
-            var groundItems = GetScopeItems(ScopeObjectType.Item).Concat(GetScopeItems(ScopeObjectType.Money));
-
-            foreach (var obj in groundItems)
+            foreach (var obj in _objectsInScope.Values)
             {
+                if (obj.ObjectType != ScopeObjectType.Item && obj.ObjectType != ScopeObjectType.Money)
+                    continue;
+
                 if (obj.PositionX == 0 && obj.PositionY == 0)
-                {
-                    continue; // Ignore items with invalid (0,0) position
-                }
+                    continue;
+
+                if (predicate != null && !predicate(obj))
+                    continue;
 
                 double distSq = DistanceSquared(_characterState.PositionX, _characterState.PositionY, obj.PositionX, obj.PositionY);
                 if (distSq < minDistanceSq)
@@ -456,23 +467,17 @@ namespace Client.Main.Core.Client
                 }
             }
 
-            const double maxPickupDistanceSq = 5 * 5; // Example: Maximum pickup distance squared (5 units)
             if (nearestObject != null && minDistanceSq <= maxPickupDistanceSq)
             {
-                _logger.LogInformation("Nearest object found: {Object} at distance squared {DistanceSq}", nearestObject, minDistanceSq);
                 return nearestObject.RawId;
             }
-            else if (nearestObject != null)
+
+            if (nearestObject != null)
             {
-                _logger.LogInformation("Nearest object {Object} is too far away (Distance Squared: {DistanceSq})", nearestObject, minDistanceSq);
                 outOfRange = true;
-                return null;
             }
-            else
-            {
-                _logger.LogInformation("No items or money found nearby.");
-                return null;
-            }
+
+            return null;
         }
 
         /// <summary>

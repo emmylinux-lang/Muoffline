@@ -41,6 +41,8 @@ namespace Client.Main.Core
 
         public bool IsRunning => _isRunning;
         public List<OfflineMonsterInfo> Monsters { get; } = new();
+        public Func<bool> HelperEnabledProvider { get; set; }
+        public Func<Core.Client.MuHelperConfig> HelperConfigProvider { get; set; }
         public event Action<string> SystemMessageEmitted;
         public event Action<byte, byte> EquippedDurabilityChanged;
 
@@ -169,7 +171,13 @@ namespace Client.Main.Core
                         return;
                     }
 
-                    if (c.CurrentHealth < c.MaximumHealth / 2)
+                    var helperActive = HelperEnabledProvider?.Invoke() == true;
+                    var helperCfg = helperActive ? HelperConfigProvider?.Invoke() : null;
+                    int hpThresholdPct = helperCfg != null ? helperCfg.HpThresholdPercent : 50;
+                    bool allowAutoHp = helperCfg == null || helperCfg.AutoPotion;
+
+                    if (allowAutoHp && c.MaximumHealth > 0 &&
+                        (ulong)c.CurrentHealth * 100UL < (ulong)c.MaximumHealth * (ulong)hpThresholdPct)
                     {
                         UseHealingPotion(c);
                     }
@@ -425,9 +433,13 @@ namespace Client.Main.Core
 
         private void ProcessDrop(OfflineCharacterData c, OfflineMonsterInfo monster, int zenDropBonusPercent = 0)
         {
+            var helperCfg = HelperEnabledProvider?.Invoke() == true ? HelperConfigProvider?.Invoke() : null;
             int roll = _rand.Next(100);
             if (roll < 60)
             {
+                if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootZen)
+                    return;
+
                 uint zenAmount = (uint)(500 + monster.MonsterId * 200 + _rand.Next(1000));
                 if (zenDropBonusPercent > 0)
                     zenAmount = (uint)Math.Min(uint.MaxValue, (long)zenAmount + (long)zenAmount * zenDropBonusPercent / 100);
@@ -438,6 +450,9 @@ namespace Client.Main.Core
             {
                 if (_rand.Next(2) == 0)
                 {
+                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.MatchesNameFilter("Healing Potion") && !helperCfg.MatchesNameFilter("Bình Máu"))
+                        return;
+
                     if (TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(0, 3)))
                         EmitSystemMessage("Nhặt được Bình Máu (x3).");
                     else
@@ -445,6 +460,9 @@ namespace Client.Main.Core
                 }
                 else
                 {
+                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.MatchesNameFilter("Short Sword"))
+                        return;
+
                     if (TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(0)))
                         EmitSystemMessage("Nhặt được Short Sword.");
                     else
@@ -461,6 +479,9 @@ namespace Client.Main.Core
                     (14, 16, "Jewel of Life")
                 };
                 var jewel = jewelTemplates[_rand.Next(jewelTemplates.Length)];
+                if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootJewels && !helperCfg.MatchesNameFilter(jewel.name))
+                    return;
+
                 var jewelItem = OfflineItemCodec.CreateItem(0, group: jewel.group, number: jewel.number, level: 0, durability: 1);
                 if (TryAddInventoryItem(c, jewelItem))
                     EmitSystemMessage($"Nhặt được {jewel.name}.");

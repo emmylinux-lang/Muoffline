@@ -103,9 +103,25 @@ namespace Client.Main.Scenes
         private readonly InventoryItem[] _mobileQuickSlotItems = new InventoryItem[4];
         private int _pendingMobileQuickSlotIndex = -1;
         private Core.Client.CharacterState _mobileObservedState;
+        private Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal _mobileHelperSettingsModal;
+        private Core.Client.MuHelperConfig _helperConfig = new();
         private bool _mobileHelperEnabled;
         private double _mobileHelperAttackCooldown;
         private double _mobileHelperPotionCooldown;
+        private double _mobileHelperHealCooldown;
+        private double _mobileHelperLootCooldown;
+        private double _mobileHelperRepairCooldown;
+        private double _mobileHelperPartyCooldown;
+        private double _mobileHelperReturnIdleTimer;
+        private double _mobileHelperLastDamageTime;
+        private double _mobileHelperElapsedSeconds;
+        private Vector2 _mobileHelperOriginLocation;
+        private WorldControl _mobileHelperOriginWorld;
+        private bool _mobileHelperHasOrigin;
+        private int _mobileHelperSkillRotateIndex;
+        private readonly Dictionary<ushort, double> _mobileHelperBuffLastCast = new();
+        private bool _helperRepairZenNotified;
+        private bool _helperRepairLevelNotified;
         private MobileHudControl.DaggerMode _daggerMode = MobileHudControl.DaggerMode.Peace;
         private bool _autoHpEmptyNotified;
         private bool _autoMpEmptyNotified;
@@ -162,8 +178,11 @@ namespace Client.Main.Scenes
                 _main.Interactive = false;
             }
             Controls.Add(_main);
+            _helperConfig = Core.Client.MuHelperConfigStore.Load(_characterInfo.Name, _logger);
             if (MuGame.OfflineWorldService != null)
             {
+                MuGame.OfflineWorldService.HelperEnabledProvider = () => _mobileHelperEnabled;
+                MuGame.OfflineWorldService.HelperConfigProvider = () => _helperConfig;
                 MuGame.OfflineWorldService.SystemMessageEmitted += OnOfflineWorldSystemMessage;
                 MuGame.OfflineWorldService.EquippedDurabilityChanged += OnOfflineEquippedDurabilityChanged;
             }
@@ -352,6 +371,10 @@ namespace Client.Main.Scenes
                 };
                 _mobileInventoryPanel.QuickSlotAssignRequested = OnMobileQuickSlotAssignedFromInventory;
                 Controls.Add(_mobileInventoryPanel);
+
+                _mobileHelperSettingsModal = new Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal();
+                _mobileHelperSettingsModal.SaveRequested += OnMobileHelperSettingsSaved;
+                Controls.Add(_mobileHelperSettingsModal);
             }
 
 
@@ -542,6 +565,7 @@ namespace Client.Main.Scenes
                     _hero.PlayerMoved += _windowCloseController.OnHeroMoved;
                     _hero.PlayerTookDamage += _windowCloseController.OnHeroTookDamage;
                 }
+                _hero.PlayerTookDamage += OnHelperHeroTookDamage;
 
                 // 2. Determine Initial World (Quick)
                 UpdateLoadProgress("Determining initial world...", 0.15f);
@@ -1066,7 +1090,9 @@ namespace Client.Main.Scenes
         }
 
         private bool IsMobileCharacterModalOpen()
-            => _mobileCharacterWindow?.Visible == true || _skillSelectionPanel?.Visible == true;
+            => _mobileCharacterWindow?.Visible == true ||
+               _skillSelectionPanel?.Visible == true ||
+               _mobileHelperSettingsModal?.Visible == true;
 
         private void OnMobileCharacterPressed()
         {
@@ -1077,6 +1103,8 @@ namespace Client.Main.Scenes
                 _mobileMapWarpDropdown.Close();
             if (_mobileInventoryPanel?.Visible == true)
                 _mobileInventoryPanel.HidePanel();
+            if (_mobileHelperSettingsModal?.Visible == true)
+                _mobileHelperSettingsModal.Close();
             if (_mobileCharacterWindow != null)
             {
                 _mobileCharacterWindow.Toggle();
@@ -1764,12 +1792,46 @@ namespace Client.Main.Scenes
 
         private void OnMobileHelperSettingsPressed()
         {
-            if (_pauseMenu == null)
+            SetMouseInputConsumed();
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
+            if (_mobileMapWarpDropdown?.Visible == true)
+                _mobileMapWarpDropdown.Close();
+            if (_mobileInventoryPanel?.Visible == true)
+                _mobileInventoryPanel.HidePanel();
+            if (_mobileCharacterWindow?.Visible == true)
+                _mobileCharacterWindow.HideWindow();
+
+            if (_mobileHelperSettingsModal == null)
+            {
+                _mobileHelperSettingsModal = new Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal();
+                _mobileHelperSettingsModal.SaveRequested += OnMobileHelperSettingsSaved;
+                Controls.Add(_mobileHelperSettingsModal);
+            }
+
+            _mobileHelperSettingsModal.Toggle(_helperConfig);
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private void OnMobileHelperSettingsSaved(Core.Client.MuHelperConfig updated)
+        {
+            if (updated == null)
                 return;
 
-            SetMouseInputConsumed();
-            _pauseMenu.ToggleOptions();
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            _helperConfig = updated.Clone();
+            _helperRepairZenNotified = false;
+            _helperRepairLevelNotified = false;
+            _autoHpEmptyNotified = false;
+            _autoMpEmptyNotified = false;
+
+            string charName = MuGame.Network?.GetCharacterState()?.Name;
+            if (string.IsNullOrWhiteSpace(charName) || charName == "???")
+                charName = _characterInfo.Name;
+
+            bool saved = Core.Client.MuHelperConfigStore.Save(charName, _helperConfig, _logger);
+            ShowMobileNotice(
+                saved ? "Đã lưu cài đặt Helper." : "Đã áp dụng cài đặt Helper (không thể ghi file).",
+                saved ? MobileHudTheme.StatusGood : MobileHudTheme.StatusWarn);
         }
 
         private void OnMobileMapHeaderPressed()
@@ -1960,12 +2022,40 @@ namespace Client.Main.Scenes
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
+        private void OnHelperHeroTookDamage(object sender, EventArgs e)
+        {
+            _mobileHelperLastDamageTime = _mobileHelperElapsedSeconds;
+        }
+
         private void OnMobileHelperPressed()
         {
             SetMouseInputConsumed();
             _mobileHelperEnabled = !_mobileHelperEnabled;
             _mobileHelperAttackCooldown = 0;
             _mobileHelperPotionCooldown = 0;
+            _mobileHelperHealCooldown = 0;
+            _mobileHelperLootCooldown = 0;
+            _mobileHelperRepairCooldown = 0;
+            _mobileHelperPartyCooldown = 0;
+            _mobileHelperReturnIdleTimer = 0;
+            _mobileHelperSkillRotateIndex = 0;
+            _helperRepairZenNotified = false;
+            _helperRepairLevelNotified = false;
+            _autoHpEmptyNotified = false;
+            _autoMpEmptyNotified = false;
+            _mobileHelperBuffLastCast.Clear();
+
+            if (_mobileHelperEnabled && Hero != null)
+            {
+                _mobileHelperOriginLocation = Hero.Location;
+                _mobileHelperOriginWorld = World;
+                _mobileHelperHasOrigin = true;
+            }
+            else
+            {
+                _mobileHelperOriginWorld = null;
+                _mobileHelperHasOrigin = false;
+            }
 
             if (_mobileTopMenu != null)
             {
@@ -1973,43 +2063,546 @@ namespace Client.Main.Scenes
             }
 
             ShowMobileNotice(
-                _mobileHelperEnabled ? "Helper: BẬT (tự đánh & bơm máu)" : "Helper: TẮT",
+                _mobileHelperEnabled ? "Helper: BẬT" : "Helper: TẮT",
                 _mobileHelperEnabled ? new Color(142, 245, 166) : new Color(255, 215, 120));
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
         private void UpdateMobileHelper(GameTime gameTime)
         {
+            double dt = gameTime.ElapsedGameTime.TotalSeconds;
+            _mobileHelperElapsedSeconds += dt;
+
             if (!_mobileHelperEnabled || Hero == null || Hero.IsDead || World == null || World.Status != GameControlStatus.Ready)
                 return;
 
-            double dt = gameTime.ElapsedGameTime.TotalSeconds;
-            if (_mobileHelperAttackCooldown > 0) _mobileHelperAttackCooldown -= dt;
-
-            // Auto use HP potion when HP < 50%.
-            var charState = MuGame.Network?.GetCharacterState();
-            if (_mobileHelperPotionCooldown <= 0 &&
-                charState != null &&
-                charState.MaximumHealth > 0 &&
-                charState.CurrentHealth > 0 &&
-                (ulong)charState.CurrentHealth * 2UL < charState.MaximumHealth)
+            if (!ReferenceEquals(_mobileHelperOriginWorld, World))
             {
-                TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.HealthPotion, charState);
+                _mobileHelperOriginLocation = Hero.Location;
+                _mobileHelperOriginWorld = World;
+                _mobileHelperHasOrigin = true;
+                _mobileHelperReturnIdleTimer = 0;
             }
 
-            // Never auto-attack inside safe zone or fight manual joystick steering.
-            if (Hero.IsInSafeZone() || _virtualJoystick?.IsActive == true || _mobileHelperAttackCooldown > 0)
+            if (_mobileHelperAttackCooldown > 0) _mobileHelperAttackCooldown -= dt;
+            if (_mobileHelperHealCooldown > 0) _mobileHelperHealCooldown -= dt;
+            if (_mobileHelperLootCooldown > 0) _mobileHelperLootCooldown -= dt;
+            if (_mobileHelperRepairCooldown > 0) _mobileHelperRepairCooldown -= dt;
+            if (_mobileHelperPartyCooldown > 0) _mobileHelperPartyCooldown -= dt;
+
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
                 return;
 
-            MonsterObject target = GetValidLockedTarget() ?? FindNearestMonster(float.MaxValue);
-            if (target == null)
+            var cfg = _helperConfig;
+            bool inSafeZone = Hero.IsInSafeZone();
+
+            // 1) Recovery: Auto Potion (real HP/MP inventory consumption using configured thresholds)
+            if (cfg.AutoPotion && _mobileHelperPotionCooldown <= 0)
+            {
+                bool needsHp = charState.MaximumHealth > 0 &&
+                               charState.CurrentHealth > 0 &&
+                               (ulong)charState.CurrentHealth * 100UL < (ulong)charState.MaximumHealth * (ulong)cfg.HpThresholdPercent;
+                if (needsHp)
+                {
+                    if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.HealthPotion, charState))
+                    {
+                        _autoHpEmptyNotified = false;
+                    }
+                    else if (!_autoHpEmptyNotified)
+                    {
+                        _autoHpEmptyNotified = true;
+                        ShowMobileNotice("Đã hết bình máu (Helper).", MobileHudTheme.StatusWarn);
+                    }
+                }
+                else
+                {
+                    bool needsMp = charState.MaximumMana > 0 &&
+                                   (ulong)charState.CurrentMana * 100UL < (ulong)charState.MaximumMana * (ulong)cfg.MpThresholdPercent;
+                    if (needsMp)
+                    {
+                        if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.ManaPotion, charState))
+                        {
+                            _autoMpEmptyNotified = false;
+                        }
+                        else if (!_autoMpEmptyNotified)
+                        {
+                            _autoMpEmptyNotified = true;
+                            ShowMobileNotice("Đã hết bình mana (Helper).", MobileHudTheme.StatusWarn);
+                        }
+                    }
+                }
+            }
+
+            // 2) Loot: Auto Repair (real durability + Zen + Lv50 self-repair rules)
+            if (cfg.AutoRepair && _mobileHelperRepairCooldown <= 0)
+            {
+                _mobileHelperRepairCooldown = 4.0;
+                TryHelperAutoRepair(charState);
+            }
+
+            // 3) Loot: Auto Pickup with range & category/name filters (real ScopeManager + server pickup packet)
+            if (_mobileHelperLootCooldown <= 0 &&
+                (cfg.LootAll || cfg.LootZen || cfg.LootJewels || cfg.LootExcellent || cfg.LootAncient || (cfg.LootByName && cfg.ItemNameFilters.Count > 0)))
+            {
+                if (TryHelperAutoLoot(charState, cfg))
+                {
+                    _mobileHelperLootCooldown = 0.65;
+                }
+                else
+                {
+                    _mobileHelperLootCooldown = 0.35;
+                }
+            }
+
+            // Never cast skills or fight manual joystick steering inside safe zone or while dragging joystick.
+            if (inSafeZone || _virtualJoystick?.IsActive == true)
                 return;
+
+            // 4) Recovery: Self Auto Heal skill (only if actually learned by character)
+            if (cfg.AutoHeal && _mobileHelperHealCooldown <= 0 && charState.MaximumHealth > 0 && charState.CurrentHealth > 0 &&
+                (ulong)charState.CurrentHealth * 100UL < (ulong)charState.MaximumHealth * (ulong)cfg.HealThresholdPercent)
+            {
+                if (TryHelperCastSelfHeal(charState))
+                {
+                    _mobileHelperHealCooldown = 2.0;
+                    return;
+                }
+            }
+
+            // 5) Recovery: Party Mode (real PartyManager data; Heal/Buff only if learned & same map & in range)
+            if (cfg.PartyMode && (cfg.PartyHeal || cfg.PartyBuff) && _mobileHelperPartyCooldown <= 0)
+            {
+                if (TryHelperPartySupport(charState, cfg))
+                {
+                    _mobileHelperPartyCooldown = 2.0;
+                    return;
+                }
+                _mobileHelperPartyCooldown = 1.0;
+            }
+
+            // 6) Hunting: Self Buffs (only real learned buff skills toggled ON in config)
+            if (cfg.EnabledBuffSkillIds != null && cfg.EnabledBuffSkillIds.Count > 0 && _mobileHelperAttackCooldown <= 0)
+            {
+                if (TryHelperCastNextSelfBuff(charState, cfg))
+                {
+                    _mobileHelperAttackCooldown = 0.85;
+                    return;
+                }
+            }
+
+            // 7) Hunting: Target selection (Retaliate mode + Auto Attack + HuntRange)
+            float huntRange = Math.Clamp(cfg.HuntRange, Core.Client.MuHelperConfig.MinRange, Core.Client.MuHelperConfig.MaxRange);
+            MonsterObject target = null;
+
+            if (cfg.RetaliateMode)
+            {
+                target = FindRetaliateMonster(huntRange);
+            }
+
+            if (target == null && cfg.AutoAttack)
+            {
+                var locked = GetValidLockedTarget();
+                if (locked != null && Vector2.Distance(Hero.Location, locked.Location) <= huntRange)
+                {
+                    target = locked;
+                }
+                else
+                {
+                    target = FindNearestMonster(huntRange);
+                }
+            }
+
+            // 8) Recovery: Return to Origin (uses real Hero.MoveTo; never teleports coordinates!)
+            if (target == null)
+            {
+                if (cfg.ReturnToOrigin && _mobileHelperHasOrigin)
+                {
+                    float distFromOrigin = Vector2.Distance(Hero.Location, _mobileHelperOriginLocation);
+                    if (distFromOrigin > 1.5f)
+                    {
+                        _mobileHelperReturnIdleTimer += dt;
+                        if (_mobileHelperReturnIdleTimer >= cfg.ReturnAfterSeconds)
+                        {
+                            _mobileHelperReturnIdleTimer = 0;
+                            if (!Hero.IsMoving)
+                            {
+                                Hero.MoveTo(_mobileHelperOriginLocation);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _mobileHelperReturnIdleTimer = 0;
+                    }
+                }
+                return;
+            }
+
+            _mobileHelperReturnIdleTimer = 0;
+
+            if (_mobileHelperAttackCooldown > 0)
+                return;
+
+            // 9) Execute real configured combat skill rotation or basic attack
+            if (TryHelperExecuteCombatAction(charState, cfg, target))
+            {
+                return;
+            }
 
             float dist = Vector2.Distance(Hero.Location, target.Location);
             float attackRange = Hero.GetAttackRangeTiles();
             Hero.Attack(target);
-            double basicCooldown = Core.Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(charState?.AttackSpeed ?? 0);
+            double basicCooldown = Core.Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(charState.AttackSpeed);
             _mobileHelperAttackCooldown = dist <= attackRange ? basicCooldown : 0.8;
+        }
+
+        private MonsterObject FindRetaliateMonster(float maxRange)
+        {
+            if (World?.Monsters == null || Hero == null)
+                return null;
+
+            var monsters = World.Monsters;
+            float maxDistSq = maxRange * maxRange;
+            float bestDistSq = maxDistSq;
+            MonsterObject retaliateTarget = null;
+            Vector2 heroPos = Hero.Location;
+            ushort heroNetId = Hero.NetworkId;
+            bool recentlyDamaged = (_mobileHelperElapsedSeconds - _mobileHelperLastDamageTime) <= 3.5;
+
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                var m = monsters[i];
+                if (m == null || m.IsDead || m.World != World || !m.Visible)
+                    continue;
+
+                bool isAttackingHero = heroNetId != 0 && m.LastAttackTargetId == heroNetId;
+                float distSq = Vector2.DistanceSquared(heroPos, m.Location);
+                if (distSq > maxDistSq)
+                    continue;
+
+                if (isAttackingHero && distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    retaliateTarget = m;
+                }
+            }
+
+            if (retaliateTarget != null)
+                return retaliateTarget;
+
+            // Fallback right after hero takes damage: retaliate against nearest adjacent monster.
+            if (recentlyDamaged)
+                return FindNearestMonster(Math.Min(maxRange, 4f));
+
+            return null;
+        }
+
+        private bool TryHelperExecuteCombatAction(Core.Client.CharacterState charState, Core.Client.MuHelperConfig cfg, MonsterObject target)
+        {
+            if (_skillController == null || target == null)
+                return false;
+
+            Span<ushort> slotIds = stackalloc ushort[3] { cfg.PrimarySkillId, cfg.SecondarySkill2Id, cfg.SecondarySkill3Id };
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                int idx = (_mobileHelperSkillRotateIndex + attempt) % 3;
+                ushort skillId = slotIds[idx];
+                if (skillId == 0)
+                    continue;
+
+                var entry = FindLearnedSkill(charState, skillId);
+                if (entry == null)
+                    continue;
+
+                ushort mpCost = SkillDatabase.GetSkillManaCost(skillId);
+                ushort agCost = SkillDatabase.GetSkillAGCost(skillId);
+                if (charState.CurrentMana < mpCost || charState.CurrentAbility < agCost)
+                    continue;
+
+                if (_skillController.TryCastSkillForMobile(entry, target))
+                {
+                    _mobileHelperSkillRotateIndex = (idx + 1) % 3;
+                    int delayMs = SkillDatabase.GetSkillCooldown(skillId);
+                    double basicCooldown = Core.Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(charState.AttackSpeed);
+                    _mobileHelperAttackCooldown = Math.Max(basicCooldown, delayMs > 0 ? delayMs / 1000.0 : 0.45);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryHelperCastSelfHeal(Core.Client.CharacterState charState)
+        {
+            if (_skillController == null || Hero == null)
+                return false;
+
+            var healSkill = FindLearnedSkill(charState, 26) ?? FindLearnedSkill(charState, 234);
+            if (healSkill == null)
+                return false;
+
+            ushort mpCost = SkillDatabase.GetSkillManaCost(healSkill.SkillId);
+            if (charState.CurrentMana < mpCost)
+                return false;
+
+            if (healSkill.SkillId == 234)
+                return _skillController.TryCastSkillForMobile(healSkill, null);
+
+            if (MuGame.AppSettings?.OfflineMode == true)
+                return false;
+
+            var svc = MuGame.Network?.GetCharacterService();
+            if (svc == null)
+                return false;
+
+            _ = svc.SendSkillRequestAsync(healSkill.SkillId, Hero.NetworkId);
+            return true;
+        }
+
+        private bool TryHelperPartySupport(Core.Client.CharacterState charState, Core.Client.MuHelperConfig cfg)
+        {
+            if (MuGame.AppSettings?.OfflineMode == true || Hero == null)
+                return false;
+
+            var partyMgr = MuGame.Network?.GetPartyManager();
+            if (partyMgr == null || !partyMgr.IsPartyActive())
+                return false;
+
+            var svc = MuGame.Network?.GetCharacterService();
+            if (svc == null)
+                return false;
+
+            var members = partyMgr.GetPartyMembers();
+            float healThreshold = cfg.HealThresholdPercent / 100f;
+
+            if (cfg.PartyHeal)
+            {
+                var healSkill = FindLearnedSkill(charState, 26);
+                if (healSkill != null && charState.CurrentMana >= SkillDatabase.GetSkillManaCost(26))
+                {
+                    Core.Client.PartyMemberInfo lowest = null;
+                    float lowestPct = healThreshold;
+                    foreach (var m in members)
+                    {
+                        if (m == null || m.Id == charState.Id || m.MapId != charState.MapId || m.MaximumHealth == 0 || m.CurrentHealth == 0)
+                            continue;
+
+                        float dist = Vector2.Distance(Hero.Location, new Vector2(m.PositionX, m.PositionY));
+                        if (dist > 10f)
+                            continue;
+
+                        if (m.HealthPercentage < lowestPct)
+                        {
+                            lowestPct = m.HealthPercentage;
+                            lowest = m;
+                        }
+                    }
+
+                    if (lowest != null)
+                    {
+                        _ = svc.SendSkillRequestAsync(26, lowest.Id);
+                        return true;
+                    }
+                }
+            }
+
+            if (cfg.PartyBuff)
+            {
+                ReadOnlySpan<ushort> partyBuffIds = stackalloc ushort[] { 27, 28, 16 };
+                for (int i = 0; i < partyBuffIds.Length; i++)
+                {
+                    ushort buffId = partyBuffIds[i];
+                    var buffSkill = FindLearnedSkill(charState, buffId);
+                    if (buffSkill == null || charState.CurrentMana < SkillDatabase.GetSkillManaCost(buffId))
+                        continue;
+
+                    if (_mobileHelperBuffLastCast.TryGetValue((ushort)(buffId + 10000), out double lastCast) &&
+                        _mobileHelperElapsedSeconds - lastCast < 45.0)
+                        continue;
+
+                    foreach (var m in members)
+                    {
+                        if (m == null || m.Id == charState.Id || m.MapId != charState.MapId)
+                            continue;
+
+                        float dist = Vector2.Distance(Hero.Location, new Vector2(m.PositionX, m.PositionY));
+                        if (dist > 10f)
+                            continue;
+
+                        _mobileHelperBuffLastCast[(ushort)(buffId + 10000)] = _mobileHelperElapsedSeconds;
+                        _ = svc.SendSkillRequestAsync(buffId, m.Id);
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryHelperCastNextSelfBuff(Core.Client.CharacterState charState, Core.Client.MuHelperConfig cfg)
+        {
+            if (Hero == null || MuGame.AppSettings?.OfflineMode == true)
+                return false;
+
+            var svc = MuGame.Network?.GetCharacterService();
+            if (svc == null)
+                return false;
+
+            for (int i = 0; i < cfg.EnabledBuffSkillIds.Count; i++)
+            {
+                ushort buffSkillId = cfg.EnabledBuffSkillIds[i];
+                var entry = FindLearnedSkill(charState, buffSkillId);
+                if (entry == null)
+                    continue;
+
+                if (Core.Client.MuHelperConfig.TryGetBuffEffectId(buffSkillId, out byte effectId) &&
+                    charState.HasActiveBuff(effectId, charState.Id))
+                {
+                    continue;
+                }
+
+                if (_mobileHelperBuffLastCast.TryGetValue(buffSkillId, out double lastCast) &&
+                    _mobileHelperElapsedSeconds - lastCast < 30.0)
+                {
+                    continue;
+                }
+
+                ushort mpCost = SkillDatabase.GetSkillManaCost(buffSkillId);
+                ushort agCost = SkillDatabase.GetSkillAGCost(buffSkillId);
+                if (charState.CurrentMana < mpCost || charState.CurrentAbility < agCost)
+                    continue;
+
+                _mobileHelperBuffLastCast[buffSkillId] = _mobileHelperElapsedSeconds;
+                _ = svc.SendSkillRequestAsync(buffSkillId, Hero.NetworkId);
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool TryHelperAutoLoot(Core.Client.CharacterState charState, Core.Client.MuHelperConfig cfg)
+        {
+            if (MuGame.AppSettings?.OfflineMode == true)
+                return false; // Offline drops are evaluated directly inside OfflineWorldService.ProcessDrop
+
+            var network = MuGame.Network;
+            var scopeManager = network?.GetScopeManager();
+            var characterService = network?.GetCharacterService();
+            if (scopeManager == null || characterService == null)
+                return false;
+
+            var nearestRawId = scopeManager.FindNearestPickupItemRawId(cfg.LootRange, cfg.MatchesDropFilter, out _);
+            if (!nearestRawId.HasValue)
+                return false;
+
+            ushort maskedId = (ushort)(nearestRawId.Value & 0x7FFF);
+            var scopeObj = scopeManager.GetScopeObjectByMaskedId(maskedId);
+            if (scopeObj == null)
+                return false;
+
+            charState.SetPendingPickupRawId(nearestRawId.Value);
+            if (scopeObj is Core.Models.ItemScopeObject itemScope)
+            {
+                charState.StashPickedItem(itemScope.ItemData.ToArray());
+            }
+
+            ushort rawIdToPick = nearestRawId.Value;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await characterService.SendPickupItemRequestAsync(rawIdToPick, network.TargetVersion);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "Helper auto-loot pickup failed for RawId {RawId:X4}", rawIdToPick);
+                }
+            });
+            return true;
+        }
+
+        private void TryHelperAutoRepair(Core.Client.CharacterState charState)
+        {
+            if (charState == null)
+                return;
+
+            // Match MU's InventoryControl._repairEnableLevel = 50 requirement for self-repair.
+            if (charState.Level < 50)
+            {
+                if (!_helperRepairLevelNotified)
+                {
+                    _helperRepairLevelNotified = true;
+                    ShowMobileNotice("Tự sửa đồ yêu cầu cấp 50 trở lên.", MobileHudTheme.StatusWarn);
+                }
+                return;
+            }
+
+            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
+            var svc = isOffline ? null : MuGame.Network?.GetCharacterService();
+            if (!isOffline && svc == null)
+                return;
+
+            foreach (var kv in charState.GetInventoryItems())
+            {
+                byte slot = kv.Key;
+                byte[] raw = kv.Value;
+                if (raw == null || raw.Length == 0)
+                    continue;
+
+                var def = ItemDatabase.GetItemDefinition(raw);
+                if (def == null)
+                    continue;
+
+                var details = ItemDatabase.ParseItemDetails(raw);
+                byte curDur = ItemDatabase.GetItemDurability(raw);
+                var item = new InventoryItem(def, Point.Zero, raw, curDur, details.Level);
+                if (!Core.Utilities.ItemPriceCalculator.IsRepairable(item))
+                    continue;
+
+                int maxDur = Client.Main.Controls.UI.Game.Common.ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
+                if (maxDur <= 0 || curDur > maxDur / 2)
+                    continue;
+
+                int cost = Math.Max(1, Core.Utilities.ItemPriceCalculator.CalculateRepairPrice(item, npcDiscount: false));
+                if (charState.InventoryZen < (uint)cost)
+                {
+                    if (!_helperRepairZenNotified)
+                    {
+                        _helperRepairZenNotified = true;
+                        ShowMobileNotice($"Không đủ Zen để tự sửa {def.Name} ({cost:N0} Zen).", MobileHudTheme.StatusWarn);
+                    }
+                    return;
+                }
+
+                _helperRepairZenNotified = false;
+                if (isOffline)
+                {
+                    if (Core.Utilities.ItemPriceCalculator.TryRepairItemOffline(charState, slot, isSelfRepair: true, out _, out string msg))
+                    {
+                        MuGame.OfflineSaveService?.RequestAutoSave(charState);
+                        ShowMobileNotice(msg, MobileHudTheme.StatusGood);
+                    }
+                }
+                else
+                {
+                    _ = svc.SendRepairItemRequestAsync(slot, isSelfRepair: true);
+                }
+                return; // Repair one item per cooldown cycle
+            }
+        }
+
+        private static Core.Client.SkillEntryState FindLearnedSkill(Core.Client.CharacterState charState, ushort skillId)
+        {
+            if (charState == null || skillId == 0)
+                return null;
+
+            foreach (var s in charState.GetSkills())
+            {
+                if (s != null && s.SkillId == skillId)
+                    return s;
+            }
+            return null;
         }
 
         private void UpdateAutoPotions(GameTime gameTime)
@@ -2028,9 +2621,12 @@ namespace Client.Main.Scenes
             if (charState == null)
                 return;
 
+            int hpPct = _helperConfig?.HpThresholdPercent ?? 50;
+            int mpPct = _helperConfig?.MpThresholdPercent ?? 30;
+
             bool needsHp = charState.MaximumHealth > 0 &&
                            charState.CurrentHealth > 0 &&
-                           (ulong)charState.CurrentHealth * 2UL < charState.MaximumHealth;
+                           (ulong)charState.CurrentHealth * 100UL < (ulong)charState.MaximumHealth * (ulong)hpPct;
             if (needsHp)
             {
                 if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.HealthPotion, charState))
@@ -2047,7 +2643,7 @@ namespace Client.Main.Scenes
             }
 
             bool needsMp = charState.MaximumMana > 0 &&
-                           (ulong)charState.CurrentMana * 10UL < (ulong)charState.MaximumMana * 3UL;
+                           (ulong)charState.CurrentMana * 100UL < (ulong)charState.MaximumMana * (ulong)mpPct;
             if (needsMp)
             {
                 if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.ManaPotion, charState))
@@ -2088,6 +2684,8 @@ namespace Client.Main.Scenes
             {
                 if (_mobileCharacterWindow?.Visible == true)
                     _mobileCharacterWindow.HideWindow();
+                if (_mobileHelperSettingsModal?.Visible == true)
+                    _mobileHelperSettingsModal.Close();
                 if (_mobileMapWarpDropdown?.Visible == true)
                     _mobileMapWarpDropdown.Close();
                 _mobileInventoryPanel.Toggle();
@@ -2368,6 +2966,8 @@ namespace Client.Main.Scenes
         {
             if (MuGame.OfflineWorldService != null)
             {
+                MuGame.OfflineWorldService.HelperEnabledProvider = null;
+                MuGame.OfflineWorldService.HelperConfigProvider = null;
                 MuGame.OfflineWorldService.SystemMessageEmitted -= OnOfflineWorldSystemMessage;
                 MuGame.OfflineWorldService.EquippedDurabilityChanged -= OnOfflineEquippedDurabilityChanged;
             }
@@ -2382,6 +2982,11 @@ namespace Client.Main.Scenes
                     _hero.PlayerMoved -= _windowCloseController.OnHeroMoved;
                     _hero.PlayerTookDamage -= _windowCloseController.OnHeroTookDamage;
                 }
+                _hero.PlayerTookDamage -= OnHelperHeroTookDamage;
+            }
+            if (_mobileHelperSettingsModal != null)
+            {
+                _mobileHelperSettingsModal.SaveRequested -= OnMobileHelperSettingsSaved;
             }
             if (_mobileObservedState != null)
             {

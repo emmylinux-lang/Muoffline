@@ -213,6 +213,13 @@ namespace Client.Main.Controls.UI.Game.Skills
             _iconCacheDevice = gd;
         }
 
+        internal static Texture2D GetSkillIcon(GraphicsDevice gd, ushort skillId, ushort magicIcon, SkillType type)
+        {
+            EnsureCache(gd);
+            int key = BuildIconKey(skillId, magicIcon, type);
+            return GetOrCreateSkillIcon(gd, key, skillId, magicIcon, type);
+        }
+
         private static Texture2D GetOrCreateSkillIcon(GraphicsDevice gd, int key, ushort skillId, ushort magicIcon, SkillType type)
         {
             if (_skillIconCache.TryGetValue(key, out var existing) && existing != null && !existing.IsDisposed)
