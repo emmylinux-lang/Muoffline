@@ -90,8 +90,11 @@ namespace Client.Main.Objects.Player
         // Movement speed/run state (single source of truth in MovementSpeedConfig)
         private const float BaseAnimationSpeed = MovementSpeedConfig.ReferenceFps;
         private float _runFrames;
+        private float _continuousMoveSeconds;
+        private bool _isCurrentlyRunning;
         private int _lastSpeedUpdateFrame = -1;
-        private const float FenrirRunDelayFrames = 20f;
+        private const float RunActivationFrames = MovementSpeedConfig.RunActivationFrames;
+        private const float FenrirRunDelayFrames = MovementSpeedConfig.FenrirRunDelayFrames;
         private const float BaseWalkSpeedUnits = MovementSpeedConfig.WalkSpeedUnits;
         private const float BaseRunSpeedUnits = MovementSpeedConfig.RunSpeedUnits;
         private const float WingFastSpeedUnits = MovementSpeedConfig.WingFastSpeedUnits;
@@ -101,6 +104,16 @@ namespace Client.Main.Objects.Player
         private const float FenrirSpeedNormal = MovementSpeedConfig.FenrirSpeedNormalUnits;
         private const float FenrirSpeedExcellent = MovementSpeedConfig.FenrirSpeedExcellentUnits;
         private const float CursedTempleQuicknessSpeedUnits = MovementSpeedConfig.CursedTempleQuicknessSpeedUnits;
+
+        protected override bool IsCurrentlyRunning => _isCurrentlyRunning;
+        protected override float ContinuousMoveSeconds => _continuousMoveSeconds;
+
+        protected override void OnMovementStateReset()
+        {
+            _runFrames = 0f;
+            _continuousMoveSeconds = 0f;
+            _isCurrentlyRunning = false;
+        }
 
         private const float NpcInteractionRangeTiles = 4f;
         private const int NpcApproachSearchRadius = 6;
@@ -1848,10 +1861,12 @@ namespace Client.Main.Objects.Player
 
             GetEquipmentLevels(out int bootsLevel, out int glovesLevel);
             bool useGlovesForRun = IsUnderwaterRunMap(world.WorldIndex);
-            bool hasRunItem = useGlovesForRun ? glovesLevel >= 5 : bootsLevel >= 5;
+            bool hasRunItem = useGlovesForRun
+                ? glovesLevel >= MovementSpeedConfig.RunningGearMinLevel
+                : bootsLevel >= MovementSpeedConfig.RunningGearMinLevel;
 
-            // Match OpenMU server running-gear rules in online mode so characters without run gear don't rubber-band.
-            // Offline mode uses the same MovementSpeedConfig constants and runs immediately outside safe zones.
+            // Match OpenMU / MU 5.2 running-gear rules in online mode so characters without run gear don't rubber-band.
+            // Offline mode uses the same MovementSpeedConfig constants and exact 40-tick (1.60s) walk->run timer.
             bool isOfflineMode = MuGame.AppSettings?.OfflineMode != false;
             bool hasOnlineRunAccess =
                 IsMagicGladiatorClass(CharacterClass) ||
@@ -1859,52 +1874,80 @@ namespace Client.Main.Objects.Player
                 IsRageFighterClass(CharacterClass) ||
                 hasRunItem ||
                 hasFenrir;
-            bool allowFieldRun = isOfflineMode || hasOnlineRunAccess;
+            bool allowFieldRun = (isOfflineMode && MovementSpeedConfig.OfflineAllowRunWithoutGear) || hasOnlineRunAccess;
 
             float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
-            bool shouldAdvanceRunFrames = _lastSpeedUpdateFrame != MuGame.FrameIndex;
+            bool shouldAdvance = _lastSpeedUpdateFrame != MuGame.FrameIndex;
             _lastSpeedUpdateFrame = MuGame.FrameIndex;
 
-            // Keep _runFrames solely for Fenrir's original stage 1->2->normal acceleration curve.
-            if (!isAboutToMove || isInSafeZone || !hasFenrir)
+            // Reset conditions matching MU 5.2 (ZzzCharacter.cpp:192,399-400,11492):
+            // stop moving, enter safe zone, one-shot action (skill/attack/hit), death, or map change (OnWorldChanged).
+            // Changing direction while continuously moving does NOT reset _runFrames.
+            bool canAccumulateMove = isAboutToMove && !IsOneShotPlaying && this.IsAlive();
+            if (!canAccumulateMove)
+            {
+                _continuousMoveSeconds = 0f;
+                _runFrames = 0f;
+            }
+            else if (shouldAdvance)
+            {
+                _continuousMoveSeconds += dtClamped;
+                if (isInSafeZone)
+                {
+                    _runFrames = 0f;
+                }
+                else if (allowFieldRun || hasFenrir)
+                {
+                    _runFrames = MathF.Min(_runFrames + dtClamped * MovementSpeedConfig.ReferenceFps, RunActivationFrames);
+                }
+                else
+                {
+                    _runFrames = 0f;
+                }
+            }
+            else if (isInSafeZone)
             {
                 _runFrames = 0f;
             }
-            else if (shouldAdvanceRunFrames && _runFrames < FenrirRunDelayFrames)
+
+            // Original MU 5.2 (ZzzCharacter.cpp:6292,6303,6308,6323,6339): mounts/wings/Chaos Castle/Quickness jump to Run=40.
+            bool instantRun = !isInSafeZone && canAccumulateMove &&
+                (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle || HasActiveBuff(BuffCursedTempleQuickness));
+            if (instantRun)
             {
-                _runFrames = MathF.Min(_runFrames + dtClamped * MovementSpeedConfig.ReferenceFps, FenrirRunDelayFrames);
+                _runFrames = RunActivationFrames;
             }
 
             bool isRunning;
             float speedUnits;
             if (isInSafeZone)
             {
-                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: true, allowFieldRun: false, out isRunning);
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: true, allowFieldRun: false, runFrames: 0f, out isRunning);
             }
             else if (inChaosCastle)
             {
                 speedUnits = BaseRunSpeedUnits;
-                isRunning = true;
+                isRunning = canAccumulateMove;
             }
             else if (hasFenrir)
             {
                 speedUnits = GetFenrirSpeedUnits();
-                isRunning = true;
+                isRunning = canAccumulateMove && _runFrames >= FenrirRunDelayFrames;
             }
             else if (hasDarkHorse)
             {
                 speedUnits = DarkHorseSpeedUnits;
-                isRunning = true;
+                isRunning = canAccumulateMove;
             }
             else if (hasWings || hasUniriaOrDino)
             {
                 speedUnits = HasFastWingEquipped() ? WingFastSpeedUnits : BaseRunSpeedUnits;
-                isRunning = true;
+                isRunning = canAccumulateMove;
             }
             else
             {
-                // Fixed zone speed: no ramp or analog blend between walk and run.
-                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: false, allowFieldRun, out isRunning);
+                // Original MU 5.2 walk->run: speed (12 -> 15) and animation (WALK -> RUN) switch together at Run >= 40 (1.60s).
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: false, allowFieldRun, _runFrames, out isRunning);
             }
 
             if (HasActiveBuff(DebuffFreeze))
@@ -1919,9 +1962,10 @@ namespace Client.Main.Objects.Player
             if (HasActiveBuff(BuffCursedTempleQuickness))
             {
                 speedUnits = CursedTempleQuicknessSpeedUnits;
-                isRunning = !isInSafeZone;
+                isRunning = !isInSafeZone && canAccumulateMove;
             }
 
+            _isCurrentlyRunning = isRunning;
             float userSpeedMultiplier = IsMainWalker ? Constants.MOVE_SPEED_MULTIPLIER : 1f;
             MoveSpeed = MovementSpeedConfig.UnitsToWorldSpeed(speedUnits, userSpeedMultiplier);
 

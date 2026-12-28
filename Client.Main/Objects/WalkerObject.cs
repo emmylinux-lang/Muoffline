@@ -432,6 +432,7 @@ namespace Client.Main.Objects
             _isJoystickControlled = false;
             _movementIntent = false;
             _holdPosition = true;
+            OnMovementStateReset();
 
             float terrainZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? Position.Z;
             MoveTargetPosition = new Vector3(Position.X, Position.Y, terrainZ);
@@ -822,7 +823,9 @@ namespace Client.Main.Objects
                         ActiveMoveSpeedMultiplier,
                         _isJoystickControlled ? _lastRawStickMagnitude : 0f,
                         CurrentAction,
-                        isInSafeZone);
+                        isInSafeZone,
+                        IsCurrentlyRunning,
+                        ContinuousMoveSeconds);
                 }
             }
         }
@@ -1060,9 +1063,20 @@ namespace Client.Main.Objects
         //     base.Dispose(disposing);
         // }
 
+        protected virtual bool IsCurrentlyRunning => false;
+        protected virtual float ContinuousMoveSeconds => 0f;
+
+        /// <summary>
+        /// Hook for derived walkers to reset walk-to-run timers when stopping, changing map, or entering safe zone.
+        /// </summary>
+        protected virtual void OnMovementStateReset()
+        {
+        }
+
         protected override void OnWorldChanged(WorldControl newWorld, WorldControl prevWorld)
         {
             base.OnWorldChanged(newWorld, prevWorld);
+            OnMovementStateReset();
             UpdateCameraPosition(Position, snapCamera: true);
             UpdatePosition(new GameTime());
         }

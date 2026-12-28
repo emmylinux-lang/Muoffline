@@ -87,7 +87,9 @@ namespace Client.Main.Helpers
             float speedMultiplier,
             float rawStickMagnitude,
             int currentAction,
-            bool isInSafeZone = false)
+            bool isInSafeZone = false,
+            bool isRunning = false,
+            float continuousMoveSeconds = 0f)
         {
             if (!Enabled)
                 return;
@@ -135,6 +137,7 @@ namespace Client.Main.Helpers
                 int tileX = Math.Clamp((int)(heroPos.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
                 int tileY = Math.Clamp((int)(heroPos.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
                 string zoneTag = isInSafeZone ? "SAFE" : "FIELD";
+                string modeTag = isRunning ? "RUN" : "WALK";
                 string animName = Enum.IsDefined(typeof(Client.Main.Models.PlayerAction), currentAction)
                     ? ((Client.Main.Models.PlayerAction)currentAction).ToString()
                     : currentAction.ToString(CultureInfo.InvariantCulture);
@@ -143,6 +146,8 @@ namespace Client.Main.Helpers
                     .Append("[MOVE_STAT] tps=").Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture))
                     .Append(" (").Append(unitsPerSec.ToString("F0", CultureInfo.InvariantCulture)).Append("u/s)")
                     .Append(" zone=").Append(zoneTag)
+                    .Append(" mode=").Append(modeTag)
+                    .Append(" cont=").Append(continuousMoveSeconds.ToString("F2", CultureInfo.InvariantCulture)).Append('s')
                     .Append(" stick=").Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
                     .Append(" (max=").Append(_windowStickMax.ToString("F2", CultureInfo.InvariantCulture)).Append(')')
                     .Append(" anim=").Append(animName).Append('(').Append(currentAction).Append(')')
@@ -158,10 +163,12 @@ namespace Client.Main.Helpers
                 LastSummary = summary;
                 _sb.Clear()
                     .Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture)).Append(" o/s | ")
-                    .Append(isInSafeZone ? "Trong thanh" : "Ngoai thanh").Append(" | stick=")
-                    .Append(avgStick.ToString("F2", CultureInfo.InvariantCulture)).Append('\n')
-                    .Append(animName).Append(" | ").Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture))
-                    .Append("x | tile=(").Append(tileX).Append(',').Append(tileY).Append(')');
+                    .Append(isInSafeZone ? "Trong thanh" : "Ngoai thanh").Append(" | ")
+                    .Append(isRunning ? "CHAY" : "DI BO").Append(" (")
+                    .Append(continuousMoveSeconds.ToString("F1", CultureInfo.InvariantCulture)).Append("s)\n")
+                    .Append("stick=").Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append(" | ").Append(animName)
+                    .Append(" | tile=(").Append(tileX).Append(',').Append(tileY).Append(')');
                 LastSummaryCompact = _sb.ToString();
                 Emit(summary);
                 ResetWindow();
@@ -179,6 +186,8 @@ namespace Client.Main.Helpers
                 .Append(" fps=").Append((FPSCounter.Instance.FPS_AVG > 0 ? FPSCounter.Instance.FPS_AVG : FPSCounter.Instance.FPS).ToString("F1", CultureInfo.InvariantCulture))
                 .Append(" ups=").Append((UPSCounter.Instance.UPS_AVG > 0 ? UPSCounter.Instance.UPS_AVG : UPSCounter.Instance.UPS).ToString("F1", CultureInfo.InvariantCulture))
                 .Append(" zone=").Append(isInSafeZone ? "SAFE" : "FIELD")
+                .Append(" mode=").Append(isRunning ? "RUN" : "WALK")
+                .Append(" cont=").Append(continuousMoveSeconds.ToString("F2", CultureInfo.InvariantCulture)).Append('s')
                 .Append(" pos=(").Append(heroPos.X.ToString("F1", CultureInfo.InvariantCulture)).Append(',').Append(heroPos.Y.ToString("F1", CultureInfo.InvariantCulture)).Append(')')
                 .Append(" dPos=").Append(dPosXY.ToString("F2", CultureInfo.InvariantCulture))
                 .Append(" dCam=").Append(dCamXY.ToString("F2", CultureInfo.InvariantCulture))

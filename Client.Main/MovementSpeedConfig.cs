@@ -26,9 +26,26 @@ namespace Client.Main
     ///      IcedMovementSpeedFactor = 0.5f, ColdMovementSpeedFactor = 0.33f.
     ///    - src/GameLogic/PlugIns/WalkSpeedValidator.cs:
     ///      NormalStepDelayMs = 300.0 (reference scaling constant for anti-cheat margins, NOT actual step delay).
-    /// 3. Original MU client (ZzzCharacter.cpp @ 0x00453920 CharacterMoveSpeed & 0x004539C0 MoveCharacterPosition):
-    ///    - Fixed 25 FPS tick: 12.f walk (3.00 tiles/s), 15.f run (3.75 tiles/s), 16.f wing 789 (4.00 tiles/s).
-    ///    - Euclidean velocity rotated from (0, -Speed, 0) so straight and diagonal have identical speed.
+    /// 3. Original MU client (Season 5.2 &amp; 0.97d):
+    ///    - bhrama-br/MuOnline-Cliente-5.2/source/ZzzCharacter.cpp:
+    ///      * Line 192 (SetPlayerStop): c->Run = 0 (resets on stop / end of path / finished one-shot action).
+    ///      * Line 399-400 (SetPlayerWalk): if (c->SafeZone) c->Run = 0.
+    ///      * Line 415-436 (SetPlayerWalk): while (!c->SafeZone &amp;&amp; c->Run &lt; 40) c->Run += FPS_ANIMATION_FACTOR.
+    ///        Changing direction while moving does NOT reset c->Run.
+    ///      * Line 417-428: eligible for run = MG (CLASS_DARK), DL (CLASS_DARK_LORD), boots &gt;= +5 (normal maps),
+    ///        gloves &gt;= +5 (Atlans / Hellas / Doppelganger3), Fenrir (MODEL_HELPER+37).
+    ///      * Line 498 &amp; source/_define.h:522: #define FENRIR_RUN_DELAY 20 (0.80s at 25 FPS).
+    ///      * Line 562-585 (SetPlayerWalk): switches animation WALK -&gt; RUN at c->Run &gt;= 40.
+    ///      * Line 6292/6303/6308/6323/6339: Dark Horse, Wings, Uniria/Dino, Chaos Castle, Quickness set c->Run = 40.
+    ///      * Line 6314-6317 (CharacterMoveSpeed): c->Run &lt; 40 =&gt; 12 (3.00 tiles/s); else 15 (3.75 tiles/s).
+    ///      * Line 11492 (character init): c->Run = 0.
+    ///    - GDAcode/MU-0.97d-Full/Source/Client/Main/src/ZzzCharacter.cpp:
+    ///      * Line 277 (SetPlayerStop), Line 399-418 (SetPlayerWalk), Line 4079-4086 (CharacterMoveSpeed).
+    ///      * Line 4106-4123 (MoveCharacterPosition): rotates (0, -Speed, 0) so straight &amp; diagonal share identical speed.
+    ///
+    /// Note on reference video estimate (~2.3 tiles/s vs 3.00/3.75 tiles/s):
+    /// No verified MU 5.2, MU 0.97d, or OpenMU source defines 2.3 tiles/s; exact original constants
+    /// (12 walk = 3.00 tiles/s, 15 run = 3.75 tiles/s, 40 ticks = 1.60s) are preserved here.
     /// </summary>
     public static class MovementSpeedConfig
     {
@@ -37,6 +54,31 @@ namespace Client.Main
 
         /// <summary>Milliseconds per reference logic tick (1000 / 25 = 40 ms).</summary>
         public const float ReferenceFrameTimeMs = 1000f / ReferenceFps;
+
+        /// <summary>
+        /// Continuous movement ticks (at 25 FPS) required outside safe zone before switching walk -&gt; run.
+        /// Source: MU 5.2 ZzzCharacter.cpp:415,562,6314; MU 0.97d ZzzCharacter.cpp:402,4079 (40 ticks = 1.60s).
+        /// </summary>
+        public const float RunActivationFrames = 40f;
+
+        /// <summary>Continuous movement seconds required before switching walk -&gt; run (40 / 25 = 1.60s).</summary>
+        public const float RunActivationSeconds = RunActivationFrames / ReferenceFps;
+
+        /// <summary>
+        /// Continuous movement ticks (at 25 FPS) for Fenrir walk -&gt; run transition.
+        /// Source: MU 5.2 _define.h:522 &amp; ZzzCharacter.cpp:498,6278,6280 (20 ticks = 0.80s).
+        /// </summary>
+        public const float FenrirRunDelayFrames = 20f;
+
+        /// <summary>Minimum boots (ground) or gloves (underwater) item level to unlock running. Source: OpenMU MovementSpeedConstants.cs:14, MU 5.2 ZzzCharacter.cpp:418,421.</summary>
+        public const int RunningGearMinLevel = 5;
+
+        /// <summary>
+        /// TODO(gameplay-decision): In original MU 5.2 / OpenMU, only MG, DL, RF, boots+5 (ground), gloves+5 (underwater),
+        /// or mounts/wings can transition walk -&gt; run. Set false to strictly enforce gear checks in offline mode too.
+        /// Online mode ALWAYS enforces gear checks to match OpenMU and prevent rubber-banding.
+        /// </summary>
+        public const bool OfflineAllowRunWithoutGear = true;
 
         /// <summary>Safe zone / walk speed in MU client units per 25 FPS tick (3.00 tiles/s, 333.33 ms/tile).</summary>
         public const float WalkSpeedUnits = 12f;
@@ -149,21 +191,22 @@ namespace Client.Main
         }
 
         /// <summary>
-        /// Resolves base on-foot movement speed units and walk/run animation state for the current zone.
-        /// Safe zone always walks at <see cref="WalkSpeedUnits"/> (3.00 tiles/s).
-        /// Field uses <see cref="RunSpeedUnits"/> (3.75 tiles/s) immediately when allowed
-        /// (always in offline mode; matches OpenMU server running-gear/class rules in online mode).
+        /// Resolves base on-foot movement speed units and walk/run animation state following original MU 5.2:
+        /// - Safe zone always walks at <see cref="WalkSpeedUnits"/> (3.00 tiles/s).
+        /// - Field starts at <see cref="WalkSpeedUnits"/> (3.00 tiles/s) and atomically switches BOTH speed
+        ///   and animation to <see cref="RunSpeedUnits"/> (3.75 tiles/s) once <paramref name="runFrames"/>
+        ///   reaches <see cref="RunActivationFrames"/> (40 ticks = 1.60s) when <paramref name="allowFieldRun"/> is true.
         /// </summary>
-        public static float ResolveBaseGroundSpeedUnits(bool isInSafeZone, bool allowFieldRun, out bool isRunning)
+        public static float ResolveBaseGroundSpeedUnits(bool isInSafeZone, bool allowFieldRun, float runFrames, out bool isRunning)
         {
-            if (isInSafeZone)
+            if (isInSafeZone || !allowFieldRun || runFrames < RunActivationFrames)
             {
                 isRunning = false;
                 return WalkSpeedUnits;
             }
 
-            isRunning = allowFieldRun;
-            return allowFieldRun ? RunSpeedUnits : WalkSpeedUnits;
+            isRunning = true;
+            return RunSpeedUnits;
         }
     }
 }
