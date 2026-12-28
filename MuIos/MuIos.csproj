@@ -14,7 +14,8 @@
     <RunAOTCompilation>false</RunAOTCompilation>
     <MtouchUseLlvm>false</MtouchUseLlvm>
     <TrimMode>copyused</TrimMode>
-    <MtouchInterpreter>-all</MtouchInterpreter>
+    <!-- Keep AOT for all assemblies except those crashing mono-aot-cross on .NET 10 / Xcode 27.2 -->
+    <MtouchInterpreter>-all,Client.Data,System.Net.Requests,System.Net.Ping</MtouchInterpreter>
     <MtouchLink>SdkOnly</MtouchLink>
     <MtouchFloat32>true</MtouchFloat32>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -26,6 +27,7 @@
     <TrimmerRootAssembly Include="MuIos" />
     <TrimmerRootAssembly Include="Client.Main" />
     <TrimmerRootAssembly Include="Client.Data" />
+    <TrimmerRootAssembly Include="System.ComponentModel.EventBasedAsync" />
   </ItemGroup>
 
   <ItemGroup>

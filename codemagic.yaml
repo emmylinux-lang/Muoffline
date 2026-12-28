@@ -82,7 +82,6 @@ workflows:
             -p:PublishAot=false \
             -p:RunAOTCompilation=false \
             -p:MtouchUseLlvm=false \
-            -p:MtouchInterpreter=-all \
             -p:MtouchLink=SdkOnly \
             -p:MtouchFloat32=true \
             -p:TrimMode=copyused \
