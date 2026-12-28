@@ -16,9 +16,6 @@ namespace Client.Main.Controls.UI.Mobile
     /// </summary>
     public sealed class VirtualJoystickControl : GameControl
     {
-        private const float DeadZone = 0.13f;
-        private const float ReleaseDeadZone = 0.08f;
-        private const float FullSpeedRadius = 0.78f;
         private const float KnobSizeRatio = MobileHudMetrics.JoystickKnobRefDiameter / MobileHudMetrics.JoystickRefDiameter;
 
         private const int BaseTextureSize = 460;
@@ -62,10 +59,15 @@ namespace Client.Main.Controls.UI.Mobile
         private Vector2 _debugPtrVirtual;
 
         /// <summary>
-        /// Normalized movement direction in virtual UI space (+X right, -Y up).
-        /// Returns <see cref="Vector2.Zero"/> when inside the deadzone or inactive.
+        /// Unit movement direction in virtual UI space (+X right, -Y up).
+        /// Always length 1.0 outside the deadzone, or <see cref="Vector2.Zero"/> inside the deadzone or inactive.
         /// </summary>
         public Vector2 Direction { get; private set; }
+
+        /// <summary>
+        /// Normalized raw stick deflection radius (0..1), used solely for diagnostic logging — never scales speed.
+        /// </summary>
+        public float RawMagnitude { get; private set; }
 
         /// <summary>
         /// True while a finger or fallback pointer is actively captured by this joystick.
@@ -305,6 +307,7 @@ namespace Client.Main.Controls.UI.Mobile
             _lastTouchStartedInside = false;
             _knobOffset = Vector2.Zero;
             Direction = Vector2.Zero;
+            RawMagnitude = 0f;
             IsMouseOver = false;
         }
 
@@ -314,6 +317,7 @@ namespace Client.Main.Controls.UI.Mobile
             _activeMouseFallback = false;
             _knobOffset = Vector2.Zero;
             Direction = Vector2.Zero;
+            RawMagnitude = 0f;
         }
 
         private void ApplyOffset(Vector2 rawOffset, in JoystickLayout layout)
@@ -328,21 +332,13 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 normX /= normalizedDist;
                 normY /= normalizedDist;
-                normalizedDist = 1f;
             }
 
             _knobOffset = new Vector2(normX * rx, normY * ry);
 
-            float effectiveDeadZone = Direction.LengthSquared() > 0.0001f ? ReleaseDeadZone : DeadZone;
-            if (normalizedDist < effectiveDeadZone)
-            {
-                Direction = Vector2.Zero;
-                return;
-            }
-
-            float rescaled = (normalizedDist - effectiveDeadZone) / (FullSpeedRadius - effectiveDeadZone);
-            Vector2 dir = new Vector2(normX / normalizedDist, normY / normalizedDist);
-            Direction = dir * Math.Clamp(rescaled, 0f, 1f);
+            bool wasActive = Direction.LengthSquared() > 0.0001f;
+            Direction = MovementSpeedConfig.NormalizeJoystickBinary(new Vector2(normX, normY), wasActive, out float rawMag);
+            RawMagnitude = rawMag;
         }
 
         public override void Update(GameTime gameTime)

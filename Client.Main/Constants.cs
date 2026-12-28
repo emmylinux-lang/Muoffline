@@ -31,12 +31,12 @@ namespace Client.Main
         public static readonly float MAX_PITCH = MathHelper.ToRadians(160);
         public static readonly float MIN_PITCH = MathHelper.ToRadians(110);
 
-        // Player movement (SourceMain5.2 baseline: 12 * 25 FPS = 300 u/s = 3.0 tiles/s walk, 15 * 25 = 375 u/s = 3.75 tiles/s run)
-        public const float MOVE_SPEED = 300f; // 12 * 25 FPS
-        public const float MOVE_SPEED_MULTIPLIER_DEFAULT = 1.5f;
-        public const float MOVE_SPEED_MULTIPLIER_MIN = 1.0f;
-        public const float MOVE_SPEED_MULTIPLIER_MAX = 2.5f;
-        public const float MOVE_SPEED_MULTIPLIER_STEP = 0.25f;
+        // Player movement (delegated to MovementSpeedConfig: 3.00 tiles/s walk in safe zone, 3.75 tiles/s run in field at 1.00x)
+        public const float MOVE_SPEED = MovementSpeedConfig.WalkSpeedWorldPerSecond;
+        public const float MOVE_SPEED_MULTIPLIER_DEFAULT = MovementSpeedConfig.DefaultSpeedMultiplier;
+        public const float MOVE_SPEED_MULTIPLIER_MIN = MovementSpeedConfig.MinSpeedMultiplier;
+        public const float MOVE_SPEED_MULTIPLIER_MAX = MovementSpeedConfig.MaxSpeedMultiplier;
+        public const float MOVE_SPEED_MULTIPLIER_STEP = MovementSpeedConfig.SpeedMultiplierStep;
         public static float MOVE_SPEED_MULTIPLIER = MOVE_SPEED_MULTIPLIER_DEFAULT;
 
         public static float ClampMoveSpeedMultiplier(float value)

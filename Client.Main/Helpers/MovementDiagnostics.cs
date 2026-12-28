@@ -86,18 +86,26 @@ namespace Client.Main.Helpers
             float animSpeed,
             float speedMultiplier,
             float rawStickMagnitude,
-            int currentAction)
+            int currentAction,
+            bool isInSafeZone = false)
         {
             if (!Enabled)
                 return;
 
+            if (!_hasPrev)
+            {
+                _prevPos = heroPos;
+                _prevCamTarget = camTarget;
+                _hasPrev = true;
+                return;
+            }
+
             float safeDt = dtSeconds > 0f ? dtSeconds : 0f;
             float dtMs = safeDt * 1000f;
-            Vector3 dPos = _hasPrev ? heroPos - _prevPos : Vector3.Zero;
-            Vector3 dCam = _hasPrev ? camTarget - _prevCamTarget : Vector3.Zero;
+            Vector3 dPos = heroPos - _prevPos;
+            Vector3 dCam = camTarget - _prevCamTarget;
             _prevPos = heroPos;
             _prevCamTarget = camTarget;
-            _hasPrev = true;
 
             float dPosXY = MathF.Sqrt(dPos.X * dPos.X + dPos.Y * dPos.Y);
 
@@ -126,31 +134,34 @@ namespace Client.Main.Helpers
                 double avgStick = _windowStickFrames > 0 ? _windowStickSum / _windowStickFrames : 0.0;
                 int tileX = Math.Clamp((int)(heroPos.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
                 int tileY = Math.Clamp((int)(heroPos.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
+                string zoneTag = isInSafeZone ? "SAFE" : "FIELD";
+                string animName = Enum.IsDefined(typeof(Client.Main.Models.PlayerAction), currentAction)
+                    ? ((Client.Main.Models.PlayerAction)currentAction).ToString()
+                    : currentAction.ToString(CultureInfo.InvariantCulture);
 
                 _sb.Clear()
                     .Append("[MOVE_STAT] tps=").Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture))
                     .Append(" (").Append(unitsPerSec.ToString("F0", CultureInfo.InvariantCulture)).Append("u/s)")
+                    .Append(" zone=").Append(zoneTag)
                     .Append(" stick=").Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
                     .Append(" (max=").Append(_windowStickMax.ToString("F2", CultureInfo.InvariantCulture)).Append(')')
+                    .Append(" anim=").Append(animName).Append('(').Append(currentAction).Append(')')
                     .Append(" dt=").Append(avgDtMs.ToString("F2", CultureInfo.InvariantCulture))
                     .Append("ms (max=").Append(_windowDtMsMax.ToString("F1", CultureInfo.InvariantCulture)).Append("ms)")
                     .Append(" ups=").Append(updatesPerSec.ToString("F1", CultureInfo.InvariantCulture))
                     .Append(" tile=(").Append(tileX).Append(',').Append(tileY).Append(')')
                     .Append(" spd=").Append(moveSpeed.ToString("F0", CultureInfo.InvariantCulture))
                     .Append(" mult=").Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture)).Append('x')
-                    .Append(" anim=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture))
-                    .Append(" act=").Append(currentAction);
+                    .Append(" animSpd=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture));
 
                 string summary = _sb.ToString();
                 LastSummary = summary;
                 _sb.Clear()
-                    .Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture)).Append(" o/s | stick=")
-                    .Append(avgStick.ToString("F2", CultureInfo.InvariantCulture))
-                    .Append(" (max ").Append(_windowStickMax.ToString("F2", CultureInfo.InvariantCulture)).Append(") | ")
-                    .Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture)).Append("x\n")
-                    .Append("dt=").Append(avgDtMs.ToString("F1", CultureInfo.InvariantCulture))
-                    .Append("ms | UPS=").Append(updatesPerSec.ToString("F0", CultureInfo.InvariantCulture))
-                    .Append(" | tile=(").Append(tileX).Append(',').Append(tileY).Append(')');
+                    .Append(tilesPerSec.ToString("F2", CultureInfo.InvariantCulture)).Append(" o/s | ")
+                    .Append(isInSafeZone ? "Trong thanh" : "Ngoai thanh").Append(" | stick=")
+                    .Append(avgStick.ToString("F2", CultureInfo.InvariantCulture)).Append('\n')
+                    .Append(animName).Append(" | ").Append(Constants.MOVE_SPEED_MULTIPLIER.ToString("F2", CultureInfo.InvariantCulture))
+                    .Append("x | tile=(").Append(tileX).Append(',').Append(tileY).Append(')');
                 LastSummaryCompact = _sb.ToString();
                 Emit(summary);
                 ResetWindow();
@@ -167,11 +178,12 @@ namespace Client.Main.Helpers
                 .Append(" dt=").Append(dtMs.ToString("F2", CultureInfo.InvariantCulture)).Append("ms")
                 .Append(" fps=").Append((FPSCounter.Instance.FPS_AVG > 0 ? FPSCounter.Instance.FPS_AVG : FPSCounter.Instance.FPS).ToString("F1", CultureInfo.InvariantCulture))
                 .Append(" ups=").Append((UPSCounter.Instance.UPS_AVG > 0 ? UPSCounter.Instance.UPS_AVG : UPSCounter.Instance.UPS).ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" zone=").Append(isInSafeZone ? "SAFE" : "FIELD")
                 .Append(" pos=(").Append(heroPos.X.ToString("F1", CultureInfo.InvariantCulture)).Append(',').Append(heroPos.Y.ToString("F1", CultureInfo.InvariantCulture)).Append(')')
                 .Append(" dPos=").Append(dPosXY.ToString("F2", CultureInfo.InvariantCulture))
                 .Append(" dCam=").Append(dCamXY.ToString("F2", CultureInfo.InvariantCulture))
                 .Append(" spd=").Append(moveSpeed.ToString("F1", CultureInfo.InvariantCulture))
-                .Append(" anim=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture))
+                .Append(" animSpd=").Append(animSpeed.ToString("F1", CultureInfo.InvariantCulture))
                 .Append(" mult=").Append(speedMultiplier.ToString("F2", CultureInfo.InvariantCulture))
                 .Append(" stick=").Append(rawStickMagnitude.ToString("F2", CultureInfo.InvariantCulture))
                 .Append(" act=").Append(currentAction);

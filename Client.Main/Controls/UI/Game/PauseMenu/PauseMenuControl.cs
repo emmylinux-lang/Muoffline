@@ -998,7 +998,7 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
 
                     var hintLabel1 = new LabelControl
                     {
-                        Text = "Mặc định: 1.50x (4.50 ô/s đi bộ, 5.63 ô/s chạy).",
+                        Text = "Mặc định: 1.00x (3.00 ô/s trong thành, 3.75 ô/s ngoài thành).",
                         X = 20,
                         Y = currentY,
                         FontSize = 11f,
@@ -1010,7 +1010,7 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
 
                     var hintLabel2 = new LabelControl
                     {
-                        Text = "1.00x = chuẩn SourceMain5.2 (3.00 ô/s đi bộ, 3.75 ô/s chạy).",
+                        Text = "Joystick chỉ chỉnh hướng; chuẩn MU gốc / OpenMU StepDelay.",
                         X = 20,
                         Y = currentY,
                         FontSize = 11f,
@@ -1022,7 +1022,7 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
 
                     var resetButton = new ButtonControl
                     {
-                        Text = "Đặt lại mặc định (1.50x)",
+                        Text = "Đặt lại mặc định (1.00x)",
                         ControlSize = new Point(220, 28),
                         ViewSize = new Point(220, 28),
                         AutoViewSize = false,

@@ -2001,8 +2001,8 @@ namespace Client.Main.Scenes
                 SetMouseInputConsumed();
 
             Vector2 stick = _virtualJoystick.Direction;
-            float magnitude = stick.Length();
-            if (!_virtualJoystick.IsActive || magnitude <= 0.0001f || Hero == null || !Hero.IsAlive() || World == null)
+            float stickLenSq = stick.LengthSquared();
+            if (!_virtualJoystick.IsActive || stickLenSq <= 0.0001f || Hero == null || !Hero.IsAlive() || World == null)
             {
                 Hero?.EndJoystickMovement();
                 return;
@@ -2023,8 +2023,9 @@ namespace Client.Main.Scenes
             else
                 camRight.Normalize();
 
-            // Joystick virtual space has +X right and -Y up.
-            Vector2 inputDir = stick / magnitude;
+            // Joystick virtual space has +X right and -Y up. Direction is already binary unit-length.
+            float invLen = 1f / MathF.Sqrt(stickLenSq);
+            Vector2 inputDir = stick * invLen;
             Vector2 worldDir = camForward * (-inputDir.Y) + camRight * inputDir.X;
             if (worldDir.LengthSquared() <= 1e-6f)
             {
@@ -2032,7 +2033,7 @@ namespace Client.Main.Scenes
                 return;
             }
 
-            Hero.MoveWithDirection(worldDir, Math.Clamp(magnitude, 0f, 1f), gameTime, World);
+            Hero.MoveWithDirection(worldDir, _virtualJoystick.RawMagnitude, gameTime, World);
         }
 
         // ─────────────────────────── Draw Loop ───────────────────────────

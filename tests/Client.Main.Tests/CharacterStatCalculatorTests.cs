@@ -21,6 +21,7 @@ internal static class Program
         Run("CharacterState.IncrementStat(Agility) triggers AttackSpeedsChanged", TestIncrementStatAgility);
         InventoryGridTests.RunAll(Run, True);
         EquipmentAttributeTests.RunAll(Run, True);
+        MovementSimulationTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

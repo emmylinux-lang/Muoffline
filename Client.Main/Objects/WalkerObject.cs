@@ -155,7 +155,6 @@ namespace Client.Main.Objects
             _movementIntent = false;
             _holdPosition = false;
             _isJoystickControlled = false;
-            _joystickSpeedMultiplier = 0f;
             _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
             _cameraFollowInitialized = false;
@@ -179,7 +178,6 @@ namespace Client.Main.Objects
             _currentPath = null;
             _movementIntent = false;
             _isJoystickControlled = false;
-            _joystickSpeedMultiplier = 0f;
             _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
@@ -198,9 +196,6 @@ namespace Client.Main.Objects
             _targetAngle = Angle;
         }
 
-        private const float JoystickSpeedLerpSeconds = 0.05f;
-        private const float JoystickInitialSpeedFloor = 0.70f;
-        private const float JoystickInitialSpeedRatio = 0.85f;
         private const float JoystickEntityBlockRadius = 52f;
         private const float MaxCollisionSubStep = 25f; // 0.25 tile max per collision check
         private const int MaxCollisionSubSteps = 16;
@@ -219,12 +214,13 @@ namespace Client.Main.Objects
             MathHelper.ToRadians(90f),
             MathHelper.ToRadians(-90f)
         };
-        private float _joystickSpeedMultiplier;
 
         public float ActiveMoveSpeedMultiplier { get; protected set; } = 1f;
 
         /// <summary>
         /// Moves the walker continuously along a world-space XY direction with obstacle/entity avoidance and wall sliding.
+        /// Joystick is binary (direction-only): <paramref name="magnitude"/> is recorded solely for diagnostic logging
+        /// and never scales movement speed. Straight and diagonal movement share the exact same Euclidean speed.
         /// Cancels any active tap-to-move pathfinding to prevent rubber-banding.
         /// </summary>
         public void MoveWithDirection(Vector2 worldDirection, float magnitude, GameTime gameTime, WorldControl world)
@@ -243,8 +239,7 @@ namespace Client.Main.Objects
             }
 
             Vector2 dir = worldDirection / MathF.Sqrt(dirLenSq);
-            float clampedMagnitude = Math.Clamp(magnitude, 0f, 1f);
-            _lastRawStickMagnitude = clampedMagnitude;
+            _lastRawStickMagnitude = Math.Clamp(magnitude, 0f, 1f);
 
             // Cancel any pending/queued tap-to-move pathfinding so joystick never fights old clicks.
             _isPathPending = false;
@@ -256,25 +251,9 @@ namespace Client.Main.Objects
 
             float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
 
-            if (!_isJoystickControlled)
-            {
-                // Start from a responsive floor so a quick light flick still moves visibly,
-                // while quickly smoothing up to full analog speed (~50ms / ~3 frames at 60 FPS).
-                float initialFloor = MathF.Max(JoystickInitialSpeedFloor, clampedMagnitude * JoystickInitialSpeedRatio);
-                _joystickSpeedMultiplier = MathF.Min(clampedMagnitude, initialFloor);
-            }
-            else
-            {
-                // Frame-rate independent exponential smoothing: reaches ~95% of target in JoystickSpeedLerpSeconds.
-                float tau = JoystickSpeedLerpSeconds / 3f;
-                float lerpAlpha = deltaTime > 0f ? 1f - MathF.Exp(-deltaTime / tau) : 0f;
-                _joystickSpeedMultiplier = MathHelper.Lerp(_joystickSpeedMultiplier, clampedMagnitude, lerpAlpha);
-                if (MathF.Abs(_joystickSpeedMultiplier - clampedMagnitude) < 0.001f)
-                    _joystickSpeedMultiplier = clampedMagnitude;
-            }
-
+            // Direction-only joystick: never scale speed by stick deflection.
             _isJoystickControlled = true;
-            ActiveMoveSpeedMultiplier = _joystickSpeedMultiplier;
+            ActiveMoveSpeedMultiplier = 1f;
 
             PrepareSpeedForMovement(world, deltaTime);
 
@@ -287,7 +266,7 @@ namespace Client.Main.Objects
             if (MoveTargetPosition == Vector3.Zero)
                 MoveTargetPosition = TargetPosition;
 
-            float totalStep = MoveSpeed * _joystickSpeedMultiplier * deltaTime;
+            float totalStep = MoveSpeed * deltaTime;
             float curX = MoveTargetPosition.X;
             float curY = MoveTargetPosition.Y;
 
@@ -444,7 +423,6 @@ namespace Client.Main.Objects
         /// </summary>
         public void EndJoystickMovement()
         {
-            _joystickSpeedMultiplier = 0f;
             _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
@@ -649,7 +627,6 @@ namespace Client.Main.Objects
                                     Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
             _holdPosition = false;
             _isJoystickControlled = false;
-            _joystickSpeedMultiplier = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
             _currentPath = new Queue<Vector2>(path);
@@ -743,7 +720,6 @@ namespace Client.Main.Objects
             _currentPath?.Clear();
             _currentPath = null;
             _isJoystickControlled = false;
-            _joystickSpeedMultiplier = 0f;
             ActiveMoveSpeedMultiplier = 1f;
             _holdPosition = false;
 
@@ -833,6 +809,9 @@ namespace Client.Main.Objects
                 UpdateCameraFollow(deltaTime, snap: false);
                 if (MovementDiagnostics.Enabled)
                 {
+                    bool isInSafeZone = walkableWorld.Terrain
+                        .RequestTerrainFlag((int)Location.X, (int)Location.Y)
+                        .HasFlag(Client.Data.ATT.TWFlags.SafeZone);
                     MovementDiagnostics.RecordFrame(
                         MuGame.FrameIndex,
                         (float)gameTime.ElapsedGameTime.TotalSeconds,
@@ -842,7 +821,8 @@ namespace Client.Main.Objects
                         AnimationSpeed,
                         ActiveMoveSpeedMultiplier,
                         _isJoystickControlled ? _lastRawStickMagnitude : 0f,
-                        CurrentAction);
+                        CurrentAction,
+                        isInSafeZone);
                 }
             }
         }

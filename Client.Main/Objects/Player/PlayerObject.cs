@@ -87,24 +87,20 @@ namespace Client.Main.Objects.Player
         // Timer for footstep sound playback
         private float _footstepTimer;
 
-        // Movement speed/run state (mirrors SourceMain 5.2 behavior)
-        private const float BaseAnimationSpeed = 25f;
-        private const float JoystickRunEnableThreshold = 0.62f;
-        private const float JoystickRunDisableThreshold = 0.50f;
-        private bool _isJoystickRunEligible;
+        // Movement speed/run state (single source of truth in MovementSpeedConfig)
+        private const float BaseAnimationSpeed = MovementSpeedConfig.ReferenceFps;
         private float _runFrames;
         private int _lastSpeedUpdateFrame = -1;
-        private const float RunActivationFrames = 40f;
         private const float FenrirRunDelayFrames = 20f;
-        private const float BaseWalkSpeedUnits = 12f;
-        private const float BaseRunSpeedUnits = 15f;
-        private const float WingFastSpeedUnits = 16f;
-        private const float DarkHorseSpeedUnits = 17f;
-        private const float FenrirSpeedStage1 = 15f;
-        private const float FenrirSpeedStage2 = 16f;
-        private const float FenrirSpeedNormal = 17f;
-        private const float FenrirSpeedExcellent = 19f;
-        private const float CursedTempleQuicknessSpeedUnits = 20f;
+        private const float BaseWalkSpeedUnits = MovementSpeedConfig.WalkSpeedUnits;
+        private const float BaseRunSpeedUnits = MovementSpeedConfig.RunSpeedUnits;
+        private const float WingFastSpeedUnits = MovementSpeedConfig.WingFastSpeedUnits;
+        private const float DarkHorseSpeedUnits = MovementSpeedConfig.DarkHorseSpeedUnits;
+        private const float FenrirSpeedStage1 = MovementSpeedConfig.FenrirSpeedStage1Units;
+        private const float FenrirSpeedStage2 = MovementSpeedConfig.FenrirSpeedStage2Units;
+        private const float FenrirSpeedNormal = MovementSpeedConfig.FenrirSpeedNormalUnits;
+        private const float FenrirSpeedExcellent = MovementSpeedConfig.FenrirSpeedExcellentUnits;
+        private const float CursedTempleQuicknessSpeedUnits = MovementSpeedConfig.CursedTempleQuicknessSpeedUnits;
 
         private const float NpcInteractionRangeTiles = 4f;
         private const int NpcApproachSearchRadius = 6;
@@ -1167,8 +1163,8 @@ namespace Client.Main.Objects.Player
         private void SyncLocomotionAnimationSpeed()
         {
             float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
-            float speedRatio = Constants.MOVE_SPEED > 0.001f
-                ? Math.Clamp(effectiveSpeed / Constants.MOVE_SPEED, 0.55f, 4.0f)
+            float speedRatio = MovementSpeedConfig.WalkSpeedWorldPerSecond > 0.001f
+                ? Math.Clamp(effectiveSpeed / MovementSpeedConfig.WalkSpeedWorldPerSecond, MovementSpeedConfig.BlowOfDestructionSpeedFactor, 2.5f)
                 : 1f;
 
             AnimationSpeed = BaseAnimationSpeed * speedRatio;
@@ -1620,6 +1616,10 @@ namespace Client.Main.Objects.Player
             cls == CharacterClassNumber.BladeKnight ||
             cls == CharacterClassNumber.BladeMaster;
 
+        private static bool IsMagicGladiatorClass(CharacterClassNumber cls) =>
+            cls == CharacterClassNumber.MagicGladiator ||
+            cls == CharacterClassNumber.DuelMaster;
+
         private static bool IsRageFighterClass(CharacterClassNumber cls) =>
             cls == CharacterClassNumber.RageFighter ||
             cls == CharacterClassNumber.FistMaster;
@@ -1844,117 +1844,88 @@ namespace Client.Main.Objects.Player
             bool hasDarkHorse = _isRiding && _currentVehicleIndex == 0;
             bool hasUniriaOrDino = _isRiding && (_currentVehicleIndex == 7 || _currentVehicleIndex == 8);
             bool hasWings = HasEquippedWings && !isInSafeZone;
+            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
 
             GetEquipmentLevels(out int bootsLevel, out int glovesLevel);
             bool useGlovesForRun = IsUnderwaterRunMap(world.WorldIndex);
             bool hasRunItem = useGlovesForRun ? glovesLevel >= 5 : bootsLevel >= 5;
 
-            bool canRun =
-                IsDarkKnightClass(CharacterClass) ||
+            // Match OpenMU server running-gear rules in online mode so characters without run gear don't rubber-band.
+            // Offline mode uses the same MovementSpeedConfig constants and runs immediately outside safe zones.
+            bool isOfflineMode = MuGame.AppSettings?.OfflineMode != false;
+            bool hasOnlineRunAccess =
+                IsMagicGladiatorClass(CharacterClass) ||
                 IsDarkLordClass(CharacterClass) ||
                 IsRageFighterClass(CharacterClass) ||
                 hasRunItem ||
                 hasFenrir;
+            bool allowFieldRun = isOfflineMode || hasOnlineRunAccess;
 
             float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
-            const float ReferenceFps = 25f;
             bool shouldAdvanceRunFrames = _lastSpeedUpdateFrame != MuGame.FrameIndex;
             _lastSpeedUpdateFrame = MuGame.FrameIndex;
 
-            if (!isAboutToMove || isInSafeZone)
+            // Keep _runFrames solely for Fenrir's original stage 1->2->normal acceleration curve.
+            if (!isAboutToMove || isInSafeZone || !hasFenrir)
             {
                 _runFrames = 0f;
-                _isJoystickRunEligible = false;
             }
-            else if (_isJoystickControlled)
+            else if (shouldAdvanceRunFrames && _runFrames < FenrirRunDelayFrames)
             {
-                if (!_isJoystickRunEligible && ActiveMoveSpeedMultiplier >= JoystickRunEnableThreshold)
-                    _isJoystickRunEligible = true;
-                else if (_isJoystickRunEligible && ActiveMoveSpeedMultiplier <= JoystickRunDisableThreshold)
-                    _isJoystickRunEligible = false;
-
-                if (shouldAdvanceRunFrames)
-                {
-                    if (_isJoystickRunEligible && canRun)
-                    {
-                        if (_runFrames < RunActivationFrames)
-                            _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps * 4f, RunActivationFrames);
-                    }
-                    else if (_runFrames > 0f)
-                    {
-                        _runFrames = MathF.Max(0f, _runFrames - dtClamped * ReferenceFps * 2f);
-                    }
-                }
-            }
-            else
-            {
-                _isJoystickRunEligible = false;
-                if (shouldAdvanceRunFrames && _runFrames < RunActivationFrames && canRun)
-                {
-                    _runFrames = MathF.Min(_runFrames + dtClamped * ReferenceFps, RunActivationFrames);
-                }
+                _runFrames = MathF.Min(_runFrames + dtClamped * MovementSpeedConfig.ReferenceFps, FenrirRunDelayFrames);
             }
 
-            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
-            if (!isInSafeZone && (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle))
-            {
-                _runFrames = RunActivationFrames;
-            }
-
-            if (HasActiveBuff(BuffCursedTempleQuickness))
-            {
-                _runFrames = RunActivationFrames;
-            }
-
+            bool isRunning;
             float speedUnits;
             if (isInSafeZone)
             {
-                speedUnits = BaseWalkSpeedUnits;
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: true, allowFieldRun: false, out isRunning);
             }
             else if (inChaosCastle)
             {
                 speedUnits = BaseRunSpeedUnits;
+                isRunning = true;
             }
             else if (hasFenrir)
             {
                 speedUnits = GetFenrirSpeedUnits();
+                isRunning = true;
             }
             else if (hasDarkHorse)
             {
                 speedUnits = DarkHorseSpeedUnits;
+                isRunning = true;
             }
             else if (hasWings || hasUniriaOrDino)
             {
                 speedUnits = HasFastWingEquipped() ? WingFastSpeedUnits : BaseRunSpeedUnits;
-            }
-            else if (_isJoystickControlled)
-            {
-                float runBlend = Math.Clamp(_runFrames / RunActivationFrames, 0f, 1f);
-                speedUnits = MathHelper.Lerp(BaseWalkSpeedUnits, BaseRunSpeedUnits, runBlend);
+                isRunning = true;
             }
             else
             {
-                speedUnits = _runFrames >= RunActivationFrames ? BaseRunSpeedUnits : BaseWalkSpeedUnits;
+                // Fixed zone speed: no ramp or analog blend between walk and run.
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: false, allowFieldRun, out isRunning);
             }
 
             if (HasActiveBuff(DebuffFreeze))
             {
-                speedUnits *= 0.5f;
+                speedUnits *= MovementSpeedConfig.FreezeSpeedFactor;
             }
             else if (HasActiveBuff(DebuffBlowOfDestruction))
             {
-                speedUnits *= 0.33f;
+                speedUnits *= MovementSpeedConfig.BlowOfDestructionSpeedFactor;
             }
 
             if (HasActiveBuff(BuffCursedTempleQuickness))
             {
                 speedUnits = CursedTempleQuicknessSpeedUnits;
+                isRunning = !isInSafeZone;
             }
 
             float userSpeedMultiplier = IsMainWalker ? Constants.MOVE_SPEED_MULTIPLIER : 1f;
-            MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits) * userSpeedMultiplier;
+            MoveSpeed = MovementSpeedConfig.UnitsToWorldSpeed(speedUnits, userSpeedMultiplier);
 
-            return _runFrames >= RunActivationFrames;
+            return isRunning;
         }
 
         protected override void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
