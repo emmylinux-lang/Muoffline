@@ -669,8 +669,8 @@ namespace Client.Main.Controls.UI.Mobile
             _panelFillTex?.Dispose();
             _rowFillTex?.Dispose();
             _texDevice = gd;
-            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _rowFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 24, 24, 4f);
+            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _rowFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 21f);
         }
 
         public override void Dispose()

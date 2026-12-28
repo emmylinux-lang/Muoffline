@@ -1673,14 +1673,14 @@ namespace Client.Main.Controls.UI.Mobile
             _cachedTexDevice = gd;
 
             _windowGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, Theme.WindowGradTop, Theme.WindowGradBottom);
-            _windowRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 48, 48, 12f);
-            _windowRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 48, 48, 12f, 1.5f);
-            _panelRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _panelRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 6f, 1.0f);
-            _tabRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _tabRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 6f, 1.0f);
-            _slotRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 24, 24, 4f);
-            _slotRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 24, 24, 4f, 1.0f);
+            _windowRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 32f);
+            _windowRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 32f, 4.0f);
+            _panelRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _panelRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
+            _tabRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _tabRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
+            _slotRoundFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 21f);
+            _slotRoundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 21f, 5.0f);
         }
 
         private void DisposeRoundedTextures()

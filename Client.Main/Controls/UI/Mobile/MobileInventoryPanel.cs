@@ -2423,12 +2423,12 @@ namespace Client.Main.Controls.UI.Mobile
             DisposeProceduralTextures();
             _texDevice = gd;
             _frameGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, StoneBgTop, StoneBgBottom);
-            _roundRectTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _coinIconTex = CreateCoinIconTexture(gd, 64);
-            _closeIconTex = CreateCloseIconTexture(gd, 64);
-            _hammerIconTex = CreateHammerIconTexture(gd, 64);
-            _chestIconTex = CreateChestIconTexture(gd, 64);
-            _plusIconTex = CreatePlusIconTexture(gd, 64);
+            _roundRectTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _coinIconTex = CreateCoinIconTexture(gd, 128);
+            _closeIconTex = CreateCloseIconTexture(gd, 128);
+            _hammerIconTex = CreateHammerIconTexture(gd, 128);
+            _chestIconTex = CreateChestIconTexture(gd, 128);
+            _plusIconTex = CreatePlusIconTexture(gd, 128);
         }
 
         private void DisposeProceduralTextures()
@@ -2445,7 +2445,6 @@ namespace Client.Main.Controls.UI.Mobile
 
         private static Texture2D CreateCoinIconTexture(GraphicsDevice gd, int size)
         {
-            var tex = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             var px = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.7f;
@@ -2473,13 +2472,11 @@ namespace Client.Main.Controls.UI.Mobile
                     px[y * size + x] = c;
                 }
             }
-            tex.SetData(px);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         private static Texture2D CreateCloseIconTexture(GraphicsDevice gd, int size)
         {
-            var tex = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             var px = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.8f;
@@ -2494,13 +2491,11 @@ namespace Client.Main.Controls.UI.Mobile
                     px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(d1, d2) * aa);
                 }
             }
-            tex.SetData(px);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         private static Texture2D CreateHammerIconTexture(GraphicsDevice gd, int size)
         {
-            var tex = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             var px = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.8f;
@@ -2515,13 +2510,11 @@ namespace Client.Main.Controls.UI.Mobile
                     px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(handle, head) * aa);
                 }
             }
-            tex.SetData(px);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         private static Texture2D CreateChestIconTexture(GraphicsDevice gd, int size)
         {
-            var tex = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             var px = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.8f;
@@ -2539,13 +2532,11 @@ namespace Client.Main.Controls.UI.Mobile
                     px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - d * aa);
                 }
             }
-            tex.SetData(px);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         private static Texture2D CreatePlusIconTexture(GraphicsDevice gd, int size)
         {
-            var tex = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
             var px = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float aa = half * 0.8f;
@@ -2560,8 +2551,7 @@ namespace Client.Main.Controls.UI.Mobile
                     px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(h, v) * aa);
                 }
             }
-            tex.SetData(px);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         public override void Dispose()
