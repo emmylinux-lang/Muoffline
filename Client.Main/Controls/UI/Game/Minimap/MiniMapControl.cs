@@ -93,6 +93,7 @@ namespace Client.Main.Controls.UI.Game
         private static Texture2D _cachedDownTriangleTexture;
         private static Texture2D _cachedHeaderRoundedTexture;
         private static Texture2D _cachedZoomBtnRoundedTexture;
+        private static Texture2D _cachedZoomBtnBorderTexture;
         private static GraphicsDevice _cachedMobileUiDevice;
 
         private Texture2D _texMap;
@@ -846,12 +847,28 @@ namespace Client.Main.Controls.UI.Game
                     RasterizerState.CullNone,
                     transform: UiScaler.SpriteTransform))
                 {
-                    DrawMobileHeader(spriteBatch, in layout);
                     if (!IsWarpDropdownOpen)
                     {
                         DrawMap(spriteBatch, layout.MapRect);
                         DrawPlayerMarker(spriteBatch, layout.MapRect);
                         DrawMobileMapFrame(spriteBatch, layout.MapRect);
+                    }
+                }
+
+                // Draw header text/arrow and +/- zoom buttons in native actual pixels for crisp Retina rendering.
+                using (new SpriteBatchScope(
+                    spriteBatch,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.LinearClamp,
+                    DepthStencilState.None,
+                    RasterizerState.CullNone,
+                    null,
+                    Matrix.Identity))
+                {
+                    DrawMobileHeader(spriteBatch, in layout);
+                    if (!IsWarpDropdownOpen)
+                    {
                         DrawMobileZoomButtons(spriteBatch, in layout);
                     }
                 }
@@ -902,7 +919,8 @@ namespace Client.Main.Controls.UI.Game
                 _cachedPlayerDotTexture != null && !_cachedPlayerDotTexture.IsDisposed &&
                 _cachedDownTriangleTexture != null && !_cachedDownTriangleTexture.IsDisposed &&
                 _cachedHeaderRoundedTexture != null && !_cachedHeaderRoundedTexture.IsDisposed &&
-                _cachedZoomBtnRoundedTexture != null && !_cachedZoomBtnRoundedTexture.IsDisposed)
+                _cachedZoomBtnRoundedTexture != null && !_cachedZoomBtnRoundedTexture.IsDisposed &&
+                _cachedZoomBtnBorderTexture != null && !_cachedZoomBtnBorderTexture.IsDisposed)
             {
                 return;
             }
@@ -911,20 +929,22 @@ namespace Client.Main.Controls.UI.Game
             _cachedDownTriangleTexture?.Dispose();
             _cachedHeaderRoundedTexture?.Dispose();
             _cachedZoomBtnRoundedTexture?.Dispose();
+            _cachedZoomBtnBorderTexture?.Dispose();
 
-            _cachedPlayerDotTexture = CreatePlayerDotTexture(device, 48);
-            _cachedDownTriangleTexture = CreateDownTriangleTexture(device, 24);
+            _cachedPlayerDotTexture = CreatePlayerDotTexture(device, 128);
+            _cachedDownTriangleTexture = CreateDownTriangleTexture(device, 128);
             _cachedHeaderRoundedTexture = Mobile.MobileHudTheme.CreateRoundedRectTexture(
-                device, 192, 48, Mobile.MobileHudTheme.SmallCornerRadius,
+                device, 512, 128, 22f,
                 roundTopLeft: true, roundTopRight: true, roundBottomLeft: false, roundBottomRight: false);
             _cachedZoomBtnRoundedTexture = Mobile.MobileHudTheme.CreateRoundedRectTexture(
-                device, 48, 48, 8f);
+                device, 128, 128, 22f);
+            _cachedZoomBtnBorderTexture = Mobile.MobileHudTheme.CreateRoundedRectBorderTexture(
+                device, 128, 128, 22f, 4.5f);
             _cachedMobileUiDevice = device;
         }
 
         private static Texture2D CreatePlayerDotTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float maxR = half - 0.5f;
@@ -944,7 +964,7 @@ namespace Client.Main.Controls.UI.Game
                     }
 
                     // Soft radial green halo + bright green core, NO white box/ring.
-                    float coreA = Math.Clamp(coreR - dist + 0.8f, 0f, 1f);
+                    float coreA = Math.Clamp(coreR - dist + 1.0f, 0f, 1f);
                     float haloT = Math.Clamp(1f - dist / maxR, 0f, 1f);
                     float haloA = haloT * haloT * 0.55f;
                     float outA = Math.Clamp(coreA + haloA * (1f - coreA), 0f, 1f);
@@ -961,19 +981,17 @@ namespace Client.Main.Controls.UI.Game
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return Mobile.MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateDownTriangleTexture(GraphicsDevice device, int size)
         {
-            var texture = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float topY = size * 0.22f;
             float botY = size * 0.78f;
             float triH = botY - topY;
-            float maxHalfW = size * 0.42f;
+            float maxHalfW = size * 0.44f;
 
             for (int y = 0; y < size; y++)
             {
@@ -988,15 +1006,14 @@ namespace Client.Main.Controls.UI.Game
                     float t = Math.Clamp((y - topY) / triH, 0f, 1f);
                     float allowedHalfW = maxHalfW * (1f - t);
                     float vAlpha = Math.Clamp(MathF.Min(y - (topY - 0.5f), (botY + 0.5f) - y), 0f, 1f);
-                    float hAlpha = Math.Clamp(allowedHalfW - MathF.Abs(x - half) + 0.75f, 0f, 1f);
+                    float hAlpha = Math.Clamp(allowedHalfW - MathF.Abs(x - half) + 0.85f, 0f, 1f);
                     float a = vAlpha * hAlpha;
                     byte v = (byte)Math.Clamp(MathF.Round(a * 255f), 0f, 255f);
                     pixels[y * size + x] = new Color(v, v, v, v);
                 }
             }
 
-            texture.SetData(pixels);
-            return texture;
+            return Mobile.MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private void DrawMobileHeader(SpriteBatch spriteBatch, in MobileDockedLayout layout)
@@ -1006,8 +1023,8 @@ namespace Client.Main.Controls.UI.Game
             if (pixel == null)
                 return;
 
-            float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
-            Rectangle headerRect = layout.HeaderRect;
+            Rectangle headerRect = UiScaler.ToActual(layout.HeaderRect);
+            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / Mobile.MobileHudMetrics.HudReferenceHeight);
 
             // Dark rounded header, NO gray border.
             if (_cachedHeaderRoundedTexture != null)
@@ -1024,37 +1041,39 @@ namespace Client.Main.Controls.UI.Game
                     _headerTitleSizeDirty = false;
                 }
 
-                float padX = MathF.Max(4f, headerRect.Width * (MOBILE_HEADER_PAD_X / Mobile.MobileHudMetrics.MiniMapRefWidth));
-                float triGap = MathF.Max(3f, headerRect.Width * (MOBILE_TRIANGLE_GAP / Mobile.MobileHudMetrics.MiniMapRefWidth));
-                float triH = MathF.Max(8f, headerRect.Height * 0.24f);
-                float triW = triH * y2x;
+                float padX = MathF.Max(8f, MathF.Round(16f * scaleRef));
+                float triGap = MathF.Max(5f, MathF.Round(8f * scaleRef));
+                float triSize = MathF.Max(10f, MathF.Round(headerRect.Height * 0.24f));
 
-                float baseScale = MOBILE_HEADER_TEXT_SCALE_REF * (headerRect.Height / Mobile.MobileHudMetrics.MiniMapHeaderRefHeight);
+                float maxTextW = MathF.Max(20f, headerRect.Width - padX * 2f - triGap - triSize);
+                float maxTextH = MathF.Max(12f, headerRect.Height * 0.44f);
                 Vector2 rawSize = _headerTitleRawSize;
-                float maxTextW = MathF.Max(16f, headerRect.Width - padX * 2f - triGap - triW);
-                float maxTextH = MathF.Max(10f, headerRect.Height * 0.72f);
                 float textScale = MathF.Min(
-                    baseScale,
-                    MathF.Min(maxTextW / MathF.Max(rawSize.X, 1f), maxTextH / MathF.Max(rawSize.Y, 1f)));
+                    maxTextH / MathF.Max(rawSize.Y, 1f),
+                    maxTextW / MathF.Max(rawSize.X, 1f));
+                textScale = Math.Clamp(textScale, 0.30f, 1.35f);
 
                 Vector2 textSize = rawSize * textScale;
-                float totalContentW = textSize.X + triGap + triW;
-                float startX = headerRect.X + (headerRect.Width - totalContentW) * 0.5f;
+                // Left-aligned map name + coords with dropdown arrow right next to it.
+                float startX = MathF.Round(headerRect.X + padX);
                 Vector2 textPos = new(
                     startX,
-                    headerRect.Y + (headerRect.Height - textSize.Y) * 0.5f);
+                    MathF.Round(headerRect.Y + (headerRect.Height - textSize.Y) * 0.5f));
 
-                spriteBatch.DrawString(font, _headerTitleText, textPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                float shadowOff = MathF.Max(1f, MathF.Round(1.2f * scaleRef));
+                float boldOff = MathF.Max(0.55f, 0.7f * scaleRef);
+                spriteBatch.DrawString(font, _headerTitleText, textPos + new Vector2(shadowOff, shadowOff), Color.Black * 0.88f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
                 spriteBatch.DrawString(font, _headerTitleText, textPos, MobileTheme.TextGold, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
-                spriteBatch.DrawString(font, _headerTitleText, textPos + new Vector2(0.55f, 0f), MobileTheme.TextGold, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, _headerTitleText, textPos + new Vector2(boldOff, 0f), MobileTheme.TextGold, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
 
                 if (_cachedDownTriangleTexture != null)
                 {
+                    int triInt = Math.Max(8, (int)MathF.Round(triSize));
                     var triRect = new Rectangle(
                         (int)MathF.Round(startX + textSize.X + triGap),
-                        (int)MathF.Round(headerRect.Y + (headerRect.Height - triH) * 0.5f + 1f),
-                        Math.Max(6, (int)MathF.Round(triW)),
-                        Math.Max(6, (int)MathF.Round(triH)));
+                        (int)MathF.Round(headerRect.Y + (headerRect.Height - triInt) * 0.5f + 1f * scaleRef),
+                        triInt,
+                        triInt);
                     spriteBatch.Draw(
                         _cachedDownTriangleTexture,
                         triRect,
@@ -1079,32 +1098,42 @@ namespace Client.Main.Controls.UI.Game
             if (pixel == null)
                 return;
 
-            DrawZoomButton(spriteBatch, pixel, layout.ZoomOutRect, isPlus: false, _wasZoomOutPressed);
-            DrawZoomButton(spriteBatch, pixel, layout.ZoomInRect, isPlus: true, _wasZoomInPressed);
+            DrawZoomButton(spriteBatch, pixel, UiScaler.ToActual(layout.ZoomOutRect), isPlus: false, _wasZoomOutPressed);
+            DrawZoomButton(spriteBatch, pixel, UiScaler.ToActual(layout.ZoomInRect), isPlus: true, _wasZoomInPressed);
         }
 
         private static void DrawZoomButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool isPlus, bool pressed)
         {
+            // Make zoom buttons physically square even on Stretch scaling.
+            int side = Math.Max(14, Math.Min(rect.Width, rect.Height));
+            var sq = new Rectangle(
+                rect.X + (rect.Width - side) / 2,
+                rect.Y + (rect.Height - side) / 2,
+                side,
+                side);
+
             Color bg = pressed ? MobileTheme.ZoomBtnBgPressed : MobileTheme.ZoomBtnBg;
             if (_cachedZoomBtnRoundedTexture != null)
-                sb.Draw(_cachedZoomBtnRoundedTexture, rect, bg);
+                sb.Draw(_cachedZoomBtnRoundedTexture, sq, bg);
             else
-                sb.Draw(pixel, rect, bg);
+                sb.Draw(pixel, sq, bg);
+
+            if (_cachedZoomBtnBorderTexture != null)
+                sb.Draw(_cachedZoomBtnBorderTexture, sq, Mobile.MobileHudTheme.MinimapZoomBorder);
 
             Color glyphColor = MobileTheme.ZoomBtnGlyph;
-            int barW = Math.Clamp((int)MathF.Round(rect.Width * 0.44f), 6, 14);
-            int barThick = Math.Clamp((int)MathF.Round(MathF.Min(rect.Width, rect.Height) * 0.09f), 1, 2);
-            int cx = rect.Center.X;
-            int cy = rect.Center.Y;
+            int barLen = Math.Max(8, (int)MathF.Round(side * 0.50f));
+            int barThick = Math.Max(2, (int)MathF.Round(side * 0.115f));
+            int cx = sq.X + sq.Width / 2;
+            int cy = sq.Y + sq.Height / 2;
 
             // Horizontal bar (both - and +)
-            sb.Draw(pixel, new Rectangle(cx - barW / 2, cy - barThick / 2, barW, barThick), glyphColor);
+            sb.Draw(pixel, new Rectangle(cx - barLen / 2, cy - barThick / 2, barLen, barThick), glyphColor);
 
             // Vertical bar (+ only)
             if (isPlus)
             {
-                int barH = Math.Clamp((int)MathF.Round(rect.Height * 0.44f), 6, 14);
-                sb.Draw(pixel, new Rectangle(cx - barThick / 2, cy - barH / 2, barThick, barH), glyphColor);
+                sb.Draw(pixel, new Rectangle(cx - barThick / 2, cy - barLen / 2, barThick, barLen), glyphColor);
             }
         }
 

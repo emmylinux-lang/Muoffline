@@ -441,6 +441,63 @@ namespace Client.Main.Controls.UI.Game.Hud
                 _textSizesDirty = false;
             }
 
+            Rectangle frame = DisplayRectangle;
+            float scale = frame.Width / (float)HUD_WIDTH;
+            var avatarRect = ComputeAvatarRect(frame, isMobile);
+
+            if (isMobile)
+            {
+                EnsureMobileTextures(gd);
+                Rectangle frameActual = UiScaler.ToActual(frame);
+                float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / Mobile.MobileHudMetrics.HudReferenceHeight);
+
+                int avatarH = Math.Max(24, (int)MathF.Round(frameActual.Height * (Mobile.MobileHudMetrics.StatusAvatarRefSize / Mobile.MobileHudMetrics.StatusHudRefHeight)));
+                int leftPad = Math.Max(3, (int)MathF.Round(frameActual.Width * (10f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                int topPad = Math.Max(2, (frameActual.Height - avatarH) / 2);
+                Rectangle avatarActual = new Rectangle(frameActual.X + leftPad, frameActual.Y + topPad, avatarH, avatarH);
+
+                int gapToBars = Math.Max(4, (int)MathF.Round(frameActual.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                int rightPad = Math.Max(4, (int)MathF.Round(frameActual.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
+                int barH = Math.Max(14, (int)MathF.Round(frameActual.Height * (Mobile.MobileHudMetrics.StatusBarRefHeight / Mobile.MobileHudMetrics.StatusHudRefHeight)));
+                int barGap = Math.Max(2, (int)MathF.Round(frameActual.Height * (4f / Mobile.MobileHudMetrics.StatusHudRefHeight)));
+                int barX = avatarActual.Right + gapToBars;
+                int barW = Math.Max(24, frameActual.Right - rightPad - barX);
+                int barY = frameActual.Y + Math.Max(0, (frameActual.Height - (barH * 3 + barGap * 2)) / 2);
+
+                using (new SpriteBatchScope(
+                    sb,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.LinearClamp,
+                    DepthStencilState.None,
+                    RasterizerState.CullNone,
+                    null,
+                    Matrix.Identity))
+                {
+                    DrawMobileFrame(sb, pixel, frameActual, scaleRef);
+                    DrawMobileAvatarBox(sb, pixel, avatarActual);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY, barW, barH),
+                        _hpRatio, _hpText, _hpTextSize, scaleRef,
+                        _mobileHpGradient);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + barH + barGap, barW, barH),
+                        _mpRatio, _mpText, _mpTextSize, scaleRef,
+                        _mobileMpGradient);
+
+                    DrawMobileResourceBar(
+                        sb, pixel,
+                        new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
+                        _agRatio, _agText, _agTextSize, scaleRef,
+                        _mobileSpGradient);
+                }
+                return;
+            }
+
             SpriteBatchScope? scope = null;
             if (!SpriteBatchScope.BatchIsBegun)
             {
@@ -448,84 +505,40 @@ namespace Client.Main.Controls.UI.Game.Hud
                     sb,
                     SpriteSortMode.Deferred,
                     BlendState.AlphaBlend,
-                    isMobile ? SamplerState.LinearClamp : SamplerState.PointClamp,
+                    SamplerState.PointClamp,
                     DepthStencilState.None,
                     transform: UiScaler.SpriteTransform);
             }
 
             try
             {
-                Rectangle frame = DisplayRectangle;
-                float scale = frame.Width / (float)HUD_WIDTH;
-                var avatarRect = ComputeAvatarRect(frame, isMobile);
+                int barGap = BAR_GAP;
+                int barH = BAR_HEIGHT;
+                int barX = avatarRect.Right + PADDING;
+                int barW = Math.Max(20, frame.Right - PADDING - barX);
+                int barY = frame.Y + PADDING + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
 
-                int barX;
-                int barW;
-                int barH;
-                int barGap;
-                int barY;
-                if (isMobile)
-                {
-                    EnsureMobileTextures(gd);
-                    int gapToBars = Math.Max(4, (int)MathF.Round(frame.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
-                    int rightPad = Math.Max(4, (int)MathF.Round(frame.Width * (14f / Mobile.MobileHudMetrics.StatusHudRefWidth)));
-                    barH = Math.Max(14, (int)MathF.Round(frame.Height * (Mobile.MobileHudMetrics.StatusBarRefHeight / Mobile.MobileHudMetrics.StatusHudRefHeight)));
-                    barGap = Math.Max(2, (int)MathF.Round(frame.Height * (4f / Mobile.MobileHudMetrics.StatusHudRefHeight)));
-                    barX = avatarRect.Right + gapToBars;
-                    barW = Math.Max(20, frame.Right - rightPad - barX);
-                    barY = frame.Y + Math.Max(0, (frame.Height - (barH * 3 + barGap * 2)) / 2);
+                DrawFrame(sb, pixel, frame);
 
-                    DrawMobileFrame(sb, pixel, frame);
-                    DrawMobileAvatarBox(sb, pixel, avatarRect);
+                DrawAvatarBox(sb, pixel, avatarRect, scale, isMobile: false);
 
-                    DrawMobileResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY, barW, barH),
-                        _hpRatio, _hpText, _hpTextSize, scale,
-                        _mobileHpGradient);
+                DrawResourceBar(
+                    sb, pixel,
+                    new Rectangle(barX, barY, barW, barH),
+                    _hpRatio, _hpText, _hpTextSize, scale,
+                    Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
 
-                    DrawMobileResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY + barH + barGap, barW, barH),
-                        _mpRatio, _mpText, _mpTextSize, scale,
-                        _mobileMpGradient);
+                DrawResourceBar(
+                    sb, pixel,
+                    new Rectangle(barX, barY + barH + barGap, barW, barH),
+                    _mpRatio, _mpText, _mpTextSize, scale,
+                    Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
 
-                    DrawMobileResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
-                        _agRatio, _agText, _agTextSize, scale,
-                        _mobileSpGradient);
-                }
-                else
-                {
-                    barGap = BAR_GAP;
-                    barH = BAR_HEIGHT;
-                    barX = avatarRect.Right + PADDING;
-                    barW = Math.Max(20, frame.Right - PADDING - barX);
-                    barY = frame.Y + PADDING + Math.Max(0, (avatarRect.Height - (barH * 3 + barGap * 2)) / 2);
-
-                    DrawFrame(sb, pixel, frame);
-
-                    DrawAvatarBox(sb, pixel, avatarRect, scale, isMobile);
-
-                    DrawResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY, barW, barH),
-                        _hpRatio, _hpText, _hpTextSize, scale,
-                        Theme.HpTrack, Theme.HpTop, Theme.HpBottom, Theme.HpHighlight);
-
-                    DrawResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY + barH + barGap, barW, barH),
-                        _mpRatio, _mpText, _mpTextSize, scale,
-                        Theme.MpTrack, Theme.MpTop, Theme.MpBottom, Theme.MpHighlight);
-
-                    DrawResourceBar(
-                        sb, pixel,
-                        new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
-                        _agRatio, _agText, _agTextSize, scale,
-                        Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
-                }
+                DrawResourceBar(
+                    sb, pixel,
+                    new Rectangle(barX, barY + (barH + barGap) * 2, barW, barH),
+                    _agRatio, _agText, _agTextSize, scale,
+                    Theme.AgTrack, Theme.AgTop, Theme.AgBottom, Theme.AgHighlight);
             }
             finally
             {
@@ -535,10 +548,17 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         private static GraphicsDevice? _mobileTexDevice;
         private static Texture2D? _mobilePanelTex;
+        private static Texture2D? _mobilePanelBorderTex;
         private static Texture2D? _mobileAvatarCutoutTex;
+        private static Texture2D? _mobileBarTrackTex;
+        private static Texture2D? _mobileBarBorderTex;
+        private static Texture2D? _mobileBarCutoutTex;
         private static Texture2D? _mobileHpGradient;
         private static Texture2D? _mobileMpGradient;
         private static Texture2D? _mobileSpGradient;
+
+        private static readonly Color MobilePanelBorderColor = Color.FromNonPremultiplied(255, 255, 255, 42);
+        private static readonly Color MobileBarBorderColor = Color.FromNonPremultiplied(255, 255, 255, 38);
 
         private static void EnsureMobileTextures(GraphicsDevice gd)
         {
@@ -547,7 +567,11 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             if (_mobileTexDevice == gd &&
                 _mobilePanelTex != null && !_mobilePanelTex.IsDisposed &&
+                _mobilePanelBorderTex != null && !_mobilePanelBorderTex.IsDisposed &&
                 _mobileAvatarCutoutTex != null && !_mobileAvatarCutoutTex.IsDisposed &&
+                _mobileBarTrackTex != null && !_mobileBarTrackTex.IsDisposed &&
+                _mobileBarBorderTex != null && !_mobileBarBorderTex.IsDisposed &&
+                _mobileBarCutoutTex != null && !_mobileBarCutoutTex.IsDisposed &&
                 _mobileHpGradient != null && !_mobileHpGradient.IsDisposed &&
                 _mobileMpGradient != null && !_mobileMpGradient.IsDisposed &&
                 _mobileSpGradient != null && !_mobileSpGradient.IsDisposed)
@@ -556,13 +580,21 @@ namespace Client.Main.Controls.UI.Game.Hud
             }
 
             _mobilePanelTex?.Dispose();
+            _mobilePanelBorderTex?.Dispose();
             _mobileAvatarCutoutTex?.Dispose();
+            _mobileBarTrackTex?.Dispose();
+            _mobileBarBorderTex?.Dispose();
+            _mobileBarCutoutTex?.Dispose();
             _mobileHpGradient?.Dispose();
             _mobileMpGradient?.Dispose();
             _mobileSpGradient?.Dispose();
 
-            _mobilePanelTex = Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 256, 64, Mobile.MobileHudTheme.DefaultCornerRadius);
-            _mobileAvatarCutoutTex = CreateInvertedRoundedMask(gd, 96, 96, Mobile.MobileHudTheme.PortraitCornerRadius);
+            _mobilePanelTex = Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 512, 128, 22f);
+            _mobilePanelBorderTex = Mobile.MobileHudTheme.CreateRoundedRectBorderTexture(gd, 512, 128, 22f, 3.5f);
+            _mobileAvatarCutoutTex = CreateInvertedRoundedMask(gd, 128, 128, 14f);
+            _mobileBarTrackTex = Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 256, 64, 12f);
+            _mobileBarBorderTex = Mobile.MobileHudTheme.CreateRoundedRectBorderTexture(gd, 256, 64, 12f, 2.5f);
+            _mobileBarCutoutTex = CreateInvertedRoundedMask(gd, 256, 64, 12f);
             _mobileHpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.HpTop, Mobile.MobileHudTheme.HpBottom);
             _mobileMpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.MpTop, Mobile.MobileHudTheme.MpBottom);
             _mobileSpGradient = Mobile.MobileHudTheme.CreateVerticalGradientTexture(gd, 32, Mobile.MobileHudTheme.SpTop, Mobile.MobileHudTheme.SpBottom);
@@ -571,7 +603,6 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         private static Texture2D CreateInvertedRoundedMask(GraphicsDevice gd, int width, int height, float radius)
         {
-            var tex = new Texture2D(gd, width, height, false, SurfaceFormat.Color);
             var pixels = new Color[width * height];
             float halfW = (width - 1) * 0.5f;
             float halfH = (height - 1) * 0.5f;
@@ -586,17 +617,19 @@ namespace Client.Main.Controls.UI.Game.Hud
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return Mobile.MobileHudTheme.CreateMipmappedTexture(gd, width, height, pixels);
         }
 
-        private void DrawMobileFrame(SpriteBatch sb, Texture2D pixel, Rectangle frame)
+        private void DrawMobileFrame(SpriteBatch sb, Texture2D pixel, Rectangle frame, float scaleRef)
         {
-            var shadowRect = new Rectangle(frame.X, frame.Y + (int)Mobile.MobileHudTheme.ShadowOffsetY, frame.Width, frame.Height);
+            int shadowOff = Math.Max(1, (int)MathF.Round(Mobile.MobileHudTheme.ShadowOffsetY * scaleRef));
+            var shadowRect = new Rectangle(frame.X, frame.Y + shadowOff, frame.Width, frame.Height);
             if (_mobilePanelTex != null)
             {
                 sb.Draw(_mobilePanelTex, shadowRect, Mobile.MobileHudTheme.PanelShadow * Alpha);
                 sb.Draw(_mobilePanelTex, frame, Mobile.MobileHudTheme.PanelBg * Alpha);
+                if (_mobilePanelBorderTex != null)
+                    sb.Draw(_mobilePanelBorderTex, frame, MobilePanelBorderColor * Alpha);
             }
             else
             {
@@ -633,10 +666,13 @@ namespace Client.Main.Controls.UI.Game.Hud
             float ratio,
             string valueText,
             Vector2 rawValueSize,
-            float uiScale,
+            float scaleRef,
             Texture2D? gradientTex)
         {
-            sb.Draw(pixel, rect, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
+            if (_mobileBarTrackTex != null)
+                sb.Draw(_mobileBarTrackTex, rect, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
+            else
+                sb.Draw(pixel, rect, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
 
             int fillWidth = (int)MathF.Round(rect.Width * MathHelper.Clamp(ratio, 0f, 1f));
             if (fillWidth > 0 && gradientTex != null)
@@ -644,12 +680,20 @@ namespace Client.Main.Controls.UI.Game.Hud
                 sb.Draw(gradientTex, new Rectangle(rect.X, rect.Y, fillWidth, rect.Height), Color.White * Alpha);
             }
 
+            // Mask corners cleanly to match the rounded track, then draw subtle rounded border.
+            if (_mobileBarCutoutTex != null)
+                sb.Draw(_mobileBarCutoutTex, rect, Mobile.MobileHudTheme.PanelBg * Alpha);
+            if (_mobileBarBorderTex != null)
+                sb.Draw(_mobileBarBorderTex, rect, MobileBarBorderColor * Alpha);
+
             if (_font == null)
                 return;
 
-            float maxTextW = MathF.Max(14f, rect.Width - 6f);
-            float maxTextH = MathF.Max(6f, rect.Height - 2f);
-            float valueScale = VALUE_SCALE * Math.Max(0.82f, uiScale);
+            // Compact bar value text (~70% of previous size), sharply centered inside the rounded bar.
+            float maxTextW = MathF.Max(14f, rect.Width - 12f * scaleRef);
+            float targetTextH = MathF.Max(8f, rect.Height * 0.54f);
+            float valueScale = rawValueSize.Y > 0f ? targetTextH / rawValueSize.Y : 0.45f;
+            valueScale = Math.Clamp(valueScale, 0.28f, 1.15f);
             Vector2 valueSize = rawValueSize * valueScale;
 
             if (valueSize.X > maxTextW && valueSize.X > 0f)
@@ -657,20 +701,16 @@ namespace Client.Main.Controls.UI.Game.Hud
                 valueScale *= maxTextW / valueSize.X;
                 valueSize = rawValueSize * valueScale;
             }
-            if (valueSize.Y > maxTextH && valueSize.Y > 0f)
-            {
-                valueScale *= maxTextH / valueSize.Y;
-                valueSize = rawValueSize * valueScale;
-            }
 
             Vector2 valuePos = new(
-                rect.X + (rect.Width - valueSize.X) * 0.5f,
-                rect.Y + (rect.Height - valueSize.Y) * 0.5f);
+                MathF.Round(rect.X + (rect.Width - valueSize.X) * 0.5f),
+                MathF.Round(rect.Y + (rect.Height - valueSize.Y) * 0.5f));
 
-            // Clean white text without heavy black 4-way outline (subtle bold double-pass).
             Color textCol = Mobile.MobileHudTheme.White * Alpha;
+            Color shadowCol = Color.Black * (0.65f * Alpha);
+            float shadowOff = MathF.Max(1f, MathF.Round(1f * scaleRef));
+            sb.DrawString(_font, valueText, valuePos + new Vector2(shadowOff, shadowOff), shadowCol, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
             sb.DrawString(_font, valueText, valuePos, textCol, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
-            sb.DrawString(_font, valueText, valuePos + new Vector2(0.55f, 0f), textCol, 0f, Vector2.Zero, valueScale, SpriteEffects.None, 0f);
         }
 
         private void DrawFrame(SpriteBatch sb, Texture2D pixel, Rectangle frame)

@@ -19,11 +19,11 @@ namespace Client.Main.Controls.UI.Game.Hud
     {
         public const int BAR_HEIGHT = 24;
         private const int DESKTOP_STRIP_HEIGHT = 16;
-        private const int STATUS_ICON_SIZE = 96;
+        private const int STATUS_ICON_SIZE = 128;
         private const float LERP_SPEED = 6f;
         private const float LABEL_SCALE = 0.42f;
         private const int EDGE_PAD_X = 8;
-        private const float MIN_VISIBLE_FILL_ACTUAL_PX = 6f;
+        private const float MIN_VISIBLE_FILL_ACTUAL_PX = 10f;
 
         // Dark EXP bar palette (10 equal segments) with bright blue fill for clear visibility.
         private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 12, 20, 240);
@@ -269,10 +269,9 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         private static Texture2D CreateWifiIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -288,10 +287,10 @@ namespace Client.Main.Controls.UI.Game.Hud
                     float inCone = oy < 0f ? MathF.Abs(ox) / MathF.Max(-oy, 0.001f) : 99f;
                     float coneDist = (inCone - 0.96f) * r * 0.6f;
 
-                    float dot = r - 0.16f;
-                    float arc1 = MathF.Max(MathF.Abs(r - 0.46f) - 0.085f, coneDist);
-                    float arc2 = MathF.Max(MathF.Abs(r - 0.80f) - 0.085f, coneDist);
-                    float arc3 = MathF.Max(MathF.Abs(r - 1.14f) - 0.085f, coneDist);
+                    float dot = r - 0.17f;
+                    float arc1 = MathF.Max(MathF.Abs(r - 0.46f) - 0.095f, coneDist);
+                    float arc2 = MathF.Max(MathF.Abs(r - 0.80f) - 0.095f, coneDist);
+                    float arc3 = MathF.Max(MathF.Abs(r - 1.14f) - 0.095f, coneDist);
 
                     float dist = MathF.Min(MathF.Min(dot, arc1), MathF.Min(arc2, arc3));
                     float alpha = Math.Clamp(0.5f - dist * aa, 0f, 1f);
@@ -300,16 +299,14 @@ namespace Client.Main.Controls.UI.Game.Hud
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static Texture2D CreateBatteryIconTexture(GraphicsDevice device, int size)
         {
-            var tex = new Texture2D(device, size, size, false, SurfaceFormat.Color);
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
+            float aa = half * 0.75f;
 
             for (int y = 0; y < size; y++)
             {
@@ -319,17 +316,17 @@ namespace Client.Main.Controls.UI.Game.Hud
                     float ny = (y - half) / half;
 
                     // Horizontal battery body outline + right positive terminal cap.
-                    float bodyOuter = SdRoundedBox(nx + 0.08f, ny, 0.70f, 0.40f, 0.11f);
-                    float bodyInner = SdRoundedBox(nx + 0.08f, ny, 0.57f, 0.27f, 0.05f);
+                    float bodyOuter = SdRoundedBox(nx + 0.08f, ny, 0.72f, 0.42f, 0.11f);
+                    float bodyInner = SdRoundedBox(nx + 0.08f, ny, 0.56f, 0.27f, 0.05f);
                     float outline = Math.Clamp(0.5f - MathF.Max(bodyOuter, -bodyInner) * aa, 0f, 1f);
 
-                    float cap = SdRoundedBox(nx - 0.72f, ny, 0.10f, 0.18f, 0.05f);
+                    float cap = SdRoundedBox(nx - 0.74f, ny, 0.11f, 0.19f, 0.05f);
                     float capAlpha = Math.Clamp(0.5f - cap * aa, 0f, 1f);
 
                     // Three charge bars inside the horizontal battery.
-                    float bar1 = SdRoundedBox(nx + 0.44f, ny, 0.11f, 0.19f, 0.02f);
-                    float bar2 = SdRoundedBox(nx + 0.10f, ny, 0.11f, 0.19f, 0.02f);
-                    float bar3 = SdRoundedBox(nx - 0.24f, ny, 0.11f, 0.19f, 0.02f);
+                    float bar1 = SdRoundedBox(nx + 0.44f, ny, 0.115f, 0.19f, 0.02f);
+                    float bar2 = SdRoundedBox(nx + 0.10f, ny, 0.115f, 0.19f, 0.02f);
+                    float bar3 = SdRoundedBox(nx - 0.24f, ny, 0.115f, 0.19f, 0.02f);
                     float bars = Math.Clamp(0.5f - MathF.Min(bar1, MathF.Min(bar2, bar3)) * aa, 0f, 1f);
 
                     float alpha = MathF.Max(outline, MathF.Max(capAlpha, bars));
@@ -338,8 +335,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static float SdRoundedBox(float px, float py, float halfW, float halfH, float radius)
@@ -378,6 +374,170 @@ namespace Client.Main.Controls.UI.Game.Hud
             int screenH = Math.Max(1, (int)MathF.Round(viewSize.Y));
             int barH = GetBarHeight(viewSize);
             var barRect = new Rectangle(0, screenH - barH, screenW, barH);
+            bool isMobile = VirtualJoystickControl.IsSupportedPlatform;
+
+            if (isMobile)
+            {
+                Rectangle pBar = new(
+                    0,
+                    UiScaler.ToActual(barRect).Y,
+                    Math.Max(1, UiScaler.ActualSize.X),
+                    Math.Max(10, UiScaler.ActualSize.Y - UiScaler.ToActual(barRect).Y));
+                float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
+
+                using (new SpriteBatchScope(
+                    sb,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.LinearClamp,
+                    DepthStencilState.None,
+                    RasterizerState.CullNone,
+                    null,
+                    Matrix.Identity))
+                {
+                    // 1. Thick dark 10-segment EXP bar drawn in exact native back-buffer pixels.
+                    int topBorderH = Math.Max(1, (int)MathF.Round(2f * scaleRef));
+                    int rimH = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
+                    sb.Draw(pixel, pBar, TrackColor * Alpha);
+                    sb.Draw(pixel, new Rectangle(pBar.X, pBar.Y, pBar.Width, topBorderH), TopBorderColor * Alpha);
+                    if (pBar.Height > topBorderH + rimH)
+                        sb.Draw(pixel, new Rectangle(pBar.X, pBar.Y + topBorderH, pBar.Width, rimH), SubtleRimColor * Alpha);
+
+                    int innerY = pBar.Y + topBorderH + rimH;
+                    int innerH = Math.Max(2, pBar.Bottom - innerY);
+                    float clampedRatio = MathHelper.Clamp(_displayRatio, 0f, 1f);
+                    int fillW = (int)MathF.Round(pBar.Width * clampedRatio);
+                    if (clampedRatio > 0f)
+                    {
+                        int minFillW = Math.Max(6, (int)MathF.Ceiling(MIN_VISIBLE_FILL_ACTUAL_PX * scaleRef));
+                        fillW = Math.Clamp(Math.Max(fillW, minFillW), 1, pBar.Width);
+                    }
+
+                    if (fillW > 0)
+                    {
+                        int topH = Math.Max(1, innerH / 2);
+                        int bottomH = Math.Max(0, innerH - topH);
+                        sb.Draw(pixel, new Rectangle(pBar.X, innerY, fillW, topH), FillTopColor * Alpha);
+                        if (bottomH > 0)
+                            sb.Draw(pixel, new Rectangle(pBar.X, innerY + topH, fillW, bottomH), FillBottomColor * Alpha);
+                        sb.Draw(pixel, new Rectangle(pBar.X, innerY, fillW, Math.Max(1, (int)MathF.Round(1.5f * scaleRef))), FillHighlightColor * Alpha);
+
+                        if (fillW < pBar.Width)
+                        {
+                            int edgeW = Math.Max(2, (int)MathF.Round(2.5f * scaleRef));
+                            sb.Draw(pixel, new Rectangle(Math.Max(pBar.X, pBar.X + fillW - edgeW), innerY, edgeW, innerH), FillEdgeGlow * Alpha);
+                        }
+                    }
+
+                    // 10 equal segment dividers (9 internal vertical ticks), clearly visible on Retina displays.
+                    int tickDarkW = Math.Max(2, (int)MathF.Round(2f * scaleRef));
+                    int tickLightW = Math.Max(1, (int)MathF.Round(1f * scaleRef));
+                    for (int i = 1; i < 10; i++)
+                    {
+                        int tickX = (pBar.Width * i) / 10;
+                        sb.Draw(pixel, new Rectangle(tickX, innerY, tickDarkW, innerH), TickDark * Alpha);
+                        if (tickX + tickDarkW < pBar.Right)
+                            sb.Draw(pixel, new Rectangle(tickX + tickDarkW, innerY, tickLightW, innerH), TickLight * Alpha);
+                    }
+
+                    // 2. Compact status strip directly above the EXP bar (EXP left, FPS|MS, WiFi|Battery%, S|Lv|% right).
+                    if (font != null)
+                    {
+                        if (!ReferenceEquals(_cachedMeasureFont, font))
+                        {
+                            _cachedMeasureFont = font;
+                            _zeroTextHeight = font.MeasureString("0").Y;
+                            _sepTextSize = font.MeasureString(SepText);
+                            _expSizeDirty = true;
+                            _fpsSizeDirty = true;
+                            _pingSizeDirty = true;
+                            _batterySizeDirty = true;
+                            _rightStatusSizeDirty = true;
+                        }
+                        if (_expSizeDirty) { _expTextSize = font.MeasureString(_expText); _expSizeDirty = false; }
+                        if (_fpsSizeDirty) { _fpsTextSize = font.MeasureString(_fpsText); _fpsSizeDirty = false; }
+                        if (_pingSizeDirty) { _pingTextSize = font.MeasureString(_pingText); _pingSizeDirty = false; }
+                        if (_batterySizeDirty) { _batteryTextSize = string.IsNullOrEmpty(_batteryText) ? Vector2.Zero : font.MeasureString(_batteryText); _batterySizeDirty = false; }
+                        if (_rightStatusSizeDirty) { _rightStatusTextSize = font.MeasureString(_rightStatusText); _rightStatusSizeDirty = false; }
+
+                        var chatV = MobileHudControl.ComputeMobileChatLayout(viewSize);
+                        Rectangle pChat = UiScaler.ToActual(new Rectangle(chatV.X, chatV.BottomY - 10, chatV.Width, 10));
+
+                        float pStripH = MathF.Max(18f, MobileHudMetrics.BottomInfoStripRefHeight * scaleRef);
+                        float pStripTop = pBar.Y - pStripH;
+                        float pScale = Math.Clamp((pStripH * 0.70f) / MathF.Max(_zeroTextHeight, 1f), 0.32f, 1.55f);
+                        float edgePad = MathF.Round(18f * scaleRef);
+                        float chatGap = MathF.Round(12f * scaleRef);
+                        float boldOff = MathF.Max(0.55f, 0.7f * scaleRef);
+
+                        // Far left: EXP ("0 / 100") compact bold gold.
+                        Vector2 expSize = _expTextSize * pScale;
+                        Vector2 expPos = new(MathF.Round(edgePad), MathF.Round(pStripTop + (pStripH - expSize.Y) * 0.5f));
+                        DrawShadowedText(sb, font, _expText, expPos, TextGold, pScale, Alpha);
+                        DrawShadowedText(sb, font, _expText, expPos + new Vector2(boldOff, 0f), TextGold, pScale, Alpha);
+
+                        // Right-aligned directly against LEFT edge of chat box: "60FPS | 106MS" (or "--").
+                        Vector2 fpsSize = _fpsTextSize * pScale;
+                        Vector2 sepSize = _sepTextSize * pScale;
+                        Vector2 pingSize = _pingTextSize * pScale;
+                        float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
+                        float fpsX = MathF.Round(MathF.Max(expPos.X + expSize.X + chatGap, pChat.X - chatGap - fpsTotalW));
+                        float fpsY = MathF.Round(pStripTop + (pStripH - fpsSize.Y) * 0.5f);
+                        Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
+                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + boldOff, fpsY), fpsColor, pScale, Alpha);
+                        DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
+                        DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X), fpsY), TextGold, pScale, Alpha);
+                        DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X) + boldOff, fpsY), TextGold, pScale, Alpha);
+
+                        // Far right: "S10 | Lv 1 | 0.0%" compact bold gold.
+                        Vector2 rightSize = _rightStatusTextSize * pScale;
+                        Vector2 rightPos = new(
+                            MathF.Round(MathF.Max(0f, UiScaler.ActualSize.X - edgePad - rightSize.X)),
+                            MathF.Round(pStripTop + (pStripH - rightSize.Y) * 0.5f));
+                        DrawShadowedText(sb, font, _rightStatusText, rightPos, TextGold, pScale, Alpha);
+                        DrawShadowedText(sb, font, _rightStatusText, rightPos + new Vector2(boldOff, 0f), TextGold, pScale, Alpha);
+
+                        // Left-aligned directly against RIGHT edge of chat box: WiFi | Battery %.
+                        int iconSz = Math.Max(14, (int)MathF.Round(pStripH * 0.84f));
+                        int sepGap = Math.Max(4, (int)MathF.Round(6f * scaleRef));
+                        int divW = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
+                        int divH = Math.Max(8, (int)MathF.Round(iconSz * 0.76f));
+                        int iconsX = (int)MathF.Round(pChat.Right + chatGap);
+                        int iconsY = (int)MathF.Round(pStripTop + (pStripH - iconSz) * 0.5f);
+
+                        Color wifiTint = !_pingMs.HasValue
+                            ? GoodColor
+                            : _pingMs.Value < 120
+                                ? GoodColor
+                                : _pingMs.Value < 250
+                                    ? WarnColor
+                                    : BadColor;
+
+                        if (_cachedWifiTexture != null)
+                            sb.Draw(_cachedWifiTexture, new Rectangle(iconsX, iconsY, iconSz, iconSz), wifiTint * Alpha);
+
+                        int divX = iconsX + iconSz + sepGap;
+                        int divY = (int)MathF.Round(pStripTop + (pStripH - divH) * 0.5f);
+                        sb.Draw(pixel, new Rectangle(divX, divY, divW, divH), GoodColor * (0.75f * Alpha));
+
+                        int battX = divX + divW + sepGap;
+                        if (_cachedBatteryTexture != null)
+                            sb.Draw(_cachedBatteryTexture, new Rectangle(battX, iconsY, iconSz, iconSz), GoodColor * Alpha);
+
+                        if (!string.IsNullOrEmpty(_batteryText))
+                        {
+                            Vector2 battTextSize = _batteryTextSize * pScale;
+                            Vector2 battPos = new(
+                                MathF.Round(battX + iconSz + sepGap),
+                                MathF.Round(pStripTop + (pStripH - battTextSize.Y) * 0.5f));
+                            DrawShadowedText(sb, font, _batteryText, battPos, GoodColor, pScale, Alpha);
+                            DrawShadowedText(sb, font, _batteryText, battPos + new Vector2(boldOff, 0f), GoodColor, pScale, Alpha);
+                        }
+                    }
+                }
+                return;
+            }
 
             SpriteBatchScope? scope = null;
             if (!SpriteBatchScope.BatchIsBegun)
@@ -393,7 +553,7 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             try
             {
-                // 1. Dark EXP bar track + subtle top border.
+                // Desktop dark EXP bar track + subtle top border.
                 sb.Draw(pixel, barRect, TrackColor * Alpha);
                 sb.Draw(pixel, new Rectangle(barRect.X, barRect.Y, barRect.Width, 1), TopBorderColor * Alpha);
                 if (barRect.Height > 2)
@@ -424,7 +584,6 @@ namespace Client.Main.Controls.UI.Game.Hud
                         sb.Draw(pixel, new Rectangle(barRect.X + fillW - 1, innerY, 1, innerH), FillEdgeGlow * Alpha);
                 }
 
-                // 10 equal segment ticks (9 internal vertical dividers).
                 for (int i = 1; i < 10; i++)
                 {
                     int tickX = (barRect.Width * i) / 10;
@@ -433,9 +592,6 @@ namespace Client.Main.Controls.UI.Game.Hud
                         sb.Draw(pixel, new Rectangle(tickX + 1, innerY, 1, innerH), TickLight * Alpha);
                 }
 
-                // 2. Bottom info row right above the EXP bar.
-                //    On mobile, anchor FPS|ping flush to the left edge of chat and WiFi/Battery/% flush to the right edge,
-                //    and render text/icons in native back-buffer pixel coordinates for crisp Retina sharpness.
                 if (font != null)
                 {
                     if (!ReferenceEquals(_cachedMeasureFont, font))
@@ -455,154 +611,33 @@ namespace Client.Main.Controls.UI.Game.Hud
                     if (_batterySizeDirty) { _batteryTextSize = string.IsNullOrEmpty(_batteryText) ? Vector2.Zero : font.MeasureString(_batteryText); _batterySizeDirty = false; }
                     if (_rightStatusSizeDirty) { _rightStatusTextSize = font.MeasureString(_rightStatusText); _rightStatusSizeDirty = false; }
 
-                    bool isMobile = VirtualJoystickControl.IsSupportedPlatform;
-                    if (isMobile)
-                    {
-                        Rectangle pBar = UiScaler.ToActual(barRect);
-                        var chatV = MobileHudControl.ComputeMobileChatLayout(viewSize);
-                        Rectangle pChat = UiScaler.ToActual(new Rectangle(chatV.X, chatV.BottomY - 10, chatV.Width, 10));
+                    float stripH = DESKTOP_STRIP_HEIGHT;
+                    float stripTop = barRect.Y - stripH;
+                    float scale = LABEL_SCALE;
+                    float sampleH = _zeroTextHeight * scale;
+                    float maxTextH = MathF.Max(8f, stripH - 2f);
+                    if (sampleH > maxTextH && sampleH > 0f)
+                        scale *= maxTextH / sampleH;
 
-                        float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
-                        float pStripH = MathF.Max(18f, MobileHudMetrics.BottomInfoStripRefHeight * scaleRef);
-                        float pStripTop = pBar.Y - pStripH;
-                        float pScale = Math.Clamp((pStripH * 0.78f) / MathF.Max(_zeroTextHeight, 1f), 0.35f, 1.8f);
-                        float edgePad = MathF.Round(18f * scaleRef);
-                        float chatGap = MathF.Round(12f * scaleRef);
+                    float padX = EDGE_PAD_X;
+                    Vector2 expSize = _expTextSize * scale;
+                    Vector2 expPos = new(padX, stripTop + (stripH - expSize.Y) * 0.5f);
+                    DrawShadowedText(sb, font, _expText, expPos, TextGold, scale, Alpha);
 
-                        // End virtual batch and draw crisp native pixel-space status strip
-                        bool wasInBatch = SpriteBatchScope.BatchIsBegun;
-                        if (wasInBatch)
-                        {
-                            sb.End();
-                        }
-                        else if (scope != null)
-                        {
-                            scope.Value.Dispose();
-                            scope = null;
-                        }
+                    Vector2 fpsSize = _fpsTextSize * scale;
+                    Vector2 sepSize = _sepTextSize * scale;
+                    Vector2 pingSize = _pingTextSize * scale;
+                    float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
+                    float fpsX = MathF.Max(expPos.X + expSize.X + 10f, viewSize.X * 0.25f - fpsTotalW * 0.5f);
+                    float fpsY = stripTop + (stripH - fpsSize.Y) * 0.5f;
+                    Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                    DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
+                    DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
+                    DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);
 
-                        try
-                        {
-                            sb.Begin(
-                                SpriteSortMode.Deferred,
-                                BlendState.AlphaBlend,
-                                SamplerState.LinearClamp,
-                                DepthStencilState.None,
-                                RasterizerState.CullNone,
-                                null,
-                                Matrix.Identity);
-
-                            // Far left: EXP ("0 / 100") bold gold
-                            Vector2 expSize = _expTextSize * pScale;
-                            Vector2 expPos = new(MathF.Round(edgePad), MathF.Round(pStripTop + (pStripH - expSize.Y) * 0.5f));
-                            DrawShadowedText(sb, font, _expText, expPos, TextGold, pScale, Alpha);
-                            DrawShadowedText(sb, font, _expText, expPos + new Vector2(0.75f, 0f), TextGold, pScale, Alpha);
-
-                            // Right-aligned directly against LEFT edge of chat box: "60FPS | 106MS" (or "--")
-                            Vector2 fpsSize = _fpsTextSize * pScale;
-                            Vector2 sepSize = _sepTextSize * pScale;
-                            Vector2 pingSize = _pingTextSize * pScale;
-                            float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
-                            float fpsX = MathF.Round(MathF.Max(expPos.X + expSize.X + chatGap, pChat.X - chatGap - fpsTotalW));
-                            float fpsY = MathF.Round(pStripTop + (pStripH - fpsSize.Y) * 0.5f);
-                            Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
-                            DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
-                            DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + 0.65f, fpsY), fpsColor, pScale, Alpha);
-                            DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
-                            DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X), fpsY), TextGold, pScale, Alpha);
-                            DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X) + 0.65f, fpsY), TextGold, pScale, Alpha);
-
-                            // Far right: "S10 | Lv 1 | 0%" bold gold
-                            Vector2 rightSize = _rightStatusTextSize * pScale;
-                            Vector2 rightPos = new(
-                                MathF.Round(MathF.Max(0f, UiScaler.ActualSize.X - edgePad - rightSize.X)),
-                                MathF.Round(pStripTop + (pStripH - rightSize.Y) * 0.5f));
-                            DrawShadowedText(sb, font, _rightStatusText, rightPos, TextGold, pScale, Alpha);
-                            DrawShadowedText(sb, font, _rightStatusText, rightPos + new Vector2(0.75f, 0f), TextGold, pScale, Alpha);
-
-                            // Left-aligned directly against RIGHT edge of chat box: WiFi | Battery %
-                            int iconSz = Math.Max(14, (int)MathF.Round(pStripH * 0.86f));
-                            int sepGap = Math.Max(4, (int)MathF.Round(6f * scaleRef));
-                            int divW = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
-                            int divH = Math.Max(8, (int)MathF.Round(iconSz * 0.78f));
-                            int iconsX = (int)MathF.Round(pChat.Right + chatGap);
-                            int iconsY = (int)MathF.Round(pStripTop + (pStripH - iconSz) * 0.5f);
-
-                            Color wifiTint = !_pingMs.HasValue
-                                ? GoodColor
-                                : _pingMs.Value < 120
-                                    ? GoodColor
-                                    : _pingMs.Value < 250
-                                        ? WarnColor
-                                        : BadColor;
-
-                            if (_cachedWifiTexture != null)
-                                sb.Draw(_cachedWifiTexture, new Rectangle(iconsX, iconsY, iconSz, iconSz), wifiTint * Alpha);
-
-                            int divX = iconsX + iconSz + sepGap;
-                            int divY = (int)MathF.Round(pStripTop + (pStripH - divH) * 0.5f);
-                            sb.Draw(pixel, new Rectangle(divX, divY, divW, divH), GoodColor * (0.75f * Alpha));
-
-                            int battX = divX + divW + sepGap;
-                            if (_cachedBatteryTexture != null)
-                                sb.Draw(_cachedBatteryTexture, new Rectangle(battX, iconsY, iconSz, iconSz), GoodColor * Alpha);
-
-                            if (!string.IsNullOrEmpty(_batteryText))
-                            {
-                                Vector2 battTextSize = _batteryTextSize * pScale;
-                                Vector2 battPos = new(
-                                    MathF.Round(battX + iconSz + sepGap),
-                                    MathF.Round(pStripTop + (pStripH - battTextSize.Y) * 0.5f));
-                                DrawShadowedText(sb, font, _batteryText, battPos, GoodColor, pScale, Alpha);
-                                DrawShadowedText(sb, font, _batteryText, battPos + new Vector2(0.65f, 0f), GoodColor, pScale, Alpha);
-                            }
-                        }
-                        finally
-                        {
-                            sb.End();
-                            if (wasInBatch)
-                            {
-                                sb.Begin(
-                                    SpriteSortMode.Deferred,
-                                    BlendState.AlphaBlend,
-                                    SamplerState.PointClamp,
-                                    DepthStencilState.None,
-                                    RasterizerState.CullNone,
-                                    null,
-                                    UiScaler.SpriteTransform);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        float stripH = DESKTOP_STRIP_HEIGHT;
-                        float stripTop = barRect.Y - stripH;
-                        float scale = LABEL_SCALE;
-                        float sampleH = _zeroTextHeight * scale;
-                        float maxTextH = MathF.Max(8f, stripH - 2f);
-                        if (sampleH > maxTextH && sampleH > 0f)
-                            scale *= maxTextH / sampleH;
-
-                        float padX = EDGE_PAD_X;
-                        Vector2 expSize = _expTextSize * scale;
-                        Vector2 expPos = new(padX, stripTop + (stripH - expSize.Y) * 0.5f);
-                        DrawShadowedText(sb, font, _expText, expPos, TextGold, scale, Alpha);
-
-                        Vector2 fpsSize = _fpsTextSize * scale;
-                        Vector2 sepSize = _sepTextSize * scale;
-                        Vector2 pingSize = _pingTextSize * scale;
-                        float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
-                        float fpsX = MathF.Max(expPos.X + expSize.X + 10f, viewSize.X * 0.25f - fpsTotalW * 0.5f);
-                        float fpsY = stripTop + (stripH - fpsSize.Y) * 0.5f;
-                        Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
-                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
-                        DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
-                        DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);
-
-                        Vector2 rightSize = _rightStatusTextSize * scale;
-                        Vector2 rightPos = new(MathF.Max(0f, viewSize.X - padX - rightSize.X), stripTop + (stripH - rightSize.Y) * 0.5f);
-                        DrawShadowedText(sb, font, _rightStatusText, rightPos, TextGold, scale, Alpha);
-                    }
+                    Vector2 rightSize = _rightStatusTextSize * scale;
+                    Vector2 rightPos = new(MathF.Max(0f, viewSize.X - padX - rightSize.X), stripTop + (stripH - rightSize.Y) * 0.5f);
+                    DrawShadowedText(sb, font, _rightStatusText, rightPos, TextGold, scale, Alpha);
                 }
             }
             finally
