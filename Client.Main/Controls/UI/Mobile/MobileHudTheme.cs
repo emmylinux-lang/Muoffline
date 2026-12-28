@@ -29,8 +29,9 @@ namespace Client.Main.Controls.UI.Mobile
         public static readonly Color PanelDivider = Color.FromNonPremultiplied(255, 255, 255, 42);
         public static readonly Color ActionBtnBg = Color.FromNonPremultiplied(12, 10, 10, 178);
         public static readonly Color ActionBtnBgPressed = Color.FromNonPremultiplied(44, 40, 36, 218);
-        public static readonly Color ActionBtnRing = Color.FromNonPremultiplied(178, 178, 182, 195);
-        public static readonly Color ActionBtnRingPressed = Color.FromNonPremultiplied(235, 194, 93, 240);
+        public static readonly Color ActionBtnRing = Color.FromNonPremultiplied(228, 230, 236, 238);
+        public static readonly Color ActionBtnRingPressed = Color.FromNonPremultiplied(255, 224, 128, 255);
+        public static readonly Color ActionClusterArc = Color.FromNonPremultiplied(238, 228, 206, 78);
 
         // Player status bar gradients (matte, no glossy highlight)
         public static readonly Color BarTrackNeutral = Color.FromNonPremultiplied(28, 26, 28, 225);
@@ -66,9 +67,10 @@ namespace Client.Main.Controls.UI.Mobile
 
         // Minimap palette
         public static readonly Color MinimapHeaderBg = PanelBg;
-        public static readonly Color MinimapZoomBg = Color.FromNonPremultiplied(12, 10, 10, 168);
-        public static readonly Color MinimapZoomBgPressed = Color.FromNonPremultiplied(46, 42, 34, 218);
-        public static readonly Color MinimapZoomGlyph = Color.FromNonPremultiplied(238, 240, 244, 240);
+        public static readonly Color MinimapZoomBg = Color.FromNonPremultiplied(10, 10, 12, 208);
+        public static readonly Color MinimapZoomBgPressed = Color.FromNonPremultiplied(48, 44, 34, 232);
+        public static readonly Color MinimapZoomBorder = Color.FromNonPremultiplied(255, 255, 255, 72);
+        public static readonly Color MinimapZoomGlyph = Color.FromNonPremultiplied(245, 245, 248, 250);
         public static readonly Color MinimapPlayerDot = Color.FromNonPremultiplied(72, 232, 112, 255);
         public static readonly Color MinimapPlayerHalo = Color.FromNonPremultiplied(72, 232, 112, 115);
 
@@ -147,6 +149,70 @@ namespace Client.Main.Controls.UI.Mobile
             return new Color(v, v, v, v);
         }
 
+        private static bool IsPowerOfTwo(int v) => v > 0 && (v & (v - 1)) == 0;
+
+        /// <summary>
+        /// Creates a Texture2D from premultiplied RGBA level-0 pixels and populates the entire mipmap chain
+        /// (via 2x2 box averaging down to 1x1) when width and height are powers of two.
+        /// Safe across MonoGame Metal (iOS), OpenGL ES (Android), DesktopGL, and WindowsDX.
+        /// </summary>
+        public static Texture2D CreateMipmappedTexture(GraphicsDevice device, int width, int height, Color[] level0Pixels)
+        {
+            if (!IsPowerOfTwo(width) || !IsPowerOfTwo(height))
+            {
+                var nonMip = new Texture2D(device, width, height, false, SurfaceFormat.Color);
+                nonMip.SetData(level0Pixels);
+                return nonMip;
+            }
+
+            var tex = new Texture2D(device, width, height, true, SurfaceFormat.Color);
+            tex.SetData(0, null, level0Pixels, 0, level0Pixels.Length);
+
+            int prevW = width;
+            int prevH = height;
+            Color[] prev = level0Pixels;
+            int levelCount = tex.LevelCount;
+
+            for (int level = 1; level < levelCount; level++)
+            {
+                int nextW = Math.Max(1, prevW >> 1);
+                int nextH = Math.Max(1, prevH >> 1);
+                var next = new Color[nextW * nextH];
+
+                for (int y = 0; y < nextH; y++)
+                {
+                    int sy0 = y << 1;
+                    int sy1 = Math.Min(sy0 + 1, prevH - 1);
+                    int row0 = sy0 * prevW;
+                    int row1 = sy1 * prevW;
+
+                    for (int x = 0; x < nextW; x++)
+                    {
+                        int sx0 = x << 1;
+                        int sx1 = Math.Min(sx0 + 1, prevW - 1);
+
+                        Color c00 = prev[row0 + sx0];
+                        Color c10 = prev[row0 + sx1];
+                        Color c01 = prev[row1 + sx0];
+                        Color c11 = prev[row1 + sx1];
+
+                        next[y * nextW + x] = new Color(
+                            (byte)((c00.R + c10.R + c01.R + c11.R + 2) >> 2),
+                            (byte)((c00.G + c10.G + c01.G + c11.G + 2) >> 2),
+                            (byte)((c00.B + c10.B + c01.B + c11.B + 2) >> 2),
+                            (byte)((c00.A + c10.A + c01.A + c11.A + 2) >> 2));
+                    }
+                }
+
+                tex.SetData(level, null, next, 0, next.Length);
+                prev = next;
+                prevW = nextW;
+                prevH = nextH;
+            }
+
+            return tex;
+        }
+
         /// <summary>
         /// Creates a white premultiplied rounded-rectangle fill mask texture for tinting with SpriteBatch.
         /// </summary>
@@ -160,7 +226,6 @@ namespace Client.Main.Controls.UI.Mobile
             bool roundBottomLeft = true,
             bool roundBottomRight = true)
         {
-            var tex = new Texture2D(device, width, height, false, SurfaceFormat.Color);
             var pixels = new Color[width * height];
             float halfW = (width - 1) * 0.5f;
             float halfH = (height - 1) * 0.5f;
@@ -181,8 +246,7 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return CreateMipmappedTexture(device, width, height, pixels);
         }
 
         /// <summary>
@@ -195,7 +259,6 @@ namespace Client.Main.Controls.UI.Mobile
             float radius,
             float thickness)
         {
-            var tex = new Texture2D(device, width, height, false, SurfaceFormat.Color);
             var pixels = new Color[width * height];
             float halfW = (width - 1) * 0.5f;
             float halfH = (height - 1) * 0.5f;
@@ -211,8 +274,7 @@ namespace Client.Main.Controls.UI.Mobile
                 }
             }
 
-            tex.SetData(pixels);
-            return tex;
+            return CreateMipmappedTexture(device, width, height, pixels);
         }
 
         /// <summary>
