@@ -100,11 +100,15 @@ namespace Client.Main.Scenes
             MobileHudControl.QuickSlotIconType.Antidote,
             MobileHudControl.QuickSlotIconType.TownPortal
         };
+        private readonly InventoryItem[] _mobileQuickSlotItems = new InventoryItem[4];
         private int _pendingMobileQuickSlotIndex = -1;
         private Core.Client.CharacterState _mobileObservedState;
         private bool _mobileHelperEnabled;
         private double _mobileHelperAttackCooldown;
         private double _mobileHelperPotionCooldown;
+        private MobileHudControl.DaggerMode _daggerMode = MobileHudControl.DaggerMode.Peace;
+        private bool _autoHpEmptyNotified;
+        private bool _autoMpEmptyNotified;
 
         // Performance optimization fields - track object IDs for O(1) lookups
         // ───────────────────────── Properties ─────────────────────────
@@ -234,7 +238,7 @@ namespace Client.Main.Scenes
                     OpenInventory = OnMobileInventoryPressed,
                     OpenMapWarp = OnMobileMapHeaderPressed,
                     Attack = OnMobileAttackPressed,
-                    SwordAction = OnMobileAttackPressed,
+                    SwordAction = OnMobileSwordModePressed,
                     ToggleTargetLock = OnMobileTargetLockPressed,
                     UseSkillSlot = OnMobileSkillSlotPressed,
                     UseQuickSlot = OnMobileLeftQuickSlotPressed,
@@ -262,7 +266,9 @@ namespace Client.Main.Scenes
                 _mobileHud = new MobileHudControl
                 {
                     Joystick = _virtualJoystick,
-                    InputBlocked = IsMobileCharacterModalOpen
+                    InputBlocked = IsMobileCharacterModalOpen,
+                    CurrentDaggerMode = _daggerMode,
+                    QuickSlotItemTextureResolver = ResolveMobileQuickSlotItemTexture
                 };
                 Controls.Add(_mobileHud);
                 _mobileHud.BringToFront();
@@ -376,7 +382,11 @@ namespace Client.Main.Scenes
                 RefreshMobileSkillSlotLabels();
                 RefreshMobileQuickSlotLabels();
             }
-            _skillController = new GameSceneSkillController(this, _skillQuickSlot, _logger, _duelController.IsDuelAttackTarget);
+            _skillController = new GameSceneSkillController(
+                this,
+                _skillQuickSlot,
+                _logger,
+                player => (_duelController?.IsDuelAttackTarget(player) == true) || CanPkAttackPlayer(player));
 
             // Player status HUD (top-left corner: avatar + HP/MP/AG bars)
             _playerStatusHud = new PlayerStatusHudControl(MuGame.Network.GetCharacterState());
@@ -801,7 +811,10 @@ namespace Client.Main.Scenes
 
             if (_virtualJoystick?.Visible == true && _virtualJoystick.IsConsumingInput)
                 SetMouseInputConsumed();
+            if (_mobileHelperPotionCooldown > 0)
+                _mobileHelperPotionCooldown = Math.Max(0, _mobileHelperPotionCooldown - gameTime.ElapsedGameTime.TotalSeconds);
             UpdateMobileHelper(gameTime);
+            UpdateAutoPotions(gameTime);
 
             var uiMouse = MuGame.Instance.UiMouseState;
             var prevUiMouse = MuGame.Instance.PrevUiMouseState;
@@ -825,11 +838,11 @@ namespace Client.Main.Scenes
                 }
             }
 
-            // Handle attack clicks on duel opponent players (treat as monster during duel)
+            // Handle attack clicks on duel opponents or PK targets when PK mode is active
             if (!IsMouseInputConsumedThisFrame &&
                 MouseHoverObject is PlayerObject targetPlayer &&
                 targetPlayer != _hero &&
-                (_duelController?.IsDuelAttackTarget(targetPlayer) == true) &&
+                ((_duelController?.IsDuelAttackTarget(targetPlayer) == true) || CanPkAttackPlayer(targetPlayer)) &&
                 MuGame.Instance.Mouse.LeftButton == ButtonState.Pressed &&
                 MuGame.Instance.PrevMouseState.LeftButton == ButtonState.Released) // Fresh press
             {
@@ -861,10 +874,14 @@ namespace Client.Main.Scenes
             if (World == null || World.Status != GameControlStatus.Ready || Hero == null || Hero.IsDead)
                 return;
 
+            // Block normal attacks and swing animation inside safe zone.
+            if (Hero.IsInSafeZone())
+                return;
+
+            float attackRange = Hero.GetAttackRangeTiles();
             MonsterObject target = GetValidLockedTarget();
             if (target == null)
             {
-                float attackRange = Hero.GetAttackRangeTiles();
                 target = FindNearestMonster(attackRange);
             }
 
@@ -874,8 +891,18 @@ namespace Client.Main.Scenes
                 return;
             }
 
+            if (_daggerMode == MobileHudControl.DaggerMode.Pk)
+            {
+                PlayerObject targetPlayer = FindNearestAttackablePlayer(attackRange);
+                if (targetPlayer != null)
+                {
+                    Hero.Attack(targetPlayer);
+                    return;
+                }
+            }
+
             // In offline mode without spawned MonsterObject entities in World.Monsters,
-            // still play the hero's swing animation so ATK/Sword provides immediate feedback.
+            // still play the hero's swing animation so ATK provides immediate feedback outside safe zones.
             if (MuGame.AppSettings?.OfflineMode == true &&
                 !Hero.IsMoving &&
                 !Hero.IsAttackOrSkillAnimationPlaying())
@@ -883,6 +910,88 @@ namespace Client.Main.Scenes
                 var attackAction = Hero.GetAttackAnimation();
                 Hero.PlayAction((ushort)attackAction);
             }
+        }
+
+        private void OnMobileSwordModePressed()
+        {
+            SetMouseInputConsumed();
+            _daggerMode = _daggerMode switch
+            {
+                MobileHudControl.DaggerMode.Peace => MobileHudControl.DaggerMode.Pk,
+                MobileHudControl.DaggerMode.Pk => MobileHudControl.DaggerMode.AutoPotion,
+                _ => MobileHudControl.DaggerMode.Peace
+            };
+
+            if (_daggerMode == MobileHudControl.DaggerMode.AutoPotion)
+            {
+                _autoHpEmptyNotified = false;
+                _autoMpEmptyNotified = false;
+            }
+
+            if (_mobileHud != null)
+            {
+                _mobileHud.CurrentDaggerMode = _daggerMode;
+            }
+
+            switch (_daggerMode)
+            {
+                case MobileHudControl.DaggerMode.Pk:
+                    ShowMobileNotice("Chế độ: PK", MobileHudTheme.StatusBad);
+                    break;
+                case MobileHudControl.DaggerMode.AutoPotion:
+                    ShowMobileNotice("Chế độ: Auto bơm máu/mana", MobileHudTheme.StatusGood);
+                    break;
+                default:
+                    ShowMobileNotice("Chế độ: Hoà bình", MobileHudTheme.WhiteSoft);
+                    break;
+            }
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        private bool CanPkAttackPlayer(PlayerObject targetPlayer)
+        {
+            if (_daggerMode != MobileHudControl.DaggerMode.Pk)
+                return false;
+
+            if (targetPlayer == null || targetPlayer == Hero || targetPlayer.IsDead || targetPlayer.World != World)
+                return false;
+
+            if (Hero == null || Hero.IsDead || Hero.IsInSafeZone() || targetPlayer.IsInSafeZone())
+                return false;
+
+            return true;
+        }
+
+        private PlayerObject FindNearestAttackablePlayer(float maxRange)
+        {
+            if (World == null || Hero == null || _daggerMode != MobileHudControl.DaggerMode.Pk)
+                return null;
+
+            var players = World.Players;
+            if (players == null || players.Count == 0)
+                return null;
+
+            float maxDistSq = maxRange == float.MaxValue ? float.MaxValue : maxRange * maxRange;
+            float bestDistSq = maxDistSq;
+            PlayerObject nearest = null;
+            Vector2 heroPos = Hero.Location;
+
+            for (int i = 0; i < players.Count; i++)
+            {
+                var player = players[i];
+                if (!CanPkAttackPlayer(player) || !player.Visible)
+                    continue;
+
+                float distSq = Vector2.DistanceSquared(heroPos, player.Location);
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    nearest = player;
+                }
+            }
+
+            return nearest;
         }
 
         private void OnMobileTargetLockPressed()
@@ -1239,12 +1348,61 @@ namespace Client.Main.Scenes
             {
                 var iconType = _mobileQuickSlotIconTypes[i];
                 int totalCount = 0;
-                if (charState != null && iconType != MobileHudControl.QuickSlotIconType.None)
+                byte resolvedSlot = 0;
+                bool found = charState != null &&
+                             iconType != MobileHudControl.QuickSlotIconType.None &&
+                             TryFindAutoQuickSlotItem(iconType, charState, out resolvedSlot, out totalCount);
+
+                if (found && totalCount > 0 &&
+                    (iconType == MobileHudControl.QuickSlotIconType.HealthPotion ||
+                     iconType == MobileHudControl.QuickSlotIconType.ManaPotion) &&
+                    charState.GetInventoryItems().TryGetValue(resolvedSlot, out var rawData) &&
+                    rawData != null)
                 {
-                    TryFindAutoQuickSlotItem(iconType, charState, out _, out totalCount);
+                    if (_mobileQuickSlotItems[i] == null ||
+                        !_mobileQuickSlotItems[i].RawData.AsSpan().SequenceEqual(rawData))
+                    {
+                        var def = ItemDatabase.GetItemDefinition(rawData);
+                        _mobileQuickSlotItems[i] = def != null
+                            ? new InventoryItem(def, Point.Zero, rawData, durability: ItemDatabase.GetItemDurability(rawData))
+                            : null;
+                    }
+
+                    if (iconType == MobileHudControl.QuickSlotIconType.HealthPotion)
+                        _autoHpEmptyNotified = false;
+                    else if (iconType == MobileHudControl.QuickSlotIconType.ManaPotion)
+                        _autoMpEmptyNotified = false;
                 }
+                else
+                {
+                    _mobileQuickSlotItems[i] = null;
+                }
+
                 _mobileHud.SetQuickSlotItem(i, totalCount > 0 ? iconType : MobileHudControl.QuickSlotIconType.None, totalCount);
             }
+        }
+
+        private Texture2D ResolveMobileQuickSlotItemTexture(
+            int slotIndex,
+            MobileHudControl.QuickSlotIconType iconType,
+            int width,
+            int height,
+            GameTime gameTime)
+        {
+            if ((uint)slotIndex >= 4 || _inventoryControl == null)
+                return null;
+
+            if (iconType != MobileHudControl.QuickSlotIconType.HealthPotion &&
+                iconType != MobileHudControl.QuickSlotIconType.ManaPotion)
+            {
+                return null;
+            }
+
+            var item = _mobileQuickSlotItems[slotIndex];
+            if (item == null)
+                return null;
+
+            return _inventoryControl.ResolveItemTextureForUi(item, width, height, gameTime);
         }
 
         private static bool TryFindAutoQuickSlotItem(
@@ -1827,7 +1985,6 @@ namespace Client.Main.Scenes
 
             double dt = gameTime.ElapsedGameTime.TotalSeconds;
             if (_mobileHelperAttackCooldown > 0) _mobileHelperAttackCooldown -= dt;
-            if (_mobileHelperPotionCooldown > 0) _mobileHelperPotionCooldown -= dt;
 
             // Auto use HP potion when HP < 50%.
             var charState = MuGame.Network?.GetCharacterState();
@@ -1837,19 +1994,11 @@ namespace Client.Main.Scenes
                 charState.CurrentHealth > 0 &&
                 (ulong)charState.CurrentHealth * 2UL < charState.MaximumHealth)
             {
-                if (TryFindAutoQuickSlotItem(MobileHudControl.QuickSlotIconType.HealthPotion, charState, out byte potionSlot, out int totalCount) &&
-                    totalCount > 0 &&
-                    charState.GetInventoryItems().TryGetValue(potionSlot, out var rawData))
-                {
-                    var definition = ItemDatabase.GetItemDefinition(rawData);
-                    _inventoryControl?.ConsumeInventorySlot(potionSlot, definition);
-                    RefreshMobileQuickSlotLabels();
-                    _mobileHelperPotionCooldown = 0.75;
-                }
+                TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.HealthPotion, charState);
             }
 
-            // Do not fight manual joystick steering.
-            if (_virtualJoystick?.IsActive == true || _mobileHelperAttackCooldown > 0)
+            // Never auto-attack inside safe zone or fight manual joystick steering.
+            if (Hero.IsInSafeZone() || _virtualJoystick?.IsActive == true || _mobileHelperAttackCooldown > 0)
                 return;
 
             MonsterObject target = GetValidLockedTarget() ?? FindNearestMonster(float.MaxValue);
@@ -1861,6 +2010,75 @@ namespace Client.Main.Scenes
             Hero.Attack(target);
             double basicCooldown = Core.Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(charState?.AttackSpeed ?? 0);
             _mobileHelperAttackCooldown = dist <= attackRange ? basicCooldown : 0.8;
+        }
+
+        private void UpdateAutoPotions(GameTime gameTime)
+        {
+            if (_daggerMode != MobileHudControl.DaggerMode.AutoPotion ||
+                _mobileHelperPotionCooldown > 0 ||
+                Hero == null ||
+                Hero.IsDead ||
+                World == null ||
+                World.Status != GameControlStatus.Ready)
+            {
+                return;
+            }
+
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
+                return;
+
+            bool needsHp = charState.MaximumHealth > 0 &&
+                           charState.CurrentHealth > 0 &&
+                           (ulong)charState.CurrentHealth * 2UL < charState.MaximumHealth;
+            if (needsHp)
+            {
+                if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.HealthPotion, charState))
+                {
+                    _autoHpEmptyNotified = false;
+                    return;
+                }
+
+                if (!_autoHpEmptyNotified)
+                {
+                    _autoHpEmptyNotified = true;
+                    ShowMobileNotice("Đã hết bình máu (Auto).", MobileHudTheme.StatusWarn);
+                }
+            }
+
+            bool needsMp = charState.MaximumMana > 0 &&
+                           (ulong)charState.CurrentMana * 10UL < (ulong)charState.MaximumMana * 3UL;
+            if (needsMp)
+            {
+                if (TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType.ManaPotion, charState))
+                {
+                    _autoMpEmptyNotified = false;
+                    return;
+                }
+
+                if (!_autoMpEmptyNotified)
+                {
+                    _autoMpEmptyNotified = true;
+                    ShowMobileNotice("Đã hết bình mana (Auto).", MobileHudTheme.StatusWarn);
+                }
+            }
+        }
+
+        private bool TryConsumeAutoPotion(MobileHudControl.QuickSlotIconType iconType, Core.Client.CharacterState charState)
+        {
+            if (_inventoryControl == null ||
+                !TryFindAutoQuickSlotItem(iconType, charState, out byte potionSlot, out int totalCount) ||
+                totalCount <= 0 ||
+                !charState.GetInventoryItems().TryGetValue(potionSlot, out var rawData))
+            {
+                return false;
+            }
+
+            var definition = ItemDatabase.GetItemDefinition(rawData);
+            _inventoryControl.ConsumeInventorySlot(potionSlot, definition);
+            RefreshMobileQuickSlotLabels();
+            _mobileHelperPotionCooldown = 0.75;
+            return true;
         }
 
         private void OnMobileInventoryPressed()
@@ -2196,6 +2414,7 @@ namespace Client.Main.Scenes
                     _mobileHud.PageTogglePressed -= OnMobilePageTogglePressed;
                     _mobileHud.LeftQuickSlotPressed -= _mobileHudActions.UseQuickSlot;
                     _mobileHud.ChatPressed -= _mobileHudActions.ToggleChat;
+                    _mobileHud.QuickSlotItemTextureResolver = null;
                 }
                 if (_miniMap != null)
                 {

@@ -61,6 +61,13 @@ using Client.Main.Helpers;
             TownPortal = 4
         }
 
+        public enum DaggerMode
+        {
+            Peace = 0,
+            Pk = 1,
+            AutoPotion = 2
+        }
+
         private static Texture2D _cachedSlotFillTexture;
         private static Texture2D _cachedSlotBorderTexture;
         private static Texture2D _cachedCircleTexture;
@@ -70,8 +77,6 @@ using Client.Main.Helpers;
         private static Texture2D _cachedSwordTexture;
         private static Texture2D _cachedCrosshairTexture;
         private static Texture2D _cachedChatIconTexture;
-        private static Texture2D _cachedHealthPotionIcon;
-        private static Texture2D _cachedManaPotionIcon;
         private static Texture2D _cachedAntidoteIcon;
         private static Texture2D _cachedTownPortalIcon;
         private static GraphicsDevice _cachedGraphicsDevice;
@@ -97,6 +102,7 @@ using Client.Main.Helpers;
         private readonly string[] _skillSlotLabels = new string[4];
         private readonly string[] _quickSlotLabels = new string[4];
         private readonly QuickSlotIconType[] _quickSlotIcons = new QuickSlotIconType[4];
+        private readonly Texture2D[] _quickSlotItemTextures = new Texture2D[4];
         private readonly int[] _quickSlotCounts = new int[4];
         private readonly string[] _quickSlotCountTexts = { "0", "0", "0", "0" };
         private int? _activeSwordTouchId;
@@ -120,6 +126,8 @@ using Client.Main.Helpers;
 
         public bool TargetLockActive => _targetLockActive;
         public int SkillPageIndex => _skillPageIndex;
+        public DaggerMode CurrentDaggerMode { get; set; } = DaggerMode.Peace;
+        public Func<int, QuickSlotIconType, int, int, GameTime, Texture2D> QuickSlotItemTextureResolver { get; set; }
         public bool ChatActive
         {
             get => _chatActive;
@@ -515,6 +523,7 @@ using Client.Main.Helpers;
             ref bool chatHeld,
             Span<bool> skillHeld,
             Span<bool> quickHeld,
+            ref bool swordPressed,
             ref bool pagePressed,
             ref bool lockPressed,
             ref bool chatPressed,
@@ -561,6 +570,7 @@ using Client.Main.Helpers;
                 {
                     _activeSwordTouchId = pointerId;
                     swordHeld = true;
+                    swordPressed = true;
                 }
             }
 
@@ -749,6 +759,7 @@ using Client.Main.Helpers;
             Span<bool> quickHeld = stackalloc bool[4];
 
             bool pagePressed = false;
+            bool swordPressed = false;
             bool lockPressed = false;
             bool chatPressed = false;
             Span<bool> skillPressed = stackalloc bool[4];
@@ -783,6 +794,7 @@ using Client.Main.Helpers;
                         ref chatHeld,
                         skillHeld,
                         quickHeld,
+                        ref swordPressed,
                         ref pagePressed,
                         ref lockPressed,
                         ref chatPressed,
@@ -807,6 +819,7 @@ using Client.Main.Helpers;
                     ref chatHeld,
                     skillHeld,
                     quickHeld,
+                    ref swordPressed,
                     ref pagePressed,
                     ref lockPressed,
                     ref chatPressed,
@@ -821,6 +834,7 @@ using Client.Main.Helpers;
                 pageHeld = false;
                 lockHeld = false;
                 chatHeld = false;
+                swordPressed = false;
                 pagePressed = false;
                 lockPressed = false;
                 chatPressed = false;
@@ -850,7 +864,7 @@ using Client.Main.Helpers;
 
             if (!swordHeld)
                 _activeSwordTouchId = null;
-            if (swordHeld)
+            if (swordPressed)
                 SwordPressed?.Invoke();
 
             if (!pageHeld)
@@ -900,8 +914,6 @@ using Client.Main.Helpers;
                 _cachedSwordTexture != null && !_cachedSwordTexture.IsDisposed &&
                 _cachedCrosshairTexture != null && !_cachedCrosshairTexture.IsDisposed &&
                 _cachedChatIconTexture != null && !_cachedChatIconTexture.IsDisposed &&
-                _cachedHealthPotionIcon != null && !_cachedHealthPotionIcon.IsDisposed &&
-                _cachedManaPotionIcon != null && !_cachedManaPotionIcon.IsDisposed &&
                 _cachedAntidoteIcon != null && !_cachedAntidoteIcon.IsDisposed &&
                 _cachedTownPortalIcon != null && !_cachedTownPortalIcon.IsDisposed)
             {
@@ -917,8 +929,6 @@ using Client.Main.Helpers;
             _cachedSwordTexture?.Dispose();
             _cachedCrosshairTexture?.Dispose();
             _cachedChatIconTexture?.Dispose();
-            _cachedHealthPotionIcon?.Dispose();
-            _cachedManaPotionIcon?.Dispose();
             _cachedAntidoteIcon?.Dispose();
             _cachedTownPortalIcon?.Dispose();
 
@@ -932,12 +942,6 @@ using Client.Main.Helpers;
             _cachedSwordTexture = CreateSwordIconTexture(device, IconTextureSize);
             _cachedCrosshairTexture = CreateCrosshairIconTexture(device, IconTextureSize);
             _cachedChatIconTexture = CreateChatIconTexture(device, ChatIconTextureSize);
-            _cachedHealthPotionIcon = CreatePotionIconTexture(
-                device, IconTextureSize,
-                new Color(224, 48, 52), new Color(138, 18, 22), new Color(255, 165, 165), isSlimVial: false, drawCross: false);
-            _cachedManaPotionIcon = CreatePotionIconTexture(
-                device, IconTextureSize,
-                new Color(52, 138, 255), new Color(18, 54, 158), new Color(170, 222, 255), isSlimVial: false, drawCross: false);
             _cachedAntidoteIcon = CreatePotionIconTexture(
                 device, IconTextureSize,
                 new Color(58, 208, 96), new Color(18, 108, 44), new Color(220, 255, 225), isSlimVial: true, drawCross: true);
@@ -949,8 +953,6 @@ using Client.Main.Helpers;
         {
             return iconType switch
             {
-                QuickSlotIconType.HealthPotion => _cachedHealthPotionIcon,
-                QuickSlotIconType.ManaPotion => _cachedManaPotionIcon,
                 QuickSlotIconType.Antidote => _cachedAntidoteIcon,
                 QuickSlotIconType.TownPortal => _cachedTownPortalIcon,
                 _ => null
@@ -1547,6 +1549,30 @@ using Client.Main.Helpers;
             GraphicsDevice device = GraphicsManager.Instance.GraphicsDevice;
             EnsureTextures(device);
 
+            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
+            HudLayout layout = ComputeLayout(viewSize);
+            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
+
+            // Resolve real game item icons (BMD previews) before opening SpriteBatch so render target switches stay clean.
+            for (int i = 0; i < 4; i++)
+            {
+                QuickSlotIconType iconType = _quickSlotIcons[i];
+                int count = _quickSlotCounts[i];
+                if (count > 0 &&
+                    (iconType == QuickSlotIconType.HealthPotion || iconType == QuickSlotIconType.ManaPotion) &&
+                    QuickSlotItemTextureResolver != null)
+                {
+                    Rectangle rawRect = UiScaler.ToActual(layout.GetQuickSlot(i));
+                    int side = Math.Max(24, Math.Min(rawRect.Width, rawRect.Height));
+                    int iconSize = Math.Max(16, (int)MathF.Round(side * 0.74f));
+                    _quickSlotItemTextures[i] = QuickSlotItemTextureResolver(i, iconType, iconSize, iconSize, gameTime);
+                }
+                else
+                {
+                    _quickSlotItemTextures[i] = null;
+                }
+            }
+
             // Render in native back-buffer pixels (LinearClamp + mipmaps) so rings, icons, and labels
             // stay razor-sharp with zero non-integer virtual->actual stretching.
             using var scope = new SpriteBatchScope(
@@ -1562,10 +1588,6 @@ using Client.Main.Helpers;
             SpriteFont font = GraphicsManager.Instance.Font;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
 
-            Vector2 viewSize = UiScaler.VirtualSize.ToVector2();
-            HudLayout layout = ComputeLayout(viewSize);
-            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
-
             // Left quick-slot bar
             for (int i = 0; i < 4; i++)
             {
@@ -1579,7 +1601,8 @@ using Client.Main.Helpers;
                 bool quickPressed = _activeQuickTouchIds[i] != null;
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
-                Texture2D itemIcon = GetQuickSlotIconTexture(iconType);
+                bool isRealItemSlot = iconType == QuickSlotIconType.HealthPotion || iconType == QuickSlotIconType.ManaPotion;
+                Texture2D itemIcon = isRealItemSlot ? _quickSlotItemTextures[i] : GetQuickSlotIconTexture(iconType);
                 int count = _quickSlotCounts[i];
                 Color borderColor = HighlightQuickSlotIndex == i
                     ? new Color(110, 240, 145)
@@ -1597,15 +1620,33 @@ using Client.Main.Helpers;
                     UiDrawHelper.DrawBorder(sb, rect, borderColor, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
                 }
 
-                if (itemIcon != null && count > 0)
+                if (count > 0 && (itemIcon != null || isRealItemSlot))
                 {
-                    int iconSize = Math.Max(16, (int)MathF.Round(rect.Width * 0.74f));
-                    var iconRect = new Rectangle(
-                        rect.X + (rect.Width - iconSize) / 2,
-                        rect.Y + (rect.Height - iconSize) / 2 - (int)MathF.Round(1f * scaleRef),
-                        iconSize,
-                        iconSize);
-                    sb.Draw(itemIcon, iconRect, Color.White);
+                    if (itemIcon != null && !itemIcon.IsDisposed)
+                    {
+                        int iconSize = Math.Max(16, (int)MathF.Round(rect.Width * 0.74f));
+                        var iconRect = new Rectangle(
+                            rect.X + (rect.Width - iconSize) / 2,
+                            rect.Y + (rect.Height - iconSize) / 2 - (int)MathF.Round(1f * scaleRef),
+                            iconSize,
+                            iconSize);
+                        if (isRealItemSlot && itemIcon.Width > 0 && itemIcon.Height > 0)
+                        {
+                            float fit = MathF.Min((float)iconRect.Width / itemIcon.Width, (float)iconRect.Height / itemIcon.Height);
+                            int dw = Math.Max(1, (int)MathF.Round(itemIcon.Width * fit));
+                            int dh = Math.Max(1, (int)MathF.Round(itemIcon.Height * fit));
+                            var fittedRect = new Rectangle(
+                                iconRect.X + (iconRect.Width - dw) / 2,
+                                iconRect.Y + (iconRect.Height - dh) / 2,
+                                dw,
+                                dh);
+                            sb.Draw(itemIcon, fittedRect, Color.White);
+                        }
+                        else
+                        {
+                            sb.Draw(itemIcon, iconRect, Color.White);
+                        }
+                    }
 
                     if (font != null)
                     {
@@ -1661,20 +1702,6 @@ using Client.Main.Helpers;
             CircleButton lockBtn = ToActualCircle(in layout.TargetLock);
             CircleButton chatBtn = ToActualCircle(in layout.Chat);
 
-            // Subtle connecting circular arc linking all outer combat buttons around ATK (drawn behind buttons).
-            if (_cachedClusterArcTexture != null)
-            {
-                float arcRadius = ClusterArcRefRadius * scaleRef;
-                float texRadiusRatio = 0.455f;
-                int arcDiameter = Math.Max(40, (int)MathF.Round(arcRadius / texRadiusRatio));
-                var arcRect = new Rectangle(
-                    (int)MathF.Round(atkBtn.Center.X - arcDiameter * 0.5f),
-                    (int)MathF.Round(atkBtn.Center.Y - arcDiameter * 0.5f),
-                    arcDiameter,
-                    arcDiameter);
-                sb.Draw(_cachedClusterArcTexture, arcRect, MobileHudTheme.ActionClusterArc);
-            }
-
             // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
             float atkLabelScale = (MobileHudMetrics.AtkLabelRefHeight * scaleRef) / atkRawHeight;
@@ -1695,10 +1722,28 @@ using Client.Main.Helpers;
                     DrawCenteredLabel(sb, font, in skBtn, sLabel, activeSkill ? IconColorPressed : IconColorNormal, (skBtn.RadiusY * 0.58f) / lineH);
             }
 
-            // Sword button (d91 at 2699,938 on 2778x1284) to the right of ATK — bolder thick sword icon
+            // Sword / Dagger mode button (d91 at 2699,938 on 2778x1284): Peace / PK / AutoPotion
             bool swordActive = _activeSwordTouchId != null;
-            DrawRoundButton(sb, in swordBtn, swordActive ? BtnFillPressed : BtnFillNormal, swordActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
-            DrawCenteredIcon(sb, _cachedSwordTexture, in swordBtn, 0.76f, swordActive ? IconColorPressed : IconColorNormal);
+            Color swordFill = CurrentDaggerMode switch
+            {
+                DaggerMode.Pk => MobileHudTheme.TargetLockActiveBg,
+                DaggerMode.AutoPotion => MobileHudTheme.UtilityBatteryBg,
+                _ => BtnFillNormal
+            };
+            Color swordBorder = CurrentDaggerMode switch
+            {
+                DaggerMode.Pk => MobileHudTheme.HpTop,
+                DaggerMode.AutoPotion => MobileHudTheme.StatusGood,
+                _ => BtnBorderGray
+            };
+            Color swordIconColor = CurrentDaggerMode switch
+            {
+                DaggerMode.Pk => Color.White,
+                DaggerMode.AutoPotion => Color.White,
+                _ => IconColorNormal
+            };
+            DrawRoundButton(sb, in swordBtn, swordActive ? BtnFillPressed : swordFill, swordActive ? BtnBorderPressed : swordBorder, useThickRing: false);
+            DrawCenteredIcon(sb, _cachedSwordTexture, in swordBtn, 0.76f, swordActive ? IconColorPressed : swordIconColor);
 
             // Page toggle button (d90 at 2456,1183 on 2778x1284, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;

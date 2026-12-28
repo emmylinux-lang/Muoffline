@@ -2786,7 +2786,6 @@ namespace Client.Main.Objects.Player
             bool relaxedSafeZone = IsRelaxedSafeZone(world, flags);
             var weapons = GetWeaponContext();
             bool isInChaosCastle = IsChaosCastleMap(world.WorldIndex);
-            UpdateWeaponHolsterState(isInSafeZone);
             UpdateVehicleState(isInSafeZone);
 
             bool pathQueued = _currentPath?.Count > 0;
@@ -2800,6 +2799,8 @@ namespace Client.Main.Objects.Player
             {
                 mode = MovementMode.Swim;
             }
+
+            UpdateWeaponHolsterState(isInSafeZone || (mode == MovementMode.Swim && !IsAttackOrSkillAnimationPlaying()));
 
             bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 
@@ -2877,7 +2878,6 @@ namespace Client.Main.Objects.Player
             bool relaxedSafeZone = IsRelaxedSafeZone(world, flags);
             var weapons = GetWeaponContext();
             bool isInChaosCastle = IsChaosCastleMap(world.WorldIndex);
-            UpdateWeaponHolsterState(isInSafeZone);
             UpdateVehicleStateFromAppearance(isInSafeZone);
 
             var mode = (!IsMoving && (pathQueued || MovementIntent))
@@ -2888,6 +2888,8 @@ namespace Client.Main.Objects.Player
             {
                 mode = MovementMode.Swim;
             }
+
+            UpdateWeaponHolsterState(isInSafeZone || (mode == MovementMode.Swim && !IsAttackOrSkillAnimationPlaying()));
 
             bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 
@@ -3056,12 +3058,24 @@ namespace Client.Main.Objects.Player
             return action;
         }
 
+        public bool IsInSafeZone()
+        {
+            if (World is not WalkableWorldControl world)
+                return false;
+
+            var flags = world.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y);
+            return flags.HasFlag(TWFlags.SafeZone);
+        }
+
         public void Attack(MonsterObject target)
         {
             if (target == null || World == null) return;
 
             // Don't attack if player is dead
             if (IsDead) return;
+
+            // Don't attack inside safe zone
+            if (IsInSafeZone()) return;
 
             // Don't attack dead monsters
             if (target.IsDead) return;
@@ -3089,6 +3103,7 @@ namespace Client.Main.Objects.Player
             if (dx != 0 || dy != 0)
                 Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy);
 
+            UpdateWeaponHolsterState(false);
             var attackAction = GetAttackAnimation();
             PlayAction((ushort)attackAction);
 
@@ -3111,6 +3126,7 @@ namespace Client.Main.Objects.Player
 
             if (IsDead) return;
             if (target.IsDead) return;
+            if (IsInSafeZone() || target.IsInSafeZone()) return;
 
             float rangeTiles = GetAttackRangeTiles();
             if (Vector2.Distance(Location, target.Location) > rangeTiles)
@@ -3131,6 +3147,7 @@ namespace Client.Main.Objects.Player
             if (dx != 0 || dy != 0)
                 Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy);
 
+            UpdateWeaponHolsterState(false);
             var attackAction = GetAttackAnimation();
             PlayAction((ushort)attackAction);
             PlayWeaponSwingSound();
