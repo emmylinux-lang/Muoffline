@@ -94,8 +94,11 @@ namespace Client.Main.Core.Utilities
                         DropLevel = item.DropLevel,
                         RequiredStrength = item.ReqStr,
                         RequiredDexterity = item.ReqDex,
+                        RequiredVitality = item.ReqVit,
                         RequiredEnergy = item.ReqEne,
+                        RequiredCommand = item.ReqCmd,
                         RequiredLevel = item.ReqLvl,
+                        SkillIndex = item.SkillIndex,
                         TwoHanded = item.TwoHands != 0,
                         Group = item.ItemSubGroup,
                         AllowedClasses = BuildAllowedClasses(item),
@@ -291,6 +294,7 @@ namespace Client.Main.Core.Utilities
             public bool HasSkill;
             public bool HasLuck;
             public int OptionLevel;
+            public byte OptionType;
             public bool IsExcellent;
             public bool IsAncient;
             public byte ExcellentFlags;
@@ -311,6 +315,7 @@ namespace Client.Main.Core.Utilities
                 d.HasSkill = ext.HasSkill;
                 d.HasLuck = ext.HasLuck;
                 d.OptionLevel = ext.OptionLevel;
+                d.OptionType = ext.OptionType;
                 d.IsExcellent = (ext.ExcellentFlags & 0x3F) != 0;
                 d.IsAncient = ext.HasAncient && ext.AncientDiscriminator > 0;
                 d.ExcellentFlags = ext.ExcellentFlags;

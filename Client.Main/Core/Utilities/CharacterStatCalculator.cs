@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Core.Client;
 using MUnique.OpenMU.Network.Packets;
 
@@ -356,6 +357,77 @@ namespace Client.Main.Core.Utilities
             _ => 0
         };
 
+        public readonly struct EquipmentBonusSummary
+        {
+            public readonly int PhysicalMin;
+            public readonly int PhysicalMax;
+            public readonly int MagicBonus;
+            public readonly int Defense;
+            public readonly int DefenseRate;
+            public readonly int DefenseRatePercent;
+            public readonly int AttackSpeed;
+            public readonly int LuckCount;
+            public readonly int CritRate;
+            public readonly int ExcDmgPercent;
+            public readonly int ExcDmgRatePercent;
+            public readonly int LifeOnKillCount;
+            public readonly int ManaOnKillCount;
+            public readonly int ZenDropBonusPercent;
+            public readonly int PrimaryWeaponSkillId;
+            public readonly int SecondaryWeaponSkillId;
+            public readonly bool HasBrokenEquipped;
+
+            public EquipmentBonusSummary(
+                int physicalMin,
+                int physicalMax,
+                int magicBonus,
+                int defense,
+                int defenseRate,
+                int defenseRatePercent,
+                int attackSpeed,
+                int luckCount,
+                int excDmgPercent,
+                int excDmgRatePercent,
+                int lifeOnKillCount,
+                int manaOnKillCount,
+                int zenDropBonusPercent,
+                int primaryWeaponSkillId,
+                int secondaryWeaponSkillId,
+                bool hasBrokenEquipped)
+            {
+                PhysicalMin = physicalMin;
+                PhysicalMax = physicalMax;
+                MagicBonus = magicBonus;
+                Defense = defense;
+                DefenseRate = defenseRate;
+                DefenseRatePercent = defenseRatePercent;
+                AttackSpeed = attackSpeed;
+                LuckCount = luckCount;
+                CritRate = Math.Min(100, luckCount * 5); // Standard MU Luck: +5% crit per item
+                ExcDmgPercent = excDmgPercent;
+                ExcDmgRatePercent = excDmgRatePercent;
+                LifeOnKillCount = lifeOnKillCount;
+                ManaOnKillCount = manaOnKillCount;
+                ZenDropBonusPercent = zenDropBonusPercent;
+                PrimaryWeaponSkillId = primaryWeaponSkillId;
+                SecondaryWeaponSkillId = secondaryWeaponSkillId;
+                HasBrokenEquipped = hasBrokenEquipped;
+            }
+        }
+
+        // Excellent flag bits matching ItemDatabase.ParseExcellentOptions
+        private const byte ExcManaOnKillBit = 0b0000_0001; // MP/8
+        private const byte ExcLifeOnKillBit = 0b0000_0010; // HP/8
+        private const byte ExcDmgPercentBit = 0b0000_0100; // Dmg% (+2% weapon)
+        private const byte ExcSpeedBit = 0b0000_1000;      // Speed (+7)
+        private const byte ExcRateBit = 0b0001_0000;       // Rate (+10% exc dmg / +10% def rate)
+        private const byte ExcZenBit = 0b0010_0000;        // Zen (+30%)
+        private const int ExcSpeedBonusPerItem = 7;
+
+        private const byte WizardRingGroup = 13;
+        private const short WizardRingId = 20;
+        private const int WizardRingSpeedBonus = 10;
+
         /// <summary>
         /// Standard MU item level damage/defense bonus table (+3 per level up to +9, accelerating at +10..+15).
         /// </summary>
@@ -373,113 +445,445 @@ namespace Client.Main.Core.Utilities
             return bonus;
         }
 
-        public static (int min, int max) GetEquippedWeaponDamageBonus(CharacterState? state)
+        /// <summary>
+        /// Returns false when an item has base durability &gt; 0 and current durability has reached 0 (broken).
+        /// Broken items grant no stat bonuses until repaired.
+        /// </summary>
+        public static bool IsItemActive(ItemDefinition? def, int durability)
         {
-            if (state == null) return (0, 0);
+            if (def == null)
+                return false;
 
-            int rightMin = 0, rightMax = 0;
-            int leftMin = 0, leftMax = 0;
-            bool hasRight = false, hasLeft = false;
-
-            var items = state.GetInventoryItems();
-            if (items.TryGetValue(OfflineItemCodec.SlotRightHand, out var rightRaw) && rightRaw != null)
-            {
-                var def = ItemDatabase.GetItemDefinition(rightRaw);
-                if (def != null && (def.DamageMin > 0 || def.DamageMax > 0))
-                {
-                    int lvl = ItemDatabase.ParseItemDetails(rightRaw).Level;
-                    int lvlBonus = CalculateItemLevelBonus(lvl);
-                    rightMin = def.DamageMin + lvlBonus;
-                    rightMax = def.DamageMax + lvlBonus;
-                    hasRight = true;
-                }
-            }
-
-            if (items.TryGetValue(OfflineItemCodec.SlotLeftHand, out var leftRaw) && leftRaw != null)
-            {
-                var def = ItemDatabase.GetItemDefinition(leftRaw);
-                if (def != null && (def.DamageMin > 0 || def.DamageMax > 0) && def.Group != 6) // Group 6 = shields
-                {
-                    int lvl = ItemDatabase.ParseItemDetails(leftRaw).Level;
-                    int lvlBonus = CalculateItemLevelBonus(lvl);
-                    leftMin = def.DamageMin + lvlBonus;
-                    leftMax = def.DamageMax + lvlBonus;
-                    hasLeft = true;
-                }
-            }
-
-            if (hasRight && hasLeft)
-            {
-                // Standard MU dual-wield: 55% of each weapon's damage.
-                int min = (int)Math.Floor(rightMin * 0.55 + leftMin * 0.55);
-                int max = (int)Math.Floor(rightMax * 0.55 + leftMax * 0.55);
-                return (min, max);
-            }
-
-            if (hasRight) return (rightMin, rightMax);
-            if (hasLeft) return (leftMin, leftMax);
-            return (0, 0);
+            int baseMaxDur = def.Group == 5 ? def.MagicDurability : def.BaseDurability;
+            return baseMaxDur <= 0 || durability > 0;
         }
 
-        public static int GetEquippedMagicDamageBonus(CharacterState? state)
+        /// <summary>
+        /// Calculates weapon physical damage including upgrade level (+N), Excellent bonus, and Additional Option (+4 per level).
+        /// </summary>
+        public static (int min, int max) CalculateEquipmentDamageBonus(
+            int baseMin,
+            int baseMax,
+            int level,
+            int optionLevel = 0,
+            bool isExcellent = false,
+            int dropLevel = 0)
         {
-            if (state == null) return 0;
+            if (baseMin <= 0 && baseMax <= 0)
+                return (0, 0);
 
-            int bonus = 0;
-            var items = state.GetInventoryItems();
-            if (items.TryGetValue(OfflineItemCodec.SlotRightHand, out var rightRaw) && rightRaw != null)
-            {
-                var def = ItemDatabase.GetItemDefinition(rightRaw);
-                if (def != null && def.MagicPower > 0)
-                {
-                    bonus = Math.Max(bonus, def.MagicPower + CalculateItemLevelBonus(ItemDatabase.ParseItemDetails(rightRaw).Level));
-                }
-            }
+            int lvlBonus = CalculateItemLevelBonus(level);
+            int excBonus = isExcellent && dropLevel > 0 ? baseMin * 25 / dropLevel + 5 : 0;
+            int optBonus = Math.Max(0, optionLevel) * 4;
 
-            if (items.TryGetValue(OfflineItemCodec.SlotLeftHand, out var leftRaw) && leftRaw != null)
-            {
-                var def = ItemDatabase.GetItemDefinition(leftRaw);
-                if (def != null && def.MagicPower > 0)
-                {
-                    bonus = Math.Max(bonus, def.MagicPower + CalculateItemLevelBonus(ItemDatabase.ParseItemDetails(leftRaw).Level));
-                }
-            }
+            int dmgMin = baseMin > 0 ? baseMin + excBonus + lvlBonus + optBonus : 0;
+            int dmgMax = baseMax > 0 ? baseMax + excBonus + lvlBonus + optBonus : 0;
+            return (dmgMin, dmgMax);
+        }
 
+        /// <summary>
+        /// Calculates staff/magic weapon bonus including upgrade level (+N), Excellent bonus, and Additional Option (+4 per level).
+        /// </summary>
+        public static int CalculateEquipmentMagicDamageBonus(
+            int magicPower,
+            int level,
+            int optionLevel = 0,
+            bool isExcellent = false,
+            int dropLevel = 0)
+        {
+            if (magicPower <= 0)
+                return 0;
+
+            int lvlBonus = CalculateItemLevelBonus(level);
+            int excBonus = isExcellent && dropLevel > 0 ? magicPower * 25 / dropLevel + 5 : 0;
+            int optBonus = Math.Max(0, optionLevel) * 4;
+            return magicPower + excBonus + lvlBonus + optBonus;
+        }
+
+        /// <summary>
+        /// Calculates armor/shield/wings defense including upgrade level (+N), Excellent bonus, and Additional Option.
+        /// Shields gain +1 defense per level (their +Option goes to Defense Rate).
+        /// </summary>
+        public static int CalculateEquipmentDefenseBonus(
+            int baseDefense,
+            int level,
+            int optionLevel = 0,
+            bool isShield = false,
+            bool isExcellent = false,
+            int dropLevel = 0)
+        {
+            if (baseDefense <= 0)
+                return 0;
+
+            int clampedLevel = Math.Clamp(level, 0, 15);
+            if (isShield)
+                return baseDefense + clampedLevel;
+
+            int excBonus = isExcellent && dropLevel > 0 ? baseDefense * 12 / dropLevel + 4 + dropLevel / 5 : 0;
+            int lvlBonus = CalculateItemLevelBonus(clampedLevel);
+            int optBonus = Math.Max(0, optionLevel) * 4;
+            return baseDefense + excBonus + lvlBonus + optBonus;
+        }
+
+        /// <summary>
+        /// Calculates Defense Rate bonus from an item (shields gain +5 per Additional Option level).
+        /// </summary>
+        public static int CalculateEquipmentDefenseRateBonus(int baseDefRate, int optionLevel, bool isShield)
+        {
+            int bonus = Math.Max(0, baseDefRate);
+            if (isShield && optionLevel > 0)
+                bonus += optionLevel * 5;
             return bonus;
         }
 
-        public static int GetEquippedDefenseBonus(CharacterState? state)
+        /// <summary>
+        /// Standard MU STR/AGI/VIT/CMD requirement scaling with item level (+N) and Excellent flag.
+        /// Formula from ZzzInfomation.cpp.
+        /// </summary>
+        public static int CalculateRequiredStat(int baseRequirement, int level, bool isExcellent, int dropLevel)
         {
-            if (state == null) return 0;
+            if (baseRequirement <= 0)
+                return 0;
 
-            int total = 0;
-            var items = state.GetInventoryItems();
-            // Slots: 1=LeftHand (shield), 2=Helm, 3=Armor, 4=Pants, 5=Gloves, 6=Boots, 7=Wings
-            ReadOnlySpan<byte> armorSlots = stackalloc byte[] { 1, 2, 3, 4, 5, 6, 7 };
-            for (int i = 0; i < armorSlots.Length; i++)
+            int itemLevel = dropLevel + (isExcellent ? 25 : 0);
+            return 20 + baseRequirement * (itemLevel + Math.Clamp(level, 0, 15) * 3) * 3 / 100;
+        }
+
+        /// <summary>
+        /// Standard MU Energy requirement scaling with item level (+N).
+        /// Formula from ZzzInfomation.cpp.
+        /// </summary>
+        public static int CalculateRequiredEnergy(int baseEnergy, int level, int dropLevel)
+        {
+            if (baseEnergy <= 0)
+                return 0;
+
+            return 20 + baseEnergy * (dropLevel + Math.Clamp(level, 0, 15) * 3) * 4 / 10;
+        }
+
+        /// <summary>
+        /// Converts AttackSpeed stat to basic attack cooldown in seconds for offline combat and auto-attack helper.
+        /// Speed 0 -> 0.55s, Speed 30 -> 0.43s, Speed 100+ -> 0.16s.
+        /// </summary>
+        public static double CalculateBasicAttackCooldownSeconds(ushort attackSpeed)
+            => Math.Clamp(0.55 - attackSpeed * 0.004, 0.16, 0.65);
+
+        /// <summary>
+        /// Reduces incoming raw monster damage by character total defense (MU standard simple reduction: max(1, dmg - def/2)).
+        /// </summary>
+        public static int CalculateIncomingDamage(int rawMonsterDamage, int totalDefense)
+            => Math.Max(1, rawMonsterDamage - Math.Max(0, totalDefense) / 2);
+
+        /// <summary>
+        /// Rolls a single attack hit inside [min, max] with Luck (crit = max) and Excellent (1.2x max) rules.
+        /// </summary>
+        public static int RollDamage(
+            int min,
+            int max,
+            int critRatePercent,
+            int excDmgRatePercent,
+            int excDmgPercent,
+            Random? rng,
+            out bool isCrit,
+            out bool isExc)
+        {
+            isCrit = false;
+            isExc = false;
+            rng ??= Random.Shared;
+
+            int lo = Math.Max(1, Math.Min(min, max));
+            int hi = Math.Max(lo, max);
+
+            if (excDmgRatePercent > 0 && rng.Next(100) < excDmgRatePercent)
             {
-                byte slot = armorSlots[i];
-                if (!items.TryGetValue(slot, out var raw) || raw == null)
-                    continue;
-
-                var def = ItemDatabase.GetItemDefinition(raw);
-                if (def == null || def.Defense <= 0)
-                    continue;
-
-                int lvl = ItemDatabase.ParseItemDetails(raw).Level;
-                total += def.Defense + CalculateItemLevelBonus(lvl);
+                isExc = true;
+                double excVal = hi * 1.2;
+                if (excDmgPercent > 0)
+                    excVal *= 1.0 + excDmgPercent / 100.0;
+                return Math.Max(1, (int)Math.Ceiling(excVal));
             }
 
-            return total;
+            if (critRatePercent > 0 && rng.Next(100) < critRatePercent)
+            {
+                isCrit = true;
+                int critVal = hi;
+                if (excDmgPercent > 0)
+                    critVal += critVal * excDmgPercent / 100;
+                return Math.Max(1, critVal);
+            }
+
+            int dmg = lo == hi ? lo : rng.Next(lo, hi + 1);
+            if (excDmgPercent > 0)
+                dmg += dmg * excDmgPercent / 100;
+            return Math.Max(1, dmg);
         }
+
+        private struct EquipmentAccumulator
+        {
+            public int RightMin, RightMax;
+            public int LeftMin, LeftMax;
+            public bool HasRightWeapon, HasLeftWeapon;
+            public int MagicBonus;
+            public int Defense;
+            public int DefenseRate;
+            public int DefenseRatePercent;
+            public int MaxWeaponSpeed;
+            public int ExtraSpeed;
+            public int LuckCount;
+            public int ExcDmgPercent;
+            public int ExcDmgRatePercent;
+            public int LifeOnKillCount;
+            public int ManaOnKillCount;
+            public int ZenDropBonusPercent;
+            public int PrimaryWeaponSkillId;
+            public int SecondaryWeaponSkillId;
+            public bool HasBrokenEquipped;
+
+            public void AddItem(byte slot, ItemDefinition? def, ItemDatabase.ItemDetails details, byte group, short number)
+            {
+                if (slot >= OfflineItemCodec.InventoryStartSlot)
+                    return;
+
+                if (def != null && !IsItemActive(def, details.Durability))
+                {
+                    HasBrokenEquipped = true;
+                    return;
+                }
+
+                // Wizard's Ring (+10 attack speed) in ring/pendant slots.
+                if ((slot == OfflineItemCodec.SlotRingLeft ||
+                     slot == OfflineItemCodec.SlotRingRight ||
+                     slot == OfflineItemCodec.SlotPendant) &&
+                    group == WizardRingGroup &&
+                    number == WizardRingId)
+                {
+                    ExtraSpeed += WizardRingSpeedBonus;
+                }
+
+                byte excFlags = details.ExcellentFlags;
+                if ((excFlags & ExcSpeedBit) != 0)
+                    ExtraSpeed += ExcSpeedBonusPerItem;
+                if ((excFlags & ExcManaOnKillBit) != 0)
+                    ManaOnKillCount++;
+                if ((excFlags & ExcLifeOnKillBit) != 0)
+                    LifeOnKillCount++;
+                if ((excFlags & ExcZenBit) != 0)
+                    ZenDropBonusPercent += 30;
+
+                if (details.HasLuck)
+                    LuckCount++;
+
+                if (def == null)
+                    return;
+
+                bool isWeaponSlot = slot == OfflineItemCodec.SlotRightHand || slot == OfflineItemCodec.SlotLeftHand;
+                bool isShield = def.Group == 6;
+                bool isStaff = def.Group == 5;
+
+                if (isWeaponSlot && !isShield)
+                {
+                    if (def.AttackSpeed > MaxWeaponSpeed)
+                        MaxWeaponSpeed = def.AttackSpeed;
+
+                    if ((excFlags & ExcDmgPercentBit) != 0)
+                        ExcDmgPercent += 2;
+                    if ((excFlags & ExcRateBit) != 0)
+                        ExcDmgRatePercent += 10;
+
+                    if (def.DamageMin > 0 || def.DamageMax > 0)
+                    {
+                        // Staff physical damage is secondary; still computed for completeness.
+                        var (dMin, dMax) = CalculateEquipmentDamageBonus(
+                            def.DamageMin, def.DamageMax, details.Level, details.OptionLevel, details.IsExcellent, def.DropLevel);
+                        if (slot == OfflineItemCodec.SlotRightHand)
+                        {
+                            RightMin = dMin;
+                            RightMax = dMax;
+                            HasRightWeapon = true;
+                        }
+                        else
+                        {
+                            LeftMin = dMin;
+                            LeftMax = dMax;
+                            HasLeftWeapon = true;
+                        }
+                    }
+
+                    if (def.MagicPower > 0 || (isStaff && details.OptionLevel > 0))
+                    {
+                        int mBonus = CalculateEquipmentMagicDamageBonus(
+                            def.MagicPower, details.Level, details.OptionLevel, details.IsExcellent, def.DropLevel);
+                        if (mBonus > MagicBonus)
+                            MagicBonus = mBonus;
+                    }
+
+                    if (details.HasSkill && def.SkillIndex > 0)
+                    {
+                        if (slot == OfflineItemCodec.SlotRightHand && PrimaryWeaponSkillId == 0)
+                            PrimaryWeaponSkillId = def.SkillIndex;
+                        else if (slot == OfflineItemCodec.SlotLeftHand && SecondaryWeaponSkillId == 0)
+                            SecondaryWeaponSkillId = def.SkillIndex;
+                    }
+                }
+                else
+                {
+                    // Armor, Shield, Helm, Pants, Gloves, Boots, Wings (slots 1..7)
+                    if (slot is >= OfflineItemCodec.SlotLeftHand and <= OfflineItemCodec.SlotWings)
+                    {
+                        if (def.Defense > 0)
+                        {
+                            Defense += CalculateEquipmentDefenseBonus(
+                                def.Defense, details.Level, details.OptionLevel, isShield, details.IsExcellent, def.DropLevel);
+                        }
+
+                        DefenseRate += CalculateEquipmentDefenseRateBonus(def.DefenseRate, details.OptionLevel, isShield);
+
+                        if ((excFlags & ExcRateBit) != 0)
+                            DefenseRatePercent += 10;
+                        // TODO: S6 armor bit 0x04 represents Damage Decrease +4% (different from weapon Dmg% +2%).
+                        // Wait until ItemDatabase distinguishes weapon vs armor excellent bit tables before applying armor 0x04.
+                    }
+                }
+            }
+
+            public EquipmentBonusSummary Build()
+            {
+                int physMin = 0;
+                int physMax = 0;
+                if (HasRightWeapon && HasLeftWeapon)
+                {
+                    // Standard MU dual-wield: 55% of each weapon's damage.
+                    physMin = (int)Math.Floor(RightMin * 0.55 + LeftMin * 0.55);
+                    physMax = (int)Math.Floor(RightMax * 0.55 + LeftMax * 0.55);
+                }
+                else if (HasRightWeapon)
+                {
+                    physMin = RightMin;
+                    physMax = RightMax;
+                }
+                else if (HasLeftWeapon)
+                {
+                    physMin = LeftMin;
+                    physMax = LeftMax;
+                }
+
+                return new EquipmentBonusSummary(
+                    physMin,
+                    physMax,
+                    MagicBonus,
+                    Defense,
+                    DefenseRate,
+                    DefenseRatePercent,
+                    MaxWeaponSpeed + ExtraSpeed,
+                    LuckCount,
+                    ExcDmgPercent,
+                    ExcDmgRatePercent,
+                    LifeOnKillCount,
+                    ManaOnKillCount,
+                    ZenDropBonusPercent,
+                    PrimaryWeaponSkillId,
+                    SecondaryWeaponSkillId,
+                    HasBrokenEquipped);
+            }
+        }
+
+        /// <summary>
+        /// Computes all equipment stat bonuses directly from a slot->raw-bytes collection without copying dictionaries.
+        /// Accepts an optional definition resolver so unit tests can run without proprietary item.bmd data.
+        /// </summary>
+        public static EquipmentBonusSummary CalculateEquipmentBonuses(
+            IEnumerable<KeyValuePair<byte, byte[]>>? items,
+            Func<byte[], ItemDefinition?>? definitionResolver = null)
+        {
+            if (items == null)
+                return default;
+
+            var acc = new EquipmentAccumulator();
+            foreach (var kvp in items)
+            {
+                byte slot = kvp.Key;
+                byte[]? raw = kvp.Value;
+                if (slot >= OfflineItemCodec.InventoryStartSlot || raw == null || raw.Length == 0)
+                    continue;
+
+                var def = definitionResolver != null
+                    ? definitionResolver(raw)
+                    : ItemDatabase.GetItemDefinition(raw);
+                var details = ItemDatabase.ParseItemDetails(raw);
+                ItemDatabase.TryGetItemGroupAndNumber(raw, out byte group, out short number);
+                acc.AddItem(slot, def, details, group, number);
+            }
+
+            return acc.Build();
+        }
+
+        /// <summary>
+        /// Computes all equipment stat bonuses from offline save item entries.
+        /// </summary>
+        public static EquipmentBonusSummary CalculateEquipmentBonuses(
+            IReadOnlyList<OfflineItemData>? equippedItems,
+            Func<byte, short, ItemDefinition?>? definitionResolver = null)
+        {
+            if (equippedItems == null || equippedItems.Count == 0)
+                return default;
+
+            var acc = new EquipmentAccumulator();
+            for (int i = 0; i < equippedItems.Count; i++)
+            {
+                var entry = equippedItems[i];
+                if (entry == null || entry.Slot >= OfflineItemCodec.InventoryStartSlot)
+                    continue;
+
+                var def = definitionResolver != null
+                    ? definitionResolver(entry.Group, entry.Number)
+                    : ItemDatabase.GetItemDefinition(entry.Group, entry.Number);
+
+                var details = new ItemDatabase.ItemDetails
+                {
+                    Level = entry.Level,
+                    HasSkill = entry.HasSkill,
+                    HasLuck = entry.HasLuck,
+                    OptionLevel = entry.OptionLevel,
+                    OptionType = entry.OptionType,
+                    IsExcellent = (entry.ExcellentFlags & 0x3F) != 0,
+                    IsAncient = entry.AncientDiscriminator > 0,
+                    ExcellentFlags = entry.ExcellentFlags,
+                    Durability = entry.Durability
+                };
+
+                acc.AddItem(entry.Slot, def, details, entry.Group, entry.Number);
+            }
+
+            return acc.Build();
+        }
+
+        public static (int min, int max) GetEquippedWeaponDamageBonus(CharacterState? state)
+        {
+            if (state == null) return (0, 0);
+            var b = state.GetEquipmentBonuses();
+            return (b.PhysicalMin, b.PhysicalMax);
+        }
+
+        public static int GetEquippedMagicDamageBonus(CharacterState? state)
+            => state == null ? 0 : state.GetEquipmentBonuses().MagicBonus;
+
+        public static int GetEquippedDefenseBonus(CharacterState? state)
+            => state == null ? 0 : state.GetEquipmentBonuses().Defense;
 
         public static (int min, int max) GetPhysicalDamage(CharacterState? state)
         {
             if (state == null) return (0, 0);
             var (baseMin, baseMax) = CalculateBasePhysicalDamage(
                 state.Class, state.TotalStrength, state.TotalAgility, state.TotalVitality, state.TotalEnergy);
-            var (wpnMin, wpnMax) = GetEquippedWeaponDamageBonus(state);
-            return (baseMin + wpnMin, baseMax + wpnMax);
+            var b = state.GetEquipmentBonuses();
+            int min = baseMin + b.PhysicalMin;
+            int max = baseMax + b.PhysicalMax;
+            if (b.ExcDmgPercent > 0)
+            {
+                min += min * b.ExcDmgPercent / 100;
+                max += max * b.ExcDmgPercent / 100;
+            }
+            return (min, max);
         }
 
         public static (int min, int max) GetMagicalDamage(CharacterState? state)
@@ -489,21 +893,35 @@ namespace Client.Main.Core.Utilities
             if (baseMin == 0 && baseMax == 0)
                 return (0, 0);
 
-            int magicBonus = GetEquippedMagicDamageBonus(state);
-            return (baseMin + magicBonus, baseMax + magicBonus);
+            var b = state.GetEquipmentBonuses();
+            int min = baseMin + b.MagicBonus;
+            int max = baseMax + b.MagicBonus;
+            if (b.ExcDmgPercent > 0)
+            {
+                min += min * b.ExcDmgPercent / 100;
+                max += max * b.ExcDmgPercent / 100;
+            }
+            return (min, max);
         }
 
         public static int GetDefense(CharacterState? state)
         {
             if (state == null) return 0;
-            return CalculateBaseDefense(state.Class, state.TotalAgility) + GetEquippedDefenseBonus(state);
+            return CalculateBaseDefense(state.Class, state.TotalAgility) + state.GetEquipmentBonuses().Defense;
         }
 
         public static int GetPvMAttackRate(CharacterState? state)
             => state == null ? 0 : CalculatePvMAttackRate(state.Class, state.Level, state.TotalStrength, state.TotalAgility, state.TotalLeadership);
 
         public static int GetPvMDefenseRate(CharacterState? state)
-            => state == null ? 0 : CalculatePvMDefenseRate(state.Class, state.TotalAgility);
+        {
+            if (state == null) return 0;
+            var b = state.GetEquipmentBonuses();
+            int total = CalculatePvMDefenseRate(state.Class, state.TotalAgility) + b.DefenseRate;
+            if (b.DefenseRatePercent > 0)
+                total += total * b.DefenseRatePercent / 100;
+            return total;
+        }
 
         public static int GetPvPAttackRate(CharacterState? state)
             => state == null ? 0 : CalculatePvPAttackRate(state.Class, state.Level, state.TotalAgility);
@@ -664,6 +1082,7 @@ namespace Client.Main.Core.Utilities
         {
             if (state == null) return;
 
+            state.InvalidateEquipmentBonuses();
             uint maxHp = CalculateMaxHealth(state.Class, state.Level, state.TotalVitality);
             uint maxMp = CalculateMaxMana(state.Class, state.Level, state.TotalEnergy);
             uint maxAg = CalculateMaxAbility(
@@ -677,6 +1096,7 @@ namespace Client.Main.Core.Utilities
             state.UpdateMaximumManaAbility(maxMp, maxAg);
             state.UpdateCurrentManaAbility(Math.Min(state.CurrentMana, maxMp), Math.Min(state.CurrentAbility, maxAg));
             state.RecalculateAttackSpeeds();
+            state.SyncWeaponSkillsOffline();
         }
 
         /// <summary>

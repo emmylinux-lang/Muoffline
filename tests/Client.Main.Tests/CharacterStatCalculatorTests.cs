@@ -20,6 +20,7 @@ internal static class Program
         Run("Item level damage/defense bonus progression (+0..+15)", TestItemLevelBonus);
         Run("CharacterState.IncrementStat(Agility) triggers AttackSpeedsChanged", TestIncrementStatAgility);
         InventoryGridTests.RunAll(Run, True);
+        EquipmentAttributeTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

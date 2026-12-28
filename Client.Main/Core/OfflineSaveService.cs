@@ -360,6 +360,8 @@ namespace Client.Main.Core
                     state.AddOrUpdateSkill(new SkillEntryState { SkillId = skill.SkillId, SkillLevel = skill.SkillLevel });
                 }
             }
+
+            Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
         }
 
         public OfflineSaveData ResetToDefault()
@@ -572,8 +574,23 @@ namespace Client.Main.Core
             if (data.Character.MaximumHealth == 0) data.Character.MaximumHealth = 1;
             if (data.Character.MaximumMana == 0) data.Character.MaximumMana = 1;
 
+            // Ensure legacy save entries without DataHex (or with stale hex) still deserialize all attributes cleanly.
+            for (int i = 0; i < data.Character.EquippedItems.Count; i++)
+            {
+                var eq = data.Character.EquippedItems[i];
+                if (eq != null && string.IsNullOrWhiteSpace(eq.DataHex))
+                    OfflineItemCodec.SyncDataHex(eq);
+            }
+            for (int i = 0; i < data.Character.InventoryItems.Count; i++)
+            {
+                var it = data.Character.InventoryItems[i];
+                if (it != null && string.IsNullOrWhiteSpace(it.DataHex))
+                    OfflineItemCodec.SyncDataHex(it);
+            }
+
             var cls = ParseClass(data.Character.Class);
-            int baseDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, data.Character.Agility);
+            var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(data.Character.EquippedItems);
+            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, data.Character.Agility) + equipBonuses.Defense;
             uint computedSd = Utilities.CharacterStatCalculator.CalculateMaxShield(
                 data.Character.Level,
                 data.Character.Strength,
@@ -581,7 +598,7 @@ namespace Client.Main.Core
                 data.Character.Vitality,
                 data.Character.Energy,
                 data.Character.Leadership,
-                baseDef);
+                totalDef);
             if (data.Character.MaximumShield == 0 || (data.Character.MaximumShield == 100 && computedSd > 100))
             {
                 bool wasFull = data.Character.CurrentShield >= data.Character.MaximumShield;

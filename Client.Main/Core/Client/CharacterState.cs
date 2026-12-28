@@ -148,6 +148,13 @@ namespace Client.Main.Core.Client
         public ushort AttackSpeed { get; private set; } = 0;
         public ushort MagicSpeed { get; private set; } = 0;
         public ushort MaximumAttackSpeed { get; private set; } = 0;
+        public bool HasServerAttackSpeeds { get; private set; } = false;
+
+        // Cached equipment stat summary (recomputed only when slots 0..11 or their durability change)
+        private readonly object _equipmentBonusLock = new();
+        private CharacterStatCalculator.EquipmentBonusSummary _cachedEquipmentBonuses;
+        private bool _equipmentBonusesDirty = true;
+        private readonly HashSet<ushort> _grantedWeaponSkillIds = new();
 
         // Inventory and Money
         private readonly ConcurrentDictionary<byte, byte[]> _inventoryItems = new();
@@ -1262,6 +1269,10 @@ namespace Client.Main.Core.Client
         /// </summary>
         public void UpdateAttackSpeeds(ushort attackSpeed, ushort magicSpeed, ushort? maximumAttackSpeed = null)
         {
+            bool serverProvided = attackSpeed > 0 || magicSpeed > 0;
+            if (serverProvided)
+                HasServerAttackSpeeds = true;
+
             // Fallback to calculated values when server sends 0
             if (attackSpeed == 0)
             {
@@ -1290,6 +1301,78 @@ namespace Client.Main.Core.Client
         }
 
         /// <summary>
+        /// Marks the cached equipment bonus summary as dirty so it is recomputed on next read.
+        /// Call only when equipment slots (0..11) or their durability change.
+        /// </summary>
+        public void InvalidateEquipmentBonuses()
+        {
+            lock (_equipmentBonusLock)
+            {
+                _equipmentBonusesDirty = true;
+            }
+        }
+
+        /// <summary>
+        /// Returns cached equipment bonuses (recomputed only when equipment/durability changed — zero per-frame allocations).
+        /// </summary>
+        public CharacterStatCalculator.EquipmentBonusSummary GetEquipmentBonuses()
+        {
+            lock (_equipmentBonusLock)
+            {
+                if (_equipmentBonusesDirty)
+                {
+                    _cachedEquipmentBonuses = CharacterStatCalculator.CalculateEquipmentBonuses(_inventoryItems);
+                    _equipmentBonusesDirty = false;
+                }
+                return _cachedEquipmentBonuses;
+            }
+        }
+
+        /// <summary>
+        /// Synchronizes weapon-granted skills (Skill option on active weapons) in offline mode only.
+        /// Never removes innate/learned skills.
+        /// </summary>
+        public void SyncWeaponSkillsOffline()
+        {
+            if (MuGame.AppSettings?.OfflineMode != true)
+                return;
+
+            var bonuses = GetEquipmentBonuses();
+            ushort primary = bonuses.PrimaryWeaponSkillId > 0 ? (ushort)bonuses.PrimaryWeaponSkillId : (ushort)0;
+            ushort secondary = bonuses.SecondaryWeaponSkillId > 0 ? (ushort)bonuses.SecondaryWeaponSkillId : (ushort)0;
+
+            lock (_equipmentBonusLock)
+            {
+                // Remove previously granted weapon skills that are no longer provided by an active weapon.
+                var toRemove = new List<ushort>();
+                foreach (ushort grantedId in _grantedWeaponSkillIds)
+                {
+                    if (grantedId != primary && grantedId != secondary)
+                        toRemove.Add(grantedId);
+                }
+
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    ushort id = toRemove[i];
+                    _grantedWeaponSkillIds.Remove(id);
+                    RemoveSkill(id);
+                }
+
+                if (primary > 0 && !_skillList.ContainsKey(primary))
+                {
+                    AddOrUpdateSkill(new SkillEntryState { SkillId = primary, SkillLevel = 1 });
+                    _grantedWeaponSkillIds.Add(primary);
+                }
+
+                if (secondary > 0 && secondary != primary && !_skillList.ContainsKey(secondary))
+                {
+                    AddOrUpdateSkill(new SkillEntryState { SkillId = secondary, SkillLevel = 1 });
+                    _grantedWeaponSkillIds.Add(secondary);
+                }
+            }
+        }
+
+        /// <summary>
         /// Calculates attack speed based on agility, character class, and equipped items.
         /// Used as fallback when server doesn't provide attack speed.
         /// </summary>
@@ -1310,99 +1393,11 @@ namespace Client.Main.Core.Client
         }
 
         /// <summary>
-        /// Calculates total attack speed bonus from equipped items.
+        /// Calculates total attack speed bonus from active (non-broken) equipped items.
         /// Includes: weapon attack speed (max from dual-wield), excellent speed options, and Wizard's Ring.
         /// </summary>
         public int CalculateEquipmentAttackSpeedBonus()
-        {
-            int totalBonus = 0;
-
-            // Equipment slots: 0 = Right Hand, 1 = Left Hand, 10-11 = Rings, 9 = Pendant
-            const byte SLOT_RIGHT_HAND = 0;
-            const byte SLOT_LEFT_HAND = 1;
-            const byte SLOT_RING_LEFT = 10;
-            const byte SLOT_RING_RIGHT = 11;
-            const byte SLOT_PENDANT = 9;
-
-            const byte WIZARD_RING_GROUP = 13;
-            const byte WIZARD_RING_ID = 20;
-
-            const byte EXC_SPEED_BIT = 0b0000_1000;
-            const int EXC_SPEED_BONUS = 7; // Excellent Speed option gives +7 attack speed
-
-            // 1. Get max weapon attack speed (from right or left hand)
-            int maxWeaponSpeed = 0;
-
-            if (_inventoryItems.TryGetValue(SLOT_RIGHT_HAND, out byte[] rightHandData))
-            {
-                var weaponDef = Core.Utilities.ItemDatabase.GetItemDefinition(rightHandData);
-                if (weaponDef != null)
-                {
-                    maxWeaponSpeed = Math.Max(maxWeaponSpeed, weaponDef.AttackSpeed);
-                }
-            }
-
-            if (_inventoryItems.TryGetValue(SLOT_LEFT_HAND, out byte[] leftHandData))
-            {
-                var weaponDef = Core.Utilities.ItemDatabase.GetItemDefinition(leftHandData);
-                if (weaponDef != null)
-                {
-                    maxWeaponSpeed = Math.Max(maxWeaponSpeed, weaponDef.AttackSpeed);
-                }
-            }
-
-            totalBonus += maxWeaponSpeed;
-
-            // 2. Check all equipment slots for Excellent Speed option
-            foreach (var kvp in _inventoryItems)
-            {
-                byte slot = kvp.Key;
-                byte[] itemData = kvp.Value;
-
-                // Only check equipment slots (0-11)
-                if (slot > 11 || itemData.Length < 4)
-                    continue;
-
-                if (Core.Utilities.ItemDatabase.TryGetExcellentFlags(itemData, out byte excByte) && (excByte & EXC_SPEED_BIT) != 0)
-                {
-                    totalBonus += EXC_SPEED_BONUS;
-                }
-            }
-
-            // 3. Check for Wizard's Ring (+10 attack speed)
-            if (_inventoryItems.TryGetValue(SLOT_RING_LEFT, out byte[] leftRingData))
-            {
-                if (Core.Utilities.ItemDatabase.TryGetItemGroupAndNumber(leftRingData, out var group, out var id)
-                    && group == WIZARD_RING_GROUP
-                    && id == WIZARD_RING_ID)
-                {
-                    totalBonus += 10;
-                }
-            }
-
-            if (_inventoryItems.TryGetValue(SLOT_RING_RIGHT, out byte[] rightRingData))
-            {
-                if (Core.Utilities.ItemDatabase.TryGetItemGroupAndNumber(rightRingData, out var group, out var id)
-                    && group == WIZARD_RING_GROUP
-                    && id == WIZARD_RING_ID)
-                {
-                    totalBonus += 10;
-                }
-            }
-
-            // Also check pendant slot using unified parser (supports both extended S6 and legacy bytes)
-            if (_inventoryItems.TryGetValue(SLOT_PENDANT, out byte[] pendantData))
-            {
-                if (Core.Utilities.ItemDatabase.TryGetItemGroupAndNumber(pendantData, out var group, out var id)
-                    && group == WIZARD_RING_GROUP
-                    && id == WIZARD_RING_ID)
-                {
-                    totalBonus += 10;
-                }
-            }
-
-            return totalBonus;
-        }
+            => GetEquipmentBonuses().AttackSpeed;
 
         /// <summary>
         /// Increments a specific character stat attribute by a given amount.
@@ -1457,6 +1452,11 @@ namespace Client.Main.Core.Client
         public void ClearInventory()
         {
             _inventoryItems.Clear();
+            InvalidateEquipmentBonuses();
+            lock (_equipmentBonusLock)
+            {
+                _grantedWeaponSkillIds.Clear();
+            }
             InventoryChanged?.Invoke();
             _logger.LogDebug("Inventory cleared.");
         }
@@ -1467,18 +1467,26 @@ namespace Client.Main.Core.Client
         public void AddOrUpdateInventoryItem(byte slot, byte[] itemData)
         {
             _inventoryItems[slot] = itemData;
-            InventoryChanged?.Invoke();
             if (slot < 12) // equipment slots 0..11
             {
-                EquipmentChanged?.Invoke();
-
-                // Recalculate attack speeds if equipment changes affect attack speed
-                // (weapons, rings, pendants with excellent speed options)
-                if (IsAttackSpeedAffectingSlot(slot))
+                InvalidateEquipmentBonuses();
+                if (MuGame.AppSettings?.OfflineMode == true)
+                {
+                    CharacterStatCalculator.RecalculateDerivedOffline(this);
+                }
+                else if (!HasServerAttackSpeeds && IsAttackSpeedAffectingSlot(slot))
                 {
                     RecalculateAttackSpeedsFromEquipment();
                 }
+
+                InventoryChanged?.Invoke();
+                EquipmentChanged?.Invoke();
             }
+            else
+            {
+                InventoryChanged?.Invoke();
+            }
+
             string itemName = ItemDatabase.GetItemName(itemData) ?? "Unknown Item";
             _logger.LogDebug("Inventory item added/updated at slot {Slot}: {ItemName}", slot, itemName);
         }
@@ -1491,17 +1499,26 @@ namespace Client.Main.Core.Client
             bool removed = _inventoryItems.TryRemove(slot, out _);
             if (removed)
             {
-                InventoryChanged?.Invoke();
                 if (slot < 12) // equipment slots 0..11
                 {
-                    EquipmentChanged?.Invoke();
-
-                    // Recalculate attack speeds if equipment changes affect attack speed
-                    if (IsAttackSpeedAffectingSlot(slot))
+                    InvalidateEquipmentBonuses();
+                    if (MuGame.AppSettings?.OfflineMode == true)
+                    {
+                        CharacterStatCalculator.RecalculateDerivedOffline(this);
+                    }
+                    else if (!HasServerAttackSpeeds && IsAttackSpeedAffectingSlot(slot))
                     {
                         RecalculateAttackSpeedsFromEquipment();
                     }
+
+                    InventoryChanged?.Invoke();
+                    EquipmentChanged?.Invoke();
                 }
+                else
+                {
+                    InventoryChanged?.Invoke();
+                }
+
                 _logger.LogDebug("Inventory item removed from slot {Slot}", slot);
             }
             else
@@ -1557,15 +1574,33 @@ namespace Client.Main.Core.Client
 
         /// <summary>
         /// Updates the durability of an item in the inventory at a specific slot.
-        /// Assumes durability is at index 2 in the item data byte array.
+        /// Invalidates equipment bonuses and recalculates stats when an equipped item breaks (0) or is repaired (&gt;0).
         /// </summary>
         public void UpdateItemDurability(byte slot, byte durability)
         {
             if (_inventoryItems.TryGetValue(slot, out byte[] itemData))
             {
+                byte prevDur = ItemDatabase.GetItemDurability(itemData);
                 if (ItemDatabase.TrySetItemDurability(itemData, durability))
                 {
                     _logger.LogDebug("Item durability updated for slot {Slot} to {Durability}", slot, durability);
+                    if (slot < 12 && (prevDur == 0) != (durability == 0))
+                    {
+                        InvalidateEquipmentBonuses();
+                        if (MuGame.AppSettings?.OfflineMode == true)
+                        {
+                            CharacterStatCalculator.RecalculateDerivedOffline(this);
+                        }
+                        else if (!HasServerAttackSpeeds)
+                        {
+                            RecalculateAttackSpeedsFromEquipment();
+                        }
+
+                        RaiseInventoryChanged();
+                        EquipmentChanged?.Invoke();
+                        return;
+                    }
+
                     RaiseInventoryChanged(); // Trigger UI refresh after durability update
                 }
                 else

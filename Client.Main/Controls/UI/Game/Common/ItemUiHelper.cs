@@ -76,70 +76,22 @@ namespace Client.Main.Controls.UI.Game.Common
         }
 
         /// <summary>
-        /// Calculates damage with level bonus.
-        /// Formula from ZzzInfomation.cpp (line 501-514)
+        /// Calculates damage with level, excellent, and optional Additional Option bonuses (delegates to CharacterStatCalculator).
         /// </summary>
-        public static (int min, int max) CalculateDamageWithLevel(int baseMin, int baseMax, int level, bool isExcellent, int dropLevel)
-        {
-            int dmgMin = baseMin;
-            int dmgMax = baseMax;
-
-            if (baseMin > 0)
-            {
-                if (isExcellent && dropLevel > 0)
-                    dmgMin += baseMin * 25 / dropLevel + 5;
-                dmgMin += level * 3;
-            }
-
-            if (baseMax > 0)
-            {
-                if (isExcellent && dropLevel > 0)
-                    dmgMax += baseMin * 25 / dropLevel + 5;
-                dmgMax += level * 3;
-            }
-
-            return (dmgMin, dmgMax);
-        }
+        public static (int min, int max) CalculateDamageWithLevel(int baseMin, int baseMax, int level, bool isExcellent, int dropLevel, int optionLevel = 0)
+            => CharacterStatCalculator.CalculateEquipmentDamageBonus(baseMin, baseMax, level, optionLevel, isExcellent, dropLevel);
 
         /// <summary>
-        /// Calculates defense with level bonus.
-        /// Formula from ZzzInfomation.cpp (line 516-530)
+        /// Calculates defense with level, excellent, and optional Additional Option bonuses (delegates to CharacterStatCalculator).
         /// </summary>
-        public static int CalculateDefenseWithLevel(int baseDefense, int level, bool isShield, bool isExcellent, int dropLevel)
-        {
-            int defense = baseDefense;
-
-            if (defense > 0)
-            {
-                if (isShield)
-                {
-                    defense += level; // Shields: +level
-                }
-                else
-                {
-                    if (isExcellent && dropLevel > 0)
-                        defense += baseDefense * 12 / dropLevel + 4 + dropLevel / 5;
-                    defense += level * 3; // Non-shields: +level*3
-                }
-            }
-
-            return defense;
-        }
+        public static int CalculateDefenseWithLevel(int baseDefense, int level, bool isShield, bool isExcellent, int dropLevel, int optionLevel = 0)
+            => CharacterStatCalculator.CalculateEquipmentDefenseBonus(baseDefense, level, optionLevel, isShield, isExcellent, dropLevel);
 
         /// <summary>
-        /// Calculates requirements with level and excellent bonuses.
-        /// Formula from ZzzInfomation.cpp (line 540-551)
+        /// Calculates requirements with level and excellent bonuses (delegates to CharacterStatCalculator).
         /// </summary>
         public static int CalculateRequirement(int baseRequirement, int level, bool isExcellent, int dropLevel)
-        {
-            if (baseRequirement == 0) return 0;
-
-            int itemLevel = dropLevel;
-            if (isExcellent)
-                itemLevel += 25; // Excellent adds +25 to ItemLevel for requirements
-
-            return 20 + baseRequirement * (itemLevel + level * 3) * 3 / 100;
-        }
+            => CharacterStatCalculator.CalculateRequiredStat(baseRequirement, level, isExcellent, dropLevel);
 
         public static bool CanEquipItem(
             ItemDefinition def,
@@ -195,12 +147,32 @@ namespace Client.Main.Controls.UI.Game.Common
                 }
             }
 
+            if (def.RequiredVitality > 0)
+            {
+                int reqVit = CalculateRequirement(def.RequiredVitality, details.Level, isExc, def.DropLevel);
+                if (characterState.TotalVitality < reqVit)
+                {
+                    reason = $"Không đủ Thể lực (cần {reqVit}).";
+                    return false;
+                }
+            }
+
             if (def.RequiredEnergy > 0)
             {
-                int reqEne = 20 + def.RequiredEnergy * (def.DropLevel + details.Level * 3) * 4 / 10;
+                int reqEne = CharacterStatCalculator.CalculateRequiredEnergy(def.RequiredEnergy, details.Level, def.DropLevel);
                 if (characterState.TotalEnergy < reqEne)
                 {
                     reason = $"Không đủ Năng lượng (cần {reqEne}).";
+                    return false;
+                }
+            }
+
+            if (def.RequiredCommand > 0)
+            {
+                int reqCmd = CalculateRequirement(def.RequiredCommand, details.Level, isExc, def.DropLevel);
+                if (characterState.TotalLeadership < reqCmd)
+                {
+                    reason = $"Không đủ Mệnh lệnh (cần {reqCmd}).";
                     return false;
                 }
             }
@@ -238,37 +210,62 @@ namespace Client.Main.Controls.UI.Game.Common
             }
         }
 
+        public static Color GetItemNameColor(InventoryItem item, int maxDurability)
+        {
+            if (item == null)
+                return Color.White;
+
+            if (maxDurability > 0 && item.Durability == 0)
+                return new Color(255, 90, 90);
+
+            var details = item.Details;
+            if (details.IsAncient)
+                return new Color(0, 255, 160);
+            if (details.IsExcellent)
+                return new Color(110, 255, 110);
+            if (details.Level >= 7)
+                return new Color(255, 210, 80);
+            if (details.Level > 0 || details.HasBlueOptions)
+                return new Color(130, 190, 255);
+            return Color.White;
+        }
+
         public static List<(string text, Color color)> BuildTooltipLines(InventoryItem item)
         {
             var lines = new List<(string, Color)>();
-            if (item?.Definition == null || item?.Details is null)
+            if (item?.Definition == null)
                 return lines;
 
             var details = item.Details;
-
-            var characterState = MuGame.Network?.GetCharacterState();
-
-            string name = details.IsExcellent ? $"Excellent {item.Definition.Name}"
-                        : details.IsAncient ? $"Ancient {item.Definition.Name}"
-                        : item.Definition.Name;
-
-            if (details.Level > 0)
-                name += $" +{details.Level}";
-
-            lines.Add((name, Color.White));
-
             var def = item.Definition;
             int itemLevel = details.Level;
             bool isExcellent = details.IsExcellent;
             bool isStaff = def.Group == 5;
             bool isShield = def.Group == 6;
 
+            int maxDurability = CalculateMaxDurability(def, details, isStaff);
+            bool isBroken = maxDurability > 0 && item.Durability == 0;
+
+            var characterState = MuGame.Network?.GetCharacterState();
+
+            string name = isExcellent ? $"Excellent {def.Name}"
+                        : details.IsAncient ? $"Ancient {def.Name}"
+                        : def.Name;
+
+            if (itemLevel > 0)
+                name += $" +{itemLevel}";
+            if (isBroken)
+                name += " [HỎNG]";
+
+            lines.Add((name, GetItemNameColor(item, maxDurability)));
+
             // Physical damage (all weapons including staffs)
             if (def.DamageMin > 0 || def.DamageMax > 0)
             {
-                var (dmgMin, dmgMax) = CalculateDamageWithLevel(def.DamageMin, def.DamageMax, itemLevel, isExcellent, def.DropLevel);
+                var (dmgMin, dmgMax) = CharacterStatCalculator.CalculateEquipmentDamageBonus(
+                    def.DamageMin, def.DamageMax, itemLevel, isStaff ? 0 : details.OptionLevel, isExcellent, def.DropLevel);
 
-                // Staffs have special calculation: DamageMin / 2 + Level * 2
+                // Staffs have special physical damage display: DamageMin / 2 + Level * 2
                 if (isStaff)
                 {
                     dmgMin = dmgMin / 2 + itemLevel * 2;
@@ -285,18 +282,32 @@ namespace Client.Main.Controls.UI.Game.Common
             // Wizard damage (for staffs and other magic weapons)
             if (def.MagicPower > 0)
             {
-                lines.Add(($"Wizardry Damage : {def.MagicPower}%", new Color(150, 200, 255)));
+                int magicTotal = CharacterStatCalculator.CalculateEquipmentMagicDamageBonus(
+                    def.MagicPower, itemLevel, details.OptionLevel, isExcellent, def.DropLevel);
+                lines.Add(($"Wizardry Damage : +{magicTotal}", new Color(150, 200, 255)));
             }
 
             // Defense
             if (def.Defense > 0)
             {
-                int defense = CalculateDefenseWithLevel(def.Defense, itemLevel, isShield, isExcellent, def.DropLevel);
+                int defense = CharacterStatCalculator.CalculateEquipmentDefenseBonus(
+                    def.Defense, itemLevel, details.OptionLevel, isShield, isExcellent, def.DropLevel);
                 lines.Add(($"Defense     : {defense}", Color.Orange));
             }
 
-            if (def.DefenseRate > 0) lines.Add(($"Defense Rate: {def.DefenseRate}", Color.Orange));
-            if (def.AttackSpeed > 0) lines.Add(($"Attack Speed: {def.AttackSpeed}", Color.Orange));
+            int totalDefRate = CharacterStatCalculator.CalculateEquipmentDefenseRateBonus(
+                def.DefenseRate, details.OptionLevel, isShield);
+            if (totalDefRate > 0)
+                lines.Add(($"Defense Rate: {totalDefRate}", Color.Orange));
+
+            if (def.AttackSpeed > 0)
+            {
+                bool hasExcSpeed = (details.ExcellentFlags & 0b0000_1000) != 0;
+                string speedLine = hasExcSpeed
+                    ? $"Attack Speed: {def.AttackSpeed + 7} (+7 Exc)"
+                    : $"Attack Speed: {def.AttackSpeed}";
+                lines.Add((speedLine, Color.Orange));
+            }
 
             // Movement speed for boots/gloves
             if (def.WalkSpeed > 0)
@@ -304,14 +315,14 @@ namespace Client.Main.Controls.UI.Game.Common
                 lines.Add(($"Movement Speed : {def.WalkSpeed}", new Color(100, 255, 100)));
             }
 
-            // Max durability with level/excellent/ancient bonuses
-            int maxDurability = CalculateMaxDurability(def, details, isStaff);
-
             // Only show durability if item has durability (maxDurability > 0)
             // This excludes jewels, scrolls, and other items without durability
             if (maxDurability > 0)
             {
-                lines.Add(($"Durability : {item.Durability}/{maxDurability}", Color.Silver));
+                if (isBroken)
+                    lines.Add(($"Durability : 0/{maxDurability} (HỎNG - mất tác dụng)", new Color(255, 90, 90)));
+                else
+                    lines.Add(($"Durability : {item.Durability}/{maxDurability}", item.Durability * 4 <= maxDurability ? new Color(255, 165, 80) : Color.Silver));
             }
 
             if (def.RequiredLevel > 0)
@@ -333,11 +344,23 @@ namespace Client.Main.Controls.UI.Game.Common
                 Color color = (characterState != null && characterState.TotalAgility >= reqDex) ? Color.LightGray : Color.Red;
                 lines.Add(($"Required Agility : {reqDex}", color));
             }
+            if (def.RequiredVitality > 0)
+            {
+                int reqVit = CalculateRequirement(def.RequiredVitality, itemLevel, isExcellent, def.DropLevel);
+                Color color = (characterState != null && characterState.TotalVitality >= reqVit) ? Color.LightGray : Color.Red;
+                lines.Add(($"Required Vitality: {reqVit}", color));
+            }
             if (def.RequiredEnergy > 0)
             {
-                int reqEne = 20 + def.RequiredEnergy * (def.DropLevel + itemLevel * 3) * 4 / 10; // Energy uses different formula
+                int reqEne = CharacterStatCalculator.CalculateRequiredEnergy(def.RequiredEnergy, itemLevel, def.DropLevel);
                 Color color = (characterState != null && characterState.TotalEnergy >= reqEne) ? Color.LightGray : Color.Red;
                 lines.Add(($"Required Energy  : {reqEne}", color));
+            }
+            if (def.RequiredCommand > 0)
+            {
+                int reqCmd = CalculateRequirement(def.RequiredCommand, itemLevel, isExcellent, def.DropLevel);
+                Color color = (characterState != null && characterState.TotalLeadership >= reqCmd) ? Color.LightGray : Color.Red;
+                lines.Add(($"Required Command : {reqCmd}", color));
             }
 
             if (def.AllowedClasses != null)
@@ -354,15 +377,29 @@ namespace Client.Main.Controls.UI.Game.Common
             }
 
             if (details.OptionLevel > 0)
-                lines.Add(($"Additional Option : +{details.OptionLevel * 4}", new Color(80, 255, 80)));
+            {
+                string optLabel = isShield
+                    ? $"Additional Defense Rate : +{details.OptionLevel * 5}"
+                    : isStaff
+                        ? $"Additional Wizardry Dmg : +{details.OptionLevel * 4}"
+                        : def.Group <= 5
+                            ? $"Additional Damage : +{details.OptionLevel * 4}"
+                            : $"Additional Defense : +{details.OptionLevel * 4}";
+                lines.Add((optLabel, new Color(80, 255, 80)));
+            }
 
             if (details.HasLuck) lines.Add(("+Luck  (Crit +5 %, Jewel +25 %)", Color.CornflowerBlue));
-            if (details.HasSkill) lines.Add(("+Skill (Right mouse click - skill)", Color.CornflowerBlue));
-
-            if (details.IsExcellent)
+            if (details.HasSkill)
             {
-                byte excByte = item.RawData.Length > 3 ? item.RawData[3] : (byte)0;
-                foreach (var option in ItemDatabase.ParseExcellentOptions(excByte))
+                string skillLabel = def.SkillIndex > 0
+                    ? $"+Skill: {SkillDatabase.GetSkillName(def.SkillIndex)}"
+                    : "+Skill (Right mouse click - skill)";
+                lines.Add((skillLabel, Color.CornflowerBlue));
+            }
+
+            if (isExcellent)
+            {
+                foreach (var option in ItemDatabase.ParseExcellentOptions(details.ExcellentFlags))
                     lines.Add(($"+{option}", new Color(128, 255, 128)));
             }
 

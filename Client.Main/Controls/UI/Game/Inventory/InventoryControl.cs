@@ -1479,15 +1479,28 @@ namespace Client.Main.Controls.UI.Game.Inventory
                         var npcShop = NpcShopControl.Instance;
                         if (npcShop != null && npcShop.Visible && npcShop.IsRepairMode)
                         {
-                            // Repair mode - send repair request instead of picking up item
+                            // Repair mode - repair offline or send repair request
                             if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
                             {
                                 byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                                var svc = _networkManager?.GetCharacterService();
-                                if (svc != null)
+                                if (MuGame.AppSettings?.OfflineMode == true)
                                 {
-                                    _ = svc.SendRepairItemRequestAsync(itemSlot, false);
-                                    SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                    var state = _networkManager?.GetCharacterState();
+                                    bool ok = ItemPriceCalculator.TryRepairItemOffline(state, itemSlot, isSelfRepair: false, out _, out string msg);
+                                    if (ok && state != null)
+                                        MuGame.OfflineSaveService?.RequestAutoSave(state);
+                                    if (Scene is Scenes.GameScene gs)
+                                        gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
+                                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                                }
+                                else
+                                {
+                                    var svc = _networkManager?.GetCharacterService();
+                                    if (svc != null)
+                                    {
+                                        _ = svc.SendRepairItemRequestAsync(itemSlot, false);
+                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                    }
                                 }
                             }
                             return;
@@ -1496,15 +1509,28 @@ namespace Client.Main.Controls.UI.Game.Inventory
                         // Check if in self repair mode
                         else if (_isRepairMode)
                         {
-                            // Self repair mode - send repair request instead of picking up item
+                            // Self repair mode - repair offline or send repair request
                             if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
                             {
                                 byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                                var svc = _networkManager?.GetCharacterService();
-                                if (svc != null)
+                                if (MuGame.AppSettings?.OfflineMode == true)
                                 {
-                                    _ = svc.SendRepairItemRequestAsync(itemSlot, true);
-                                    SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                    var state = _networkManager?.GetCharacterState();
+                                    bool ok = ItemPriceCalculator.TryRepairItemOffline(state, itemSlot, isSelfRepair: true, out _, out string msg);
+                                    if (ok && state != null)
+                                        MuGame.OfflineSaveService?.RequestAutoSave(state);
+                                    if (Scene is Scenes.GameScene gs)
+                                        gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
+                                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                                }
+                                else
+                                {
+                                    var svc = _networkManager?.GetCharacterService();
+                                    if (svc != null)
+                                    {
+                                        _ = svc.SendRepairItemRequestAsync(itemSlot, true);
+                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                    }
                                 }
                             }
                             return;
@@ -1558,15 +1584,28 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             var npcShop = NpcShopControl.Instance;
                             if (npcShop != null && npcShop.Visible && npcShop.IsRepairMode)
                             {
-                                // Repair mode - send repair request for equipped item
+                                // Repair mode - repair offline or send repair request for equipped item
                                 if (Core.Utilities.ItemPriceCalculator.IsRepairable(eqItem))
                                 {
                                     byte equipSlot = (byte)_hoveredEquipSlot;
-                                    var svc = _networkManager?.GetCharacterService();
-                                    if (svc != null)
+                                    if (MuGame.AppSettings?.OfflineMode == true)
                                     {
-                                        _ = svc.SendRepairItemRequestAsync(equipSlot, false);
-                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                        var state = _networkManager?.GetCharacterState();
+                                        bool ok = ItemPriceCalculator.TryRepairItemOffline(state, equipSlot, isSelfRepair: false, out _, out string msg);
+                                        if (ok && state != null)
+                                            MuGame.OfflineSaveService?.RequestAutoSave(state);
+                                        if (Scene is Scenes.GameScene gs)
+                                            gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
+                                        SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                                    }
+                                    else
+                                    {
+                                        var svc = _networkManager?.GetCharacterService();
+                                        if (svc != null)
+                                        {
+                                            _ = svc.SendRepairItemRequestAsync(equipSlot, false);
+                                            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                        }
                                     }
                                 }
                                 return;
@@ -1575,15 +1614,28 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             // Check if in self repair mode
                             else if (_isRepairMode)
                             {
-                                // Self repair mode - send repair request for equipped item
+                                // Self repair mode - repair offline or send repair request for equipped item
                                 if (Core.Utilities.ItemPriceCalculator.IsRepairable(eqItem))
                                 {
                                     byte equipSlot = (byte)_hoveredEquipSlot;
-                                    var svc = _networkManager?.GetCharacterService();
-                                    if (svc != null)
+                                    if (MuGame.AppSettings?.OfflineMode == true)
                                     {
-                                        _ = svc.SendRepairItemRequestAsync(equipSlot, true);
-                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                        var state = _networkManager?.GetCharacterState();
+                                        bool ok = ItemPriceCalculator.TryRepairItemOffline(state, equipSlot, isSelfRepair: true, out _, out string msg);
+                                        if (ok && state != null)
+                                            MuGame.OfflineSaveService?.RequestAutoSave(state);
+                                        if (Scene is Scenes.GameScene gs)
+                                            gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
+                                        SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                                    }
+                                    else
+                                    {
+                                        var svc = _networkManager?.GetCharacterService();
+                                        if (svc != null)
+                                        {
+                                            _ = svc.SendRepairItemRequestAsync(equipSlot, true);
+                                            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+                                        }
                                     }
                                 }
                                 return;
@@ -1839,24 +1891,23 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return true;
             }
 
+            var charState = _networkManager?.GetCharacterState();
+            if (itemToPlace.Definition != null &&
+                !ItemUiHelper.CanEquipItem(itemToPlace.Definition, itemToPlace.Details, charState, out string reqReason))
+            {
+                if (Scene is Scenes.GameScene gs && !string.IsNullOrWhiteSpace(reqReason))
+                    gs.ChatLog?.AddMessage("System", reqReason, MessageType.System);
+                RestorePickedItemToOriginalLocation();
+                return true;
+            }
+
             _equippedItems[toSlot] = itemToPlace;
 
-            if (_networkManager != null)
+            if (_networkManager != null && charState != null)
             {
-                var svc = _networkManager.GetCharacterService();
-                var version = _networkManager.TargetVersion;
+                bool isOffline = MuGame.AppSettings?.OfflineMode == true;
                 var raw = itemToPlace.RawData ?? Array.Empty<byte>();
-                var state = _networkManager.GetCharacterState();
-                state.StashPendingInventoryMove(fromSlot, toSlot);
-                _ = Task.Run(async () =>
-                {
-                    await svc.SendItemMoveRequestAsync(fromSlot, toSlot, version, raw);
-                    await Task.Delay(1200);
-                    if (_networkManager != null && state.IsInventoryMovePending(fromSlot, toSlot))
-                    {
-                        MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
-                    }
-                });
+                ExecuteInventoryMove(_networkManager, charState, fromSlot, toSlot, raw, isOffline);
             }
 
             ReleasePickedItem();
@@ -2597,7 +2648,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
             {
                 if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
                 {
-                    int repairCost = (int)(Core.Utilities.ItemPriceCalculator.CalculateRepairPrice(_hoveredItem, false) * 2.5);
+                    // npcDiscount=false already includes the 2.5x self-repair multiplier.
+                    int repairCost = Core.Utilities.ItemPriceCalculator.CalculateRepairPrice(_hoveredItem, false);
                     if (repairCost > 0)
                     {
                         lines.Add(($"Self Repair Cost: {repairCost} Zen", Theme.TextGold));
@@ -2692,15 +2744,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
             // Main background
             UiDrawHelper.DrawVerticalGradient(spriteBatch, tooltipRect, new Color(20, 24, 32, 252), new Color(12, 14, 18, 254));
 
-            // Border color based on item rarity
-            bool isExcellent = _hoveredItem.Details.IsExcellent;
-            bool isAncient = _hoveredItem.Details.IsAncient;
-            bool isHighLevel = _hoveredItem.Details.Level >= 7;
-
-            Color borderColor = isExcellent ? Theme.GlowExcellent :
-                                isAncient ? Theme.GlowAncient :
-                                isHighLevel ? Theme.Accent :
-                                Theme.TextWhite;
+            // Border and title color based on item rarity/state (broken, ancient, excellent, +level, normal)
+            Color borderColor = lines.Count > 0 ? lines[0].color : Theme.TextWhite;
 
             // Uniform border all around
             const int borderThickness = 2;

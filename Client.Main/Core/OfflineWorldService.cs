@@ -34,10 +34,15 @@ namespace Client.Main.Core
         private bool _isRunning;
         private bool _disposed;
         private long _lastTickTime;
+        private long _nextHeroAttackTick;
+        private int _weaponHitCounter;
+        private int _armorHitCounter;
+        private int _armorRotateIndex;
 
         public bool IsRunning => _isRunning;
         public List<OfflineMonsterInfo> Monsters { get; } = new();
         public event Action<string> SystemMessageEmitted;
+        public event Action<byte, byte> EquippedDurabilityChanged;
 
         public OfflineWorldService(OfflineSaveService saveService, ILoggerFactory loggerFactory = null)
         {
@@ -63,7 +68,10 @@ namespace Client.Main.Core
                 InitializeLorenciaMonsters();
                 _isRunning = true;
                 _lastTickTime = Environment.TickCount64;
-                _simulationTimer.Change(1000, 500);
+                _nextHeroAttackTick = _lastTickTime;
+                _weaponHitCounter = 0;
+                _armorHitCounter = 0;
+                _simulationTimer.Change(1000, 200);
                 _logger?.LogInformation("OfflineWorldService started with {Count} monsters in Lorencia.", Monsters.Count);
             }
         }
@@ -120,6 +128,8 @@ namespace Client.Main.Core
             }
         }
 
+        private long _nextMonsterAttackTick;
+
         private void OnSimulationTick(object state)
         {
             if (!_isRunning || _disposed) return;
@@ -129,13 +139,16 @@ namespace Client.Main.Core
                 try
                 {
                     long now = Environment.TickCount64;
-                    long dt = now - _lastTickTime;
                     _lastTickTime = now;
 
                     var save = _saveService.Current ?? _saveService.LoadOrCreate();
                     if (save?.Character == null) return;
 
                     var c = save.Character;
+                    var cls = OfflineSaveService.ParseClass(c.Class);
+                    var equip = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(c.EquippedItems);
+                    int totalDefense = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, c.Agility) + equip.Defense;
+                    ushort attackSpeed = Utilities.CharacterStatCalculator.CalculateAttackSpeed(cls, c.Agility, equip.AttackSpeed);
 
                     for (int i = 0; i < Monsters.Count; i++)
                     {
@@ -184,22 +197,52 @@ namespace Client.Main.Core
                             new Microsoft.Xna.Framework.Vector2(target.X, target.Y));
                         c.Direction = (byte)faceDir;
 
-                        uint damage = (uint)(25 + c.Strength / 4 + c.Level / 2);
-                        if (target.CurrentHealth <= damage)
+                        if (now >= _nextHeroAttackTick)
                         {
-                            target.CurrentHealth = 0;
-                            target.IsAlive = false;
-                            target.RespawnTick = now + _rand.Next(5000, 10001);
+                            double cooldownSec = Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(attackSpeed);
+                            _nextHeroAttackTick = now + (long)(cooldownSec * 1000.0);
 
-                            ulong expGain = target.BaseExperience * 10;
-                            AddExperience(c, expGain, target.Name);
-                            ProcessDrop(c, target);
+                            var (basePhysMin, basePhysMax) = Utilities.CharacterStatCalculator.CalculateBasePhysicalDamage(
+                                cls, c.Strength, c.Agility, c.Vitality, c.Energy);
+                            var (baseMagMin, baseMagMax) = Utilities.CharacterStatCalculator.CalculateBaseMagicalDamage(cls, c.Energy);
 
-                            _saveService.MarkDirty();
-                        }
-                        else
-                        {
-                            target.CurrentHealth -= damage;
+                            int minDmg = basePhysMin + equip.PhysicalMin;
+                            int maxDmg = basePhysMax + equip.PhysicalMax;
+                            int magMin = baseMagMin > 0 || baseMagMax > 0 ? baseMagMin + equip.MagicBonus : 0;
+                            int magMax = baseMagMin > 0 || baseMagMax > 0 ? baseMagMax + equip.MagicBonus : 0;
+                            if (magMax > maxDmg)
+                            {
+                                minDmg = magMin;
+                                maxDmg = magMax;
+                            }
+
+                            uint damage = (uint)Utilities.CharacterStatCalculator.RollDamage(
+                                minDmg, maxDmg, equip.CritRate, equip.ExcDmgRatePercent, equip.ExcDmgPercent,
+                                _rand, out _, out _);
+
+                            DegradeWeaponDurability(c);
+
+                            if (target.CurrentHealth <= damage)
+                            {
+                                target.CurrentHealth = 0;
+                                target.IsAlive = false;
+                                target.RespawnTick = now + _rand.Next(5000, 10001);
+
+                                if (equip.LifeOnKillCount > 0 && c.MaximumHealth > 0)
+                                    c.CurrentHealth = Math.Min(c.MaximumHealth, c.CurrentHealth + (uint)(c.MaximumHealth / 8 * equip.LifeOnKillCount));
+                                if (equip.ManaOnKillCount > 0 && c.MaximumMana > 0)
+                                    c.CurrentMana = Math.Min(c.MaximumMana, c.CurrentMana + (uint)(c.MaximumMana / 8 * equip.ManaOnKillCount));
+
+                                ulong expGain = target.BaseExperience * 10;
+                                AddExperience(c, expGain, totalDefense, target.Name);
+                                ProcessDrop(c, target, equip.ZenDropBonusPercent);
+
+                                _saveService.MarkDirty();
+                            }
+                            else
+                            {
+                                target.CurrentHealth -= damage;
+                            }
                         }
                     }
                     else
@@ -232,24 +275,34 @@ namespace Client.Main.Core
                         }
                     }
 
-                    for (int i = 0; i < Monsters.Count; i++)
+                    if (now >= _nextMonsterAttackTick)
                     {
-                        var m = Monsters[i];
-                        if (!m.IsAlive) continue;
-                        int dx = m.X - c.PositionX;
-                        int dy = m.Y - c.PositionY;
-                        if (dx * dx + dy * dy <= 4)
+                        _nextMonsterAttackTick = now + 500;
+                        bool tookHit = false;
+                        for (int i = 0; i < Monsters.Count; i++)
                         {
-                            uint monsterDmg = (uint)Math.Max(1, 10 + m.MonsterId * 3);
-                            if (c.CurrentHealth > monsterDmg)
+                            var m = Monsters[i];
+                            if (!m.IsAlive) continue;
+                            int dx = m.X - c.PositionX;
+                            int dy = m.Y - c.PositionY;
+                            if (dx * dx + dy * dy <= 4)
                             {
-                                c.CurrentHealth -= monsterDmg;
-                            }
-                            else
-                            {
-                                c.CurrentHealth = 0;
+                                int rawMonsterDmg = Math.Max(1, 10 + m.MonsterId * 3);
+                                uint monsterDmg = (uint)Utilities.CharacterStatCalculator.CalculateIncomingDamage(rawMonsterDmg, totalDefense);
+                                tookHit = true;
+                                if (c.CurrentHealth > monsterDmg)
+                                {
+                                    c.CurrentHealth -= monsterDmg;
+                                }
+                                else
+                                {
+                                    c.CurrentHealth = 0;
+                                }
                             }
                         }
+
+                        if (tookHit)
+                            DegradeArmorDurability(c);
                     }
                 }
                 catch (Exception ex)
@@ -259,8 +312,87 @@ namespace Client.Main.Core
             }
         }
 
+        private void DegradeWeaponDurability(OfflineCharacterData c)
+        {
+            if (c?.EquippedItems == null || c.EquippedItems.Count == 0)
+                return;
 
-        private void AddExperience(OfflineCharacterData c, ulong exp, string sourceName = null)
+            _weaponHitCounter++;
+            if (_weaponHitCounter < 6)
+                return;
+            _weaponHitCounter = 0;
+
+            for (int i = 0; i < c.EquippedItems.Count; i++)
+            {
+                var item = c.EquippedItems[i];
+                if (item == null || (item.Slot != OfflineItemCodec.SlotRightHand && item.Slot != OfflineItemCodec.SlotLeftHand))
+                    continue;
+                if (item.Group == 6 || item.Durability == 0) // Skip shields and already broken weapons
+                    continue;
+
+                var def = Utilities.ItemDatabase.GetItemDefinition(item.Group, item.Number);
+                if (def != null && !Utilities.CharacterStatCalculator.IsItemActive(def, item.Durability))
+                    continue;
+                if (def != null && (def.Group == 5 ? def.MagicDurability : def.BaseDurability) <= 0)
+                    continue;
+
+                item.Durability--;
+                OfflineItemCodec.SyncDataHex(item);
+                _saveService.MarkDirty();
+                EquippedDurabilityChanged?.Invoke(item.Slot, item.Durability);
+
+                if (item.Durability == 0)
+                {
+                    string name = def?.Name ?? "Vũ khí";
+                    EmitSystemMessage($"{name} đã HỎNG (độ bền 0) - mất tác dụng cho tới khi sửa!");
+                }
+                break;
+            }
+        }
+
+        private void DegradeArmorDurability(OfflineCharacterData c)
+        {
+            if (c?.EquippedItems == null || c.EquippedItems.Count == 0)
+                return;
+
+            _armorHitCounter++;
+            if (_armorHitCounter < 5)
+                return;
+            _armorHitCounter = 0;
+
+            ReadOnlySpan<byte> armorSlots = stackalloc byte[] { 1, 2, 3, 4, 5, 6, 7 };
+            for (int attempt = 0; attempt < armorSlots.Length; attempt++)
+            {
+                byte targetSlot = armorSlots[(_armorRotateIndex + attempt) % armorSlots.Length];
+                for (int i = 0; i < c.EquippedItems.Count; i++)
+                {
+                    var item = c.EquippedItems[i];
+                    if (item == null || item.Slot != targetSlot || item.Durability == 0)
+                        continue;
+                    if (targetSlot == OfflineItemCodec.SlotLeftHand && item.Group != 6) // only shields on left hand
+                        continue;
+
+                    var def = Utilities.ItemDatabase.GetItemDefinition(item.Group, item.Number);
+                    if (def != null && (def.Group == 5 ? def.MagicDurability : def.BaseDurability) <= 0)
+                        continue;
+
+                    _armorRotateIndex = (_armorRotateIndex + attempt + 1) % armorSlots.Length;
+                    item.Durability--;
+                    OfflineItemCodec.SyncDataHex(item);
+                    _saveService.MarkDirty();
+                    EquippedDurabilityChanged?.Invoke(item.Slot, item.Durability);
+
+                    if (item.Durability == 0)
+                    {
+                        string name = def?.Name ?? "Giáp";
+                        EmitSystemMessage($"{name} đã HỎNG (độ bền 0) - mất tác dụng cho tới khi sửa!");
+                    }
+                    return;
+                }
+            }
+        }
+
+        private void AddExperience(OfflineCharacterData c, ulong exp, int totalDefense, string sourceName = null)
         {
             c.Experience += exp;
             if (exp > 0)
@@ -280,8 +412,7 @@ namespace Client.Main.Core
                 c.MaximumHealth = Utilities.CharacterStatCalculator.CalculateMaxHealth(cls, c.Level, c.Vitality);
                 c.MaximumMana = Utilities.CharacterStatCalculator.CalculateMaxMana(cls, c.Level, c.Energy);
                 c.MaximumAbility = Utilities.CharacterStatCalculator.CalculateMaxAbility(cls, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership);
-                int def = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, c.Agility);
-                c.MaximumShield = Utilities.CharacterStatCalculator.CalculateMaxShield(c.Level, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership, def);
+                c.MaximumShield = Utilities.CharacterStatCalculator.CalculateMaxShield(c.Level, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership, totalDefense);
                 c.CurrentHealth = c.MaximumHealth;
                 c.CurrentMana = c.MaximumMana;
                 c.CurrentShield = c.MaximumShield;
@@ -292,12 +423,14 @@ namespace Client.Main.Core
             }
         }
 
-        private void ProcessDrop(OfflineCharacterData c, OfflineMonsterInfo monster)
+        private void ProcessDrop(OfflineCharacterData c, OfflineMonsterInfo monster, int zenDropBonusPercent = 0)
         {
             int roll = _rand.Next(100);
             if (roll < 60)
             {
                 uint zenAmount = (uint)(500 + monster.MonsterId * 200 + _rand.Next(1000));
+                if (zenDropBonusPercent > 0)
+                    zenAmount = (uint)Math.Min(uint.MaxValue, (long)zenAmount + (long)zenAmount * zenDropBonusPercent / 100);
                 c.Zen += zenAmount;
                 EmitSystemMessage($"Nhặt được {zenAmount:N0} Zen.");
             }
@@ -369,6 +502,7 @@ namespace Client.Main.Core
                     if (item.Durability > 1)
                     {
                         item.Durability--;
+                        OfflineItemCodec.SyncDataHex(item);
                     }
                     else
                     {

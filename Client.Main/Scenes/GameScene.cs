@@ -161,6 +161,7 @@ namespace Client.Main.Scenes
             if (MuGame.OfflineWorldService != null)
             {
                 MuGame.OfflineWorldService.SystemMessageEmitted += OnOfflineWorldSystemMessage;
+                MuGame.OfflineWorldService.EquippedDurabilityChanged += OnOfflineEquippedDurabilityChanged;
             }
             Controls.Add(NpcShopControl.Instance);
             Controls.Add(VaultControl.Instance);
@@ -1555,6 +1556,14 @@ namespace Client.Main.Scenes
             });
         }
 
+        private void OnOfflineEquippedDurabilityChanged(byte slot, byte durability)
+        {
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                MuGame.Network?.GetCharacterState()?.UpdateItemDurability(slot, durability);
+            });
+        }
+
         private void ShowMobileNotice(string message, Color color, bool logToChat = true)
         {
             _notificationManager?.ShowTransientNotification("mobile_notice", message, color, 1.5f);
@@ -1850,7 +1859,8 @@ namespace Client.Main.Scenes
             float dist = Vector2.Distance(Hero.Location, target.Location);
             float attackRange = Hero.GetAttackRangeTiles();
             Hero.Attack(target);
-            _mobileHelperAttackCooldown = dist <= attackRange ? 0.35 : 0.8;
+            double basicCooldown = Core.Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(charState?.AttackSpeed ?? 0);
+            _mobileHelperAttackCooldown = dist <= attackRange ? basicCooldown : 0.8;
         }
 
         private void OnMobileInventoryPressed()
@@ -2132,6 +2142,7 @@ namespace Client.Main.Scenes
             if (MuGame.OfflineWorldService != null)
             {
                 MuGame.OfflineWorldService.SystemMessageEmitted -= OnOfflineWorldSystemMessage;
+                MuGame.OfflineWorldService.EquippedDurabilityChanged -= OnOfflineEquippedDurabilityChanged;
             }
             if (MuGame.AppSettings?.OfflineMode == true)
             {

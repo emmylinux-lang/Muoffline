@@ -301,6 +301,17 @@ namespace Client.Main.Controls.UI.Game
                     }
                     else if (_repairAllButtonHovered)
                     {
+                        if (MuGame.AppSettings?.OfflineMode == true)
+                        {
+                            var state = _characterState ?? MuGame.Network?.GetCharacterState();
+                            bool ok = ItemPriceCalculator.TryRepairAllItemsOffline(state, npcDiscount: true, out _, out _, out string msg);
+                            if (ok && state != null)
+                                MuGame.OfflineSaveService?.RequestAutoSave(state);
+                            NotifyPlayer(msg);
+                            SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                            return;
+                        }
+
                         // Repair all items
                         var svc = MuGame.Network?.GetCharacterService();
                         if (svc != null)

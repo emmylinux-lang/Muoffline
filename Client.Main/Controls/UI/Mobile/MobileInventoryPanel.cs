@@ -1714,7 +1714,8 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
-            int repairCost = (int)Math.Max(1, Math.Round(ItemPriceCalculator.CalculateRepairPrice(item, npcDiscount: false) * 2.5));
+            // Note: npcDiscount=false already includes the 2.5x self-repair multiplier.
+            int repairCost = Math.Max(1, ItemPriceCalculator.CalculateRepairPrice(item, npcDiscount: false));
             _confirmKind = ConfirmKind.Repair;
             _confirmTargetSlot = slotIndex;
             _confirmRepairCost = repairCost;
@@ -1749,15 +1750,15 @@ namespace Client.Main.Controls.UI.Mobile
             if (state == null)
                 return;
 
-            if (state.InventoryZen < (uint)Math.Max(0, repairCost))
-            {
-                SetStatus("Không đủ Zen để sửa đồ.", isError: true);
-                return;
-            }
-
             bool isOffline = MuGame.AppSettings?.OfflineMode == true;
             if (!isOffline)
             {
+                if (state.InventoryZen < (uint)Math.Max(0, repairCost))
+                {
+                    SetStatus("Không đủ Zen để sửa đồ.", isError: true);
+                    return;
+                }
+
                 var svc = (_networkManager ?? MuGame.Network)?.GetCharacterService();
                 if (svc != null)
                 {
@@ -1771,19 +1772,14 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
-            if (!state.GetInventoryItems().TryGetValue(slotIndex, out var raw) || raw == null)
-                return;
-
-            var repairedRaw = (byte[])raw.Clone();
-            if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
-                return;
-
-            state.UpdateInventoryZen(state.InventoryZen - (uint)Math.Max(0, repairCost));
-            state.AddOrUpdateInventoryItem(slotIndex, repairedRaw);
-            MuGame.OfflineSaveService?.RequestAutoSave(state);
-            _inventoryDirty = true;
-            RefreshInventoryCache();
-            SetStatus($"Đã sửa (-{repairCost.ToString("#,##0", ViNumberFormat)} Zen).", isError: false);
+            bool ok = ItemPriceCalculator.TryRepairItemOffline(state, slotIndex, isSelfRepair: true, out _, out string message);
+            if (ok)
+            {
+                MuGame.OfflineSaveService?.RequestAutoSave(state);
+                _inventoryDirty = true;
+                RefreshInventoryCache();
+            }
+            SetStatus(message, isError: !ok);
         }
 
         private void ExecuteOnlineJewelUpgrade(byte jewelSlot, byte targetSlot)

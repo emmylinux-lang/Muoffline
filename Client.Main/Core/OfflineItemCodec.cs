@@ -160,12 +160,43 @@ namespace Client.Main.Core
             }
             else if (ItemDataParser.TryGetGroupAndNumber(rawData, out byte group, out short number))
             {
+                var details = ItemDatabase.ParseItemDetails(rawData);
                 item.Group = group;
                 item.Number = number;
-                item.Durability = ItemDataParser.TryGetDurability(rawData, out byte dur) ? dur : (byte)0;
+                item.Level = (byte)Math.Clamp(details.Level, 0, 15);
+                item.Durability = details.Durability;
+                item.OptionLevel = (byte)Math.Clamp(details.OptionLevel, 0, 15);
+                item.OptionType = details.OptionType;
+                item.HasLuck = details.HasLuck;
+                item.HasSkill = details.HasSkill;
+                item.ExcellentFlags = (byte)(details.ExcellentFlags & 0x3F);
             }
 
             return item;
+        }
+
+        public static void SyncDataHex(OfflineItemData item)
+        {
+            if (item == null)
+                return;
+
+            var bytes = EncodeExtended(
+                item.Group,
+                item.Number,
+                item.Level,
+                item.Durability,
+                item.OptionLevel,
+                item.OptionType,
+                item.HasLuck,
+                item.HasSkill,
+                item.ExcellentFlags,
+                item.AncientDiscriminator,
+                item.AncientBonusOption,
+                item.HarmonyOption,
+                item.HasGuardian,
+                item.SocketBonusOption,
+                item.SocketOptions);
+            item.DataHex = ToHex(bytes);
         }
 
         public static byte[] ToRaw(OfflineItemData item)
@@ -177,7 +208,16 @@ namespace Client.Main.Core
 
             if (!string.IsNullOrWhiteSpace(item.DataHex) && TryFromHex(item.DataHex, out var raw) && raw.Length >= ItemDataParser.ExtendedItemMinLength)
             {
-                return raw;
+                var details = ItemDatabase.ParseItemDetails(raw);
+                bool matchesStructured =
+                    details.Level == item.Level &&
+                    details.Durability == item.Durability &&
+                    details.OptionLevel == item.OptionLevel &&
+                    details.HasLuck == item.HasLuck &&
+                    details.HasSkill == item.HasSkill &&
+                    (details.ExcellentFlags & 0x3F) == (item.ExcellentFlags & 0x3F);
+                if (matchesStructured)
+                    return raw;
             }
 
             return EncodeExtended(

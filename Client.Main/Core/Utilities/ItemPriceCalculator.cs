@@ -37,6 +37,155 @@ namespace Client.Main.Core.Utilities
         }
 
         /// <summary>
+        /// Repairs a single inventory or equipment slot in offline mode using <see cref="CalculateRepairPrice"/>.
+        /// Deducts Zen, restores full durability, updates <see cref="Core.Client.CharacterState"/>, and triggers stat recalculation.
+        /// </summary>
+        public static bool TryRepairItemOffline(
+            Core.Client.CharacterState state,
+            byte slot,
+            bool isSelfRepair,
+            out int cost,
+            out string message)
+        {
+            cost = 0;
+            message = string.Empty;
+
+            if (state == null)
+            {
+                message = "Không tìm thấy dữ liệu nhân vật.";
+                return false;
+            }
+
+            if (!state.GetInventoryItems().TryGetValue(slot, out var raw) || raw == null || raw.Length == 0)
+            {
+                message = "Không tìm thấy vật phẩm.";
+                return false;
+            }
+
+            var def = ItemDatabase.GetItemDefinition(raw);
+            if (def == null)
+            {
+                message = "Dữ liệu vật phẩm không hợp lệ.";
+                return false;
+            }
+
+            var details = ItemDatabase.ParseItemDetails(raw);
+            byte currentDur = ItemDatabase.GetItemDurability(raw);
+            var item = new InventoryItem(def, Microsoft.Xna.Framework.Point.Zero, raw, currentDur, details.Level);
+            if (!IsRepairable(item))
+            {
+                message = "Vật phẩm này không thể sửa.";
+                return false;
+            }
+
+            int maxDur = ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
+            if (currentDur >= maxDur)
+            {
+                message = "Độ bền đã đầy.";
+                return false;
+            }
+
+            // Note: npcDiscount=false already includes the 2.5x self-repair multiplier.
+            cost = Math.Max(1, CalculateRepairPrice(item, npcDiscount: !isSelfRepair));
+            if (state.InventoryZen < (uint)cost)
+            {
+                message = $"Không đủ Zen (cần {cost:N0} Zen).";
+                return false;
+            }
+
+            var repairedRaw = (byte[])raw.Clone();
+            if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
+            {
+                message = "Không thể cập nhật độ bền vật phẩm.";
+                return false;
+            }
+
+            state.UpdateInventoryZen(state.InventoryZen - (uint)cost);
+            state.AddOrUpdateInventoryItem(slot, repairedRaw);
+            message = $"Đã sửa {def.Name} ({maxDur}/{maxDur}, -{cost:N0} Zen).";
+            return true;
+        }
+
+        /// <summary>
+        /// Repairs all damaged repairable equipped and bag items in offline mode.
+        /// Stops if Zen runs out, returning total Zen spent and count of repaired items.
+        /// </summary>
+        public static bool TryRepairAllItemsOffline(
+            Core.Client.CharacterState state,
+            bool npcDiscount,
+            out int totalCost,
+            out int repairedCount,
+            out string message)
+        {
+            totalCost = 0;
+            repairedCount = 0;
+            message = string.Empty;
+
+            if (state == null)
+            {
+                message = "Không tìm thấy dữ liệu nhân vật.";
+                return false;
+            }
+
+            var items = state.GetInventoryItems();
+            int skippedDueToZen = 0;
+
+            foreach (var kvp in items)
+            {
+                var raw = kvp.Value;
+                if (raw == null || raw.Length == 0)
+                    continue;
+
+                var def = ItemDatabase.GetItemDefinition(raw);
+                if (def == null)
+                    continue;
+
+                var details = ItemDatabase.ParseItemDetails(raw);
+                byte currentDur = ItemDatabase.GetItemDurability(raw);
+                var item = new InventoryItem(def, Microsoft.Xna.Framework.Point.Zero, raw, currentDur, details.Level);
+                if (!IsRepairable(item))
+                    continue;
+
+                int maxDur = ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
+                if (currentDur >= maxDur)
+                    continue;
+
+                int itemCost = Math.Max(1, CalculateRepairPrice(item, npcDiscount));
+                if (state.InventoryZen < (uint)itemCost)
+                {
+                    skippedDueToZen++;
+                    continue;
+                }
+
+                var repairedRaw = (byte[])raw.Clone();
+                if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
+                    continue;
+
+                state.UpdateInventoryZen(state.InventoryZen - (uint)itemCost);
+                state.AddOrUpdateInventoryItem(kvp.Key, repairedRaw);
+                totalCost += itemCost;
+                repairedCount++;
+            }
+
+            if (repairedCount == 0 && skippedDueToZen > 0)
+            {
+                message = "Không đủ Zen để sửa trang bị.";
+                return false;
+            }
+
+            if (repairedCount == 0)
+            {
+                message = "Không có trang bị nào cần sửa.";
+                return false;
+            }
+
+            message = skippedDueToZen > 0
+                ? $"Đã sửa {repairedCount} món (-{totalCost:N0} Zen), còn {skippedDueToZen} món thiếu Zen."
+                : $"Đã sửa tất cả {repairedCount} món (-{totalCost:N0} Zen).";
+            return true;
+        }
+
+        /// <summary>
         /// Checks if an item can be repaired based on Season 6 repair ban list from ZzzInventory.cpp RepairAllGold()
         /// </summary>
         public static bool IsRepairable(InventoryItem item)
@@ -153,13 +302,8 @@ namespace Client.Main.Core.Utilities
             short id = (short)def.Id;
             int level = details.Level;
 
-            // Count excellent options (each bit in excByte & 0x3F)
-            int excellentCount = 0;
-            if (item.RawData != null && item.RawData.Length > 3)
-            {
-                byte excByte = item.RawData[3];
-                excellentCount = CountBits((byte)(excByte & 0x3F));
-            }
+            // Count excellent options (each bit in ExcellentFlags & 0x3F)
+            int excellentCount = CountBits((byte)(details.ExcellentFlags & 0x3F));
 
             long gold;
 
