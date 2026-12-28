@@ -55,34 +55,20 @@ namespace Client.Main.Controls.UI.Mobile
             [11] = "Interface/newui_item_ring.tga"
         };
 
-        private static readonly Color StoneBgTop = Color.FromNonPremultiplied(28, 30, 34, 246);
-        private static readonly Color StoneBgBottom = Color.FromNonPremultiplied(16, 17, 20, 250);
-        private static readonly Color SilverOuterBorder = Color.FromNonPremultiplied(146, 150, 156, 235);
-        private static readonly Color SilverInnerBorder = Color.FromNonPremultiplied(84, 88, 96, 215);
-        private static readonly Color SilverOrnament = Color.FromNonPremultiplied(186, 190, 198, 225);
-        private static readonly Color SlotEmptyBg = Color.FromNonPremultiplied(6, 6, 8, 250);
-        private static readonly Color SlotEmptyBorder = Color.FromNonPremultiplied(38, 40, 46, 235);
-        private static readonly Color SlotFilledBg = MobileHudTheme.WindowSlotFilledBg; // #1E2E2E
-        private static readonly Color SlotFilledBorder = Color.FromNonPremultiplied(72, 114, 114, 220);
+        private static readonly Color SlotFilledBg = Color.FromNonPremultiplied(22, 36, 40, 214);
+        private static readonly Color SlotFilledBorder = Color.FromNonPremultiplied(78, 122, 124, 225);
         private static readonly Color SlotSelectedBorder = MobileHudTheme.GoldTextActive;
         private static readonly Color DropValidFill = Color.FromNonPremultiplied(48, 180, 96, 105);
         private static readonly Color DropValidBorder = Color.FromNonPremultiplied(98, 238, 146, 240);
         private static readonly Color DropInvalidFill = Color.FromNonPremultiplied(204, 52, 62, 110);
         private static readonly Color DropInvalidBorder = Color.FromNonPremultiplied(255, 110, 116, 240);
         private static readonly Color UpgradeEligibleBorder = Color.FromNonPremultiplied(235, 194, 93, 235);
-        private static readonly Color UpgradeEligibleFill = Color.FromNonPremultiplied(140, 108, 28, 70);
-        private static readonly Color FooterBtnBg = Color.FromNonPremultiplied(30, 32, 36, 245);
-        private static readonly Color FooterBtnBgActive = Color.FromNonPremultiplied(92, 70, 28, 248);
-        private static readonly Color FooterBtnBgPressed = Color.FromNonPremultiplied(54, 58, 66, 250);
-        private static readonly Color FooterBtnBorder = Color.FromNonPremultiplied(128, 132, 140, 225);
-        private static readonly Color LockedOverlayColor = Color.FromNonPremultiplied(6, 8, 12, 190);
-        private static readonly Color PopupBg = Color.FromNonPremultiplied(18, 22, 28, 248);
-        private static readonly Color PopupBorder = Color.FromNonPremultiplied(120, 128, 140, 240);
-        private static readonly Color ActionBtnBg = Color.FromNonPremultiplied(36, 88, 62, 245);
-        private static readonly Color ActionBtnBgPressed = Color.FromNonPremultiplied(52, 124, 86, 255);
-        private static readonly Color ActionBtnBorder = Color.FromNonPremultiplied(108, 198, 146, 225);
-        private static readonly Color CloseBtnBg = Color.FromNonPremultiplied(42, 46, 54, 245);
-        private static readonly Color CloseBtnBorder = Color.FromNonPremultiplied(110, 118, 130, 225);
+        private static readonly Color UpgradeEligibleFill = Color.FromNonPremultiplied(140, 108, 28, 72);
+        private static readonly Color LockedOverlayColor = Color.FromNonPremultiplied(6, 8, 12, 196);
+        private static readonly Color ActionBtnBg = Color.FromNonPremultiplied(32, 74, 52, 248);
+        private static readonly Color ActionBtnBgPressed = Color.FromNonPremultiplied(24, 56, 38, 252);
+        private static readonly Color CloseBtnBg = Color.FromNonPremultiplied(44, 48, 56, 248);
+        private static readonly Color CloseBtnBgPressed = Color.FromNonPremultiplied(30, 34, 40, 252);
         private static readonly Color StatusOkColor = new(134, 226, 150);
         private static readonly Color StatusErrColor = new(255, 134, 120);
 
@@ -250,18 +236,10 @@ namespace Client.Main.Controls.UI.Mobile
 
         private GameTime? _lastGameTime;
 
-        // Cached MU textures & tight opaque bounds (fixes OZT power-of-two padding!)
+        // Cached MU equipment slot silhouette textures & tight opaque bounds (fixes OZT power-of-two padding!)
         private readonly Dictionary<byte, Texture2D?> _equipSlotTextures = new();
         private readonly Dictionary<byte, Rectangle> _equipSlotSourceRects = new();
-        private Texture2D? _stoneBackTexture;
         private bool _texturesRequested;
-        private GraphicsDevice? _texDevice;
-        private Texture2D? _frameGradTex;
-        private Texture2D? _coinIconTex;
-        private Texture2D? _closeIconTex;
-        private Texture2D? _hammerIconTex;
-        private Texture2D? _chestIconTex;
-        private Texture2D? _plusIconTex;
 
         public event Action? Closed;
         public event Action<string, Color>? NoticeRequested;
@@ -1883,7 +1861,7 @@ namespace Client.Main.Controls.UI.Mobile
             if (gd == null || gd.IsDisposed || sb == null || pixel == null)
                 return;
 
-            EnsureProceduralTextures(gd);
+            MuClassicSkin.EnsureResources(gd);
             EnsureMuTexturesRequested();
             if (_inventoryDirty)
                 RefreshInventoryCache();
@@ -1905,36 +1883,19 @@ namespace Client.Main.Controls.UI.Mobile
                 effect: null,
                 transform: Matrix.Identity);
 
-            // 1. Flat carved dark-stone panel shell (corner radius ~0.5% of panel width) with crisp 1-2px silver border
-            int cornerR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.005f), 4, 10);
-            int outerThick = Math.Clamp((int)MathF.Round(MathF.Min(UiScaler.ScaleX, UiScaler.ScaleY) * 0.9f), 1, 2);
-            MobileHudTheme.DrawRoundedVerticalGradient(sb, gd, pixel, pPanel, cornerR, _frameGradTex, StoneBgTop, StoneBgBottom);
-            if (_stoneBackTexture != null && !_stoneBackTexture.IsDisposed && pPanel.Height > outerThick * 2)
-            {
-                var stoneRect = new Rectangle(pPanel.X + outerThick, pPanel.Y + outerThick, Math.Max(1, pPanel.Width - outerThick * 2), Math.Max(1, pPanel.Height - outerThick * 2));
-                sb.Draw(_stoneBackTexture, stoneRect, new Color(110, 114, 120, 64));
-            }
-            MobileHudTheme.DrawRoundedRectBorder(sb, gd, pixel, pPanel, cornerR, outerThick, SilverOuterBorder);
+            // 1. Classic MU carved stone/metal window shell with thick raised silver border,
+            // fixed-scale ornate 4 corner clasps, sculpted header ribbon, and small centered white title.
+            string title = _extendedPage ? "Túi đồ (Mở rộng)" : "Túi đồ";
+            MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pPanel, l.Header, title, scale, drawHeaderRibbon: true, drawShadow: true);
 
-            // Header band + centered "Túi đồ" title
-            if (font != null)
-            {
-                string title = _extendedPage ? "Túi đồ (Mở rộng)" : "Túi đồ";
-                float titleScale = Math.Clamp(28f * scale / MathF.Max(font.LineSpacing, 1f), 0.42f, 1.5f);
-                Vector2 ts = font.MeasureString(title) * titleScale;
-                Vector2 tPos = new(MathF.Round(l.Header.X + (l.Header.Width - ts.X) * 0.5f), MathF.Round(l.Header.Y + (l.Header.Height - ts.Y) * 0.5f + 2f * scale));
-                sb.DrawString(font, title, tPos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, titleScale, SpriteEffects.None, 0f);
-                sb.DrawString(font, title, tPos, MobileHudTheme.WhiteSoft, 0f, Vector2.Zero, titleScale, SpriteEffects.None, 0f);
-            }
-
-            // 2. 3-row equipment slots
+            // 2. 3-row equipment slots (double-bordered raised metal frame + deeply recessed dark cavity)
             for (int i = 0; i < AllEquipSlots.Length; i++)
             {
                 byte slotId = AllEquipSlots[i];
                 DrawEquipSlot(sb, pixel, font, l.GetEquipSlot(slotId), slotId, inv, scale);
             }
 
-            // 3. Status message strip
+            // 3. Status message strip (or sculpted classic MU metallic divider bar when idle)
             if (!string.IsNullOrEmpty(_statusMessage) && font != null)
             {
                 float sScale = Math.Clamp(19f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.1f);
@@ -1946,8 +1907,20 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.DrawString(font, _statusMessage, sPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
                 sb.DrawString(font, _statusMessage, sPos, _statusIsError ? StatusErrColor : StatusOkColor, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
             }
+            else
+            {
+                MuClassicSkin.DrawDividerBar(sb, pixel, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width, scale);
+            }
 
-            // 4. 8x8 inventory grid
+            // 4. 8x8 inventory grid surrounded by a deeply recessed metallic trough frame
+            int gridFramePad = Math.Clamp((int)MathF.Round(5f * scale), 3, 7);
+            var gridOuter = new Rectangle(
+                l.GridRect.X - gridFramePad,
+                l.GridRect.Y - gridFramePad,
+                l.GridRect.Width + gridFramePad * 2,
+                l.GridRect.Height + gridFramePad * 2);
+            MuClassicSkin.DrawRecessedTrough(sb, pixel, gridOuter, Color.FromNonPremultiplied(7, 8, 11, 255), Math.Max(2, gridFramePad - 1), drawCornerRivets: true);
+
             int borderThick = Math.Max(1, (int)MathF.Round(1.2f * scale));
             for (int y = 0; y < InventoryControl.Rows; y++)
             {
@@ -1958,8 +1931,7 @@ namespace Client.Main.Controls.UI.Mobile
                         l.GridRect.Y + y * l.StepY,
                         l.CellW,
                         l.CellH);
-                    sb.Draw(pixel, cellRect, SlotEmptyBg);
-                    UiDrawHelper.DrawBorder(sb, cellRect, SlotEmptyBorder, borderThick);
+                    MuClassicSkin.DrawGridCell(sb, pixel, cellRect);
                 }
             }
 
@@ -1984,11 +1956,12 @@ namespace Client.Main.Controls.UI.Mobile
                                         IsEligibleUpgradeTarget(_upgradeJewelItem, item);
                 bool dimForUpgrade = _upgradeJewelSlot.HasValue && !upgradeHighlight && slotIdx != _upgradeJewelSlot.Value;
 
+                // Keep multi-cell item highlight harmonious with the classic MU dark stone/silver skin.
                 sb.Draw(pixel, itemRect, upgradeHighlight ? UpgradeEligibleFill : SlotFilledBg);
                 Color itemBorder = selected ? SlotSelectedBorder
                     : upgradeHighlight ? UpgradeEligibleBorder
                     : SlotFilledBorder;
-                UiDrawHelper.DrawBorder(sb, itemRect, itemBorder, (selected || upgradeHighlight) ? Math.Max(2, borderThick + 1) : borderThick);
+                MuClassicSkin.DrawRectBorder(sb, pixel, itemRect, (selected || upgradeHighlight) ? Math.Max(2, borderThick + 1) : borderThick, itemBorder);
 
                 float itemAlpha = isBeingDragged ? 0.32f : (dimForUpgrade ? 0.38f : 1f);
                 int pad = Math.Max(2, Math.Min(itemRect.Width, itemRect.Height) / 14);
@@ -2029,11 +2002,11 @@ namespace Client.Main.Controls.UI.Mobile
                     int lockY = l.GridRect.Y + unlockedRows * l.StepY;
                     var lockRect = new Rectangle(l.GridRect.X, lockY, l.GridRect.Width, l.GridRect.Bottom - lockY);
                     sb.Draw(pixel, lockRect, LockedOverlayColor);
-                    UiDrawHelper.DrawBorder(sb, lockRect, SilverInnerBorder, borderThick);
+                    MuClassicSkin.DrawBevelBorder(sb, pixel, lockRect, Math.Max(1, borderThick), MuClassicSkin.MetalLight, MuClassicSkin.MetalDeep);
                     if (font != null)
                     {
                         const string lockMsg = "Chưa mở khóa";
-                        float ls = Math.Clamp(26f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.3f);
+                        float ls = Math.Clamp(24f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.25f);
                         Vector2 sz = font.MeasureString(lockMsg) * ls;
                         Vector2 pos = new(MathF.Round(lockRect.X + (lockRect.Width - sz.X) * 0.5f), MathF.Round(lockRect.Y + (lockRect.Height - sz.Y) * 0.5f));
                         sb.DrawString(font, lockMsg, pos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, ls, SpriteEffects.None, 0f);
@@ -2048,25 +2021,40 @@ namespace Client.Main.Controls.UI.Mobile
                 DrawDragTargetHighlight(sb, pixel, in l, borderThick);
             }
 
-            // 5. Zen bar with coin icon (y=1084..1145)
-            sb.Draw(pixel, l.ZenBar, SlotEmptyBg);
-            UiDrawHelper.DrawBorder(sb, l.ZenBar, SilverInnerBorder, borderThick);
-            if (_coinIconTex != null && !_coinIconTex.IsDisposed)
-                sb.Draw(_coinIconTex, l.ZenCoin, Color.White);
+            // 5. Recessed Zen bar with large stacked gold coin icon on the left & clear left-aligned Zen number
+            int zenBevel = Math.Clamp((int)MathF.Round(4f * scale), 2, 5);
+            MuClassicSkin.DrawRecessedTrough(sb, pixel, l.ZenBar, MuClassicSkin.CavityDark, zenBevel, drawCornerRivets: true);
+            var coinTex = MuClassicSkin.CoinStackTexture;
+            if (coinTex != null && !coinTex.IsDisposed)
+            {
+                int coinDrawSize = Math.Max(l.ZenCoin.Height, Math.Min(l.ZenBar.Height - 4, (int)MathF.Round(l.ZenBar.Height * 0.88f)));
+                int coinY = l.ZenBar.Y + (l.ZenBar.Height - coinDrawSize) / 2;
+                var coinDrawRect = new Rectangle(l.ZenCoin.X, coinY, coinDrawSize, coinDrawSize);
+                sb.Draw(coinTex, coinDrawRect, Color.White);
+            }
             if (font != null)
             {
-                float zScale = Math.Clamp(26f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.35f);
+                float zScale = Math.Clamp(22f * scale / MathF.Max(font.LineSpacing, 1f), 0.34f, 1.18f);
+                int textX = l.ZenCoin.Right + Math.Max(6, (int)MathF.Round(10f * scale));
+                int maxZenW = Math.Max(20, l.ZenBar.Right - textX - Math.Max(6, (int)MathF.Round(10f * scale)));
                 Vector2 zSize = font.MeasureString(_zenText) * zScale;
-                Vector2 zPos = new(MathF.Round(l.ZenCoin.Right + 10f * scale), MathF.Round(l.ZenBar.Y + (l.ZenBar.Height - zSize.Y) * 0.5f));
-                sb.DrawString(font, _zenText, zPos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, zScale, SpriteEffects.None, 0f);
+                if (zSize.X > maxZenW && zSize.X > 0f)
+                {
+                    zScale *= maxZenW / zSize.X;
+                    zSize = font.MeasureString(_zenText) * zScale;
+                }
+                Vector2 zPos = new(textX, MathF.Round(l.ZenBar.Y + (l.ZenBar.Height - zSize.Y) * 0.5f));
+                sb.DrawString(font, _zenText, zPos + Vector2.One, Color.Black * 0.92f, 0f, Vector2.Zero, zScale, SpriteEffects.None, 0f);
                 sb.DrawString(font, _zenText, zPos, MobileHudTheme.GoldTextActive, 0f, Vector2.Zero, zScale, SpriteEffects.None, 0f);
             }
 
-            // 6. Bottom 4 buttons (y=1163..1236): X, Hammer (Repair), Chest (Vault), + (Expand)
-            DrawFooterButton(sb, pixel, l.BtnClose, _closeIconTex, MobileHudTheme.GoldText, active: false, pressed: _pressedHit.Kind == HitKind.BtnClose, scale);
-            DrawFooterButton(sb, pixel, l.BtnRepair, _hammerIconTex, _repairMode ? MobileHudTheme.GoldTextActive : MobileHudTheme.GoldText, active: _repairMode, pressed: _pressedHit.Kind == HitKind.BtnRepair, scale);
-            DrawFooterButton(sb, pixel, l.BtnVault, _chestIconTex, MobileHudTheme.GoldText, active: false, pressed: _pressedHit.Kind == HitKind.BtnVault, scale);
-            DrawFooterButton(sb, pixel, l.BtnExpand, _plusIconTex, _extendedPage ? MobileHudTheme.GoldTextActive : MobileHudTheme.GoldText, active: _extendedPage, pressed: _pressedHit.Kind == HitKind.BtnExpand, scale);
+            // 6. Bottom 4 classic MU raised double-border metallic buttons with embossed gold icons:
+            // X (close), Hammer (repair), Chest (vault — visually muted when offline), + (expand page)
+            bool vaultDisabled = MuGame.AppSettings?.OfflineMode == true;
+            MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnClose, MuClassicSkin.IconCloseTexture, active: false, pressed: _pressedHit.Kind == HitKind.BtnClose, disabled: false, scale);
+            MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnRepair, MuClassicSkin.IconHammerTexture, active: _repairMode, pressed: _pressedHit.Kind == HitKind.BtnRepair, disabled: false, scale);
+            MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnVault, MuClassicSkin.IconChestTexture, active: false, pressed: _pressedHit.Kind == HitKind.BtnVault, disabled: vaultDisabled, scale);
+            MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnExpand, MuClassicSkin.IconPlusTexture, active: _extendedPage, pressed: _pressedHit.Kind == HitKind.BtnExpand, disabled: false, scale);
 
             // 7. Inline item detail popup (left of panel)
             if (_selectedItem != null && font != null && _confirmKind == ConfirmKind.None)
@@ -2178,42 +2166,48 @@ namespace Client.Main.Controls.UI.Mobile
             bool dimForUpgrade = _upgradeJewelSlot.HasValue && hasItem && !upgradeHighlight;
             bool isBeingDragged = _isDragging && _dragFromEquipped && _dragSourceSlot == slotId;
 
-            sb.Draw(pixel, rect, upgradeHighlight ? UpgradeEligibleFill : (hasItem ? SlotFilledBg : SlotEmptyBg));
-            Color borderColor = selected ? SlotSelectedBorder
-                : upgradeHighlight ? UpgradeEligibleBorder
-                : (hasItem ? SlotFilledBorder : SilverInnerBorder);
-            UiDrawHelper.DrawBorder(sb, rect, borderColor, Math.Max(1, (int)MathF.Round(((selected || upgradeHighlight) ? 2.2f : 1.5f) * scale)));
+            // Classic MU double-bordered raised metal frame with deeply recessed dark cavity (no flat teal fill!).
+            Color? customFill = upgradeHighlight ? UpgradeEligibleFill : null;
+            MuClassicSkin.DrawEquipSlotFrame(sb, pixel, rect, selected, upgradeHighlight, customFill, scale);
 
-            // Hide background slot icon when an item is equipped.
+            // Show embossed grey/silver silhouette icon when empty; hide when an item is equipped.
             if (!hasItem)
             {
+                int padBg = Math.Max(4, Math.Min(rect.Width, rect.Height) / 10);
+                var bgRect = new Rectangle(rect.X + padBg, rect.Y + padBg, Math.Max(4, rect.Width - padBg * 2), Math.Max(4, rect.Height - padBg * 2));
                 if (_equipSlotTextures.TryGetValue(slotId, out var slotTex) && slotTex != null && !slotTex.IsDisposed)
                 {
                     Rectangle? src = _equipSlotSourceRects.TryGetValue(slotId, out var sRect) ? sRect : null;
-                    int padBg = Math.Max(2, Math.Min(rect.Width, rect.Height) / 16);
-                    var bgRect = new Rectangle(rect.X + padBg, rect.Y + padBg, Math.Max(4, rect.Width - padBg * 2), Math.Max(4, rect.Height - padBg * 2));
-                    DrawTextureFitCentered(sb, slotTex, src, bgRect, Color.White * 0.90f);
+                    DrawTextureFitCentered(sb, slotTex, src, bgRect, MuClassicSkin.EquipWellTint);
                 }
-                else if (font != null)
+                else
                 {
-                    string lbl = GetSlotShortLabel(slotId);
-                    float ls = Math.Clamp(16f * scale / MathF.Max(font.LineSpacing, 1f), 0.25f, 0.95f);
-                    Vector2 sz = font.MeasureString(lbl) * ls;
-                    Vector2 pos = new(MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f), MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
-                    sb.DrawString(font, lbl, pos, MobileHudTheme.MutedGray * 0.72f, 0f, Vector2.Zero, ls, SpriteEffects.None, 0f);
+                    var fallbackSil = MuClassicSkin.GetFallbackSlotSilhouette(slotId);
+                    if (fallbackSil != null && !fallbackSil.IsDisposed)
+                    {
+                        DrawTextureFitCentered(sb, fallbackSil, null, bgRect, Color.White);
+                    }
+                    else if (font != null)
+                    {
+                        string lbl = GetSlotShortLabel(slotId);
+                        float ls = Math.Clamp(16f * scale / MathF.Max(font.LineSpacing, 1f), 0.25f, 0.95f);
+                        Vector2 sz = font.MeasureString(lbl) * ls;
+                        Vector2 pos = new(MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f), MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
+                        sb.DrawString(font, lbl, pos, MobileHudTheme.MutedGray * 0.65f, 0f, Vector2.Zero, ls, SpriteEffects.None, 0f);
+                    }
                 }
             }
 
             if (hasItem && item != null)
             {
                 float alpha = isBeingDragged ? 0.32f : (dimForUpgrade ? 0.38f : 1f);
-                int pad = Math.Max(2, Math.Min(rect.Width, rect.Height) / 14);
+                int pad = Math.Max(4, Math.Min(rect.Width, rect.Height) / 11);
                 var itemRect = new Rectangle(rect.X + pad, rect.Y + pad, Math.Max(4, rect.Width - pad * 2), Math.Max(4, rect.Height - pad * 2));
                 Texture2D? itemTex = inv?.ResolveItemTextureForUi(item, itemRect.Width, itemRect.Height, _lastGameTime);
                 if (itemTex != null && !itemTex.IsDisposed)
                     DrawTextureFitCentered(sb, itemTex, null, itemRect, Color.White * alpha);
                 else if (font != null)
-                    ItemGridRenderHelper.DrawItemPlaceholder(sb, pixel, font, itemRect, item, SlotFilledBg, MobileHudTheme.MutedGray * alpha);
+                    ItemGridRenderHelper.DrawItemPlaceholder(sb, pixel, font, itemRect, item, MuClassicSkin.CavityDark, MobileHudTheme.MutedGray * alpha);
 
                 if (font != null && item.Details.Level > 0)
                     ItemGridRenderHelper.DrawItemLevelBadge(sb, pixel, font, rect, item.Details.Level, InventoryControl.GetLevelBadgeColor, new Color(0, 0, 0, 195));
@@ -2248,43 +2242,6 @@ namespace Client.Main.Controls.UI.Mobile
             sb.DrawString(font, text, pos, MobileHudTheme.WhiteSoft * alpha, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
         }
 
-        private static Rectangle ComputeOpaqueBounds(Texture2D tex)
-        {
-            var full = new Rectangle(0, 0, tex.Width, tex.Height);
-            if (tex.IsDisposed || tex.Width <= 0 || tex.Height <= 0 || tex.Width * tex.Height > 262144)
-                return full;
-
-            try
-            {
-                var px = new Color[tex.Width * tex.Height];
-                tex.GetData(px);
-                int minX = tex.Width, minY = tex.Height, maxX = -1, maxY = -1;
-                for (int y = 0; y < tex.Height; y++)
-                {
-                    int row = y * tex.Width;
-                    for (int x = 0; x < tex.Width; x++)
-                    {
-                        if (px[row + x].A > 16)
-                        {
-                            if (x < minX) minX = x;
-                            if (x > maxX) maxX = x;
-                            if (y < minY) minY = y;
-                            if (y > maxY) maxY = y;
-                        }
-                    }
-                }
-
-                if (maxX >= minX && maxY >= minY)
-                    return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
-            }
-            catch
-            {
-                // Fall back to full bounds if texture data isn't readable on the current backend.
-            }
-
-            return full;
-        }
-
         private static string GetSlotShortLabel(byte slotId) => slotId switch
         {
             0 => "VK",
@@ -2300,38 +2257,26 @@ namespace Client.Main.Controls.UI.Mobile
             _ => "NHẪN"
         };
 
-        private void DrawFooterButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, Texture2D? icon, Color tint, bool active, bool pressed, float scale)
+        private static void DrawDialogButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool pressed, bool isPrimary, float scale)
         {
-            var gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd == null || gd.IsDisposed)
-                return;
-
-            Color bg = active ? FooterBtnBgActive : (pressed ? FooterBtnBgPressed : FooterBtnBg);
-            Color border = active ? MobileHudTheme.GoldTextActive : FooterBtnBorder;
-            int r = Math.Clamp((int)MathF.Round(Math.Min(rect.Width, rect.Height) * 0.08f), 3, 6);
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rect, r, 1, bg, border);
-
-            if (icon != null && !icon.IsDisposed)
-            {
-                int sz = Math.Max(16, (int)MathF.Round(Math.Min(rect.Width, rect.Height) * 0.60f));
-                var ir = new Rectangle(rect.X + (rect.Width - sz) / 2, rect.Y + (rect.Height - sz) / 2, sz, sz);
-                sb.Draw(icon, ir, tint);
-            }
+            Color bg = isPrimary
+                ? (pressed ? ActionBtnBgPressed : ActionBtnBg)
+                : (pressed ? CloseBtnBgPressed : CloseBtnBg);
+            Color topLeft = pressed ? MuClassicSkin.MetalDeep : (isPrimary ? Color.FromNonPremultiplied(146, 212, 168, 235) : MuClassicSkin.MetalBright);
+            Color botRight = pressed ? MuClassicSkin.MetalLight : (isPrimary ? Color.FromNonPremultiplied(24, 52, 36, 245) : MuClassicSkin.MetalDeep);
+            int bevel = Math.Max(1, (int)MathF.Round(1.5f * scale));
+            sb.Draw(pixel, rect, MuClassicSkin.OuterOutline);
+            var inner = new Rectangle(rect.X + 1, rect.Y + 1, Math.Max(1, rect.Width - 2), Math.Max(1, rect.Height - 2));
+            sb.Draw(pixel, inner, bg);
+            MuClassicSkin.DrawBevelBorder(sb, pixel, inner, bevel, topLeft, botRight);
         }
 
         private void DrawItemDetailPopup(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)
         {
-            var gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd == null || gd.IsDisposed)
-                return;
-
             Rectangle pop = l.PopupRect;
-            int popR = Math.Clamp((int)MathF.Round(pop.Width * 0.012f), 4, 8);
-            int popBorder = Math.Clamp((int)MathF.Round(MathF.Min(UiScaler.ScaleX, UiScaler.ScaleY) * 0.8f), 1, 2);
-            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, new Rectangle(pop.X + 4, pop.Y + 6, pop.Width, pop.Height), popR, new Color(0, 0, 0, 140));
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, pop, popR, popBorder, PopupBg, PopupBorder);
+            MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pop, Rectangle.Empty, title: null, scale, drawHeaderRibbon: false, drawShadow: true);
 
-            int pad = Math.Max(10, (int)MathF.Round(20f * scale));
+            int pad = Math.Max(12, (int)MathF.Round(22f * scale));
             float textY = pop.Y + pad;
             float maxY = l.PopupActionBtn.Y - pad * 0.5f;
             float lineScale = Math.Clamp(22f * scale / MathF.Max(font.LineSpacing, 1f), 0.32f, 1.15f);
@@ -2352,28 +2297,21 @@ namespace Client.Main.Controls.UI.Mobile
             if (_selectedCanUse || _selectedCanEquipToggle || _selectedIsJewel)
             {
                 bool pressed = _pressedHit.Kind == HitKind.PopupAction;
-                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, l.PopupActionBtn, 4, 1, pressed ? ActionBtnBgPressed : ActionBtnBg, ActionBtnBorder);
+                DrawDialogButton(sb, pixel, l.PopupActionBtn, pressed, isPrimary: true, scale);
                 DrawCenteredText(sb, font, _selectedActionLabel, l.PopupActionBtn, lineScale * 1.05f, MobileHudTheme.White);
             }
 
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, l.PopupCloseBtn, 4, 1, _pressedHit.Kind == HitKind.PopupClose ? FooterBtnBgPressed : CloseBtnBg, CloseBtnBorder);
+            DrawDialogButton(sb, pixel, l.PopupCloseBtn, _pressedHit.Kind == HitKind.PopupClose, isPrimary: false, scale);
             DrawCenteredText(sb, font, "Đóng", l.PopupCloseBtn, lineScale * 1.05f, MobileHudTheme.WhiteSoft);
         }
 
         private void DrawConfirmDialog(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)
         {
-            var gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd == null || gd.IsDisposed)
-                return;
-
             Rectangle cf = l.ConfirmRect;
-            int cfR = Math.Clamp((int)MathF.Round(cf.Width * 0.012f), 4, 8);
-            int cfBorder = Math.Clamp((int)MathF.Round(MathF.Min(UiScaler.ScaleX, UiScaler.ScaleY) * 0.8f), 1, 2);
-            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, new Rectangle(cf.X + 4, cf.Y + 6, cf.Width, cf.Height), cfR, new Color(0, 0, 0, 160));
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, cf, cfR, cfBorder, PopupBg, MobileHudTheme.GoldTextActive);
+            MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, cf, Rectangle.Empty, title: null, scale, drawHeaderRibbon: false, drawShadow: true);
 
-            int pad = Math.Max(12, (int)MathF.Round(20f * scale));
-            float titleScale = Math.Clamp(26f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.25f);
+            int pad = Math.Max(14, (int)MathF.Round(22f * scale));
+            float titleScale = Math.Clamp(25f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.22f);
             float bodyScale = Math.Clamp(21f * scale / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.05f);
 
             Vector2 ts = font.MeasureString(_confirmTitle) * titleScale;
@@ -2394,8 +2332,8 @@ namespace Client.Main.Controls.UI.Mobile
                 textY += font.LineSpacing * fit + 4f * scale;
             }
 
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, l.ConfirmOkBtn, 4, 1, _pressedHit.Kind == HitKind.ConfirmOk ? ActionBtnBgPressed : ActionBtnBg, ActionBtnBorder);
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, l.ConfirmCancelBtn, 4, 1, _pressedHit.Kind == HitKind.ConfirmCancel ? FooterBtnBgPressed : CloseBtnBg, CloseBtnBorder);
+            DrawDialogButton(sb, pixel, l.ConfirmOkBtn, _pressedHit.Kind == HitKind.ConfirmOk, isPrimary: true, scale);
+            DrawDialogButton(sb, pixel, l.ConfirmCancelBtn, _pressedHit.Kind == HitKind.ConfirmCancel, isPrimary: false, scale);
             DrawCenteredText(sb, font, "Xác nhận", l.ConfirmOkBtn, bodyScale * 1.05f, MobileHudTheme.White);
             DrawCenteredText(sb, font, "Huỷ", l.ConfirmCancelBtn, bodyScale * 1.05f, MobileHudTheme.WhiteSoft);
         }
@@ -2408,20 +2346,10 @@ namespace Client.Main.Controls.UI.Mobile
             sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
-        private static void DrawSilverCornerAccents(SpriteBatch sb, Texture2D pixel, Rectangle r, int len, int thick)
-        {
-            sb.Draw(pixel, new Rectangle(r.X, r.Y, len, thick), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.X, r.Y, thick, len), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.Right - len, r.Y, len, thick), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.Right - thick, r.Y, thick, len), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.X, r.Bottom - thick, len, thick), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.X, r.Bottom - len, thick, len), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.Right - len, r.Bottom - thick, len, thick), SilverOrnament);
-            sb.Draw(pixel, new Rectangle(r.Right - thick, r.Bottom - len, thick, len), SilverOrnament);
-        }
-
         private void EnsureMuTexturesRequested()
         {
+            MuClassicSkin.EnsureOptionalMuTexturesRequested();
+
             if (_texturesRequested)
                 return;
             _texturesRequested = true;
@@ -2437,11 +2365,9 @@ namespace Client.Main.Controls.UI.Mobile
                 _ = LoadOptionalTextureAsync(tl, path, tex =>
                 {
                     _equipSlotTextures[slotId] = tex;
-                    _equipSlotSourceRects[slotId] = ComputeOpaqueBounds(tex);
+                    _equipSlotSourceRects[slotId] = MuClassicSkin.ComputeOpaqueBounds(tex);
                 });
             }
-
-            _ = LoadOptionalTextureAsync(tl, "Interface/newui_msgbox_back.jpg", tex => _stoneBackTexture = tex);
         }
 
         private static async System.Threading.Tasks.Task LoadOptionalTextureAsync(Content.TextureLoader tl, string path, Action<Texture2D> onLoaded)
@@ -2456,145 +2382,8 @@ namespace Client.Main.Controls.UI.Mobile
             }
             catch
             {
-                // Missing optional MU UI asset gracefully falls back to procedural rendering.
+                // Missing optional MU UI asset gracefully falls back to MuClassicSkin procedural silhouettes.
             }
-        }
-
-        private void EnsureProceduralTextures(GraphicsDevice gd)
-        {
-            if (ReferenceEquals(_texDevice, gd) && _frameGradTex != null && !_frameGradTex.IsDisposed)
-                return;
-
-            DisposeProceduralTextures();
-            _texDevice = gd;
-            _frameGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, StoneBgTop, StoneBgBottom);
-            _coinIconTex = CreateCoinIconTexture(gd, 128);
-            _closeIconTex = CreateCloseIconTexture(gd, 128);
-            _hammerIconTex = CreateHammerIconTexture(gd, 128);
-            _chestIconTex = CreateChestIconTexture(gd, 128);
-            _plusIconTex = CreatePlusIconTexture(gd, 128);
-        }
-
-        private void DisposeProceduralTextures()
-        {
-            _frameGradTex?.Dispose(); _frameGradTex = null;
-            _coinIconTex?.Dispose(); _coinIconTex = null;
-            _closeIconTex?.Dispose(); _closeIconTex = null;
-            _hammerIconTex?.Dispose(); _hammerIconTex = null;
-            _chestIconTex?.Dispose(); _chestIconTex = null;
-            _plusIconTex?.Dispose(); _plusIconTex = null;
-            _texDevice = null;
-        }
-
-        private static Texture2D CreateCoinIconTexture(GraphicsDevice gd, int size)
-        {
-            var px = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float aa = half * 0.7f;
-            Color rim = new(176, 128, 36);
-            Color face = new(246, 206, 86);
-            Color hi = new(255, 240, 178);
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float nx = (x - half) / half;
-                    float ny = (y - half) / half;
-                    float d1 = MathF.Sqrt((nx + 0.16f) * (nx + 0.16f) + (ny - 0.12f) * (ny - 0.12f)) - 0.52f;
-                    float d2 = MathF.Sqrt((nx - 0.18f) * (nx - 0.18f) + (ny + 0.10f) * (ny + 0.10f)) - 0.50f;
-                    float a2 = Math.Clamp(0.5f - d2 * aa, 0f, 1f);
-                    float a1 = Math.Clamp(0.5f - d1 * aa, 0f, 1f);
-                    Color c = Color.Transparent;
-                    if (a1 > 0f)
-                        c = Color.Lerp(face, rim, Math.Clamp(d1 + 0.62f, 0f, 1f)) * a1;
-                    if (a2 > 0f)
-                    {
-                        Color top = d2 > -0.10f ? rim : (ny < -0.14f ? hi : face);
-                        c = Color.Lerp(c, top, a2);
-                    }
-                    px[y * size + x] = c;
-                }
-            }
-            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
-        }
-
-        private static Texture2D CreateCloseIconTexture(GraphicsDevice gd, int size)
-        {
-            var px = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float aa = half * 0.8f;
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float nx = (x - half) / half;
-                    float ny = (y - half) / half;
-                    float d1 = MobileHudTheme.SdSegment(nx, ny, -0.52f, -0.52f, 0.52f, 0.52f) - 0.13f;
-                    float d2 = MobileHudTheme.SdSegment(nx, ny, 0.52f, -0.52f, -0.52f, 0.52f) - 0.13f;
-                    px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(d1, d2) * aa);
-                }
-            }
-            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
-        }
-
-        private static Texture2D CreateHammerIconTexture(GraphicsDevice gd, int size)
-        {
-            var px = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float aa = half * 0.8f;
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float nx = (x - half) / half;
-                    float ny = (y - half) / half;
-                    float handle = MobileHudTheme.SdSegment(nx, ny, -0.50f, 0.54f, 0.24f, -0.20f) - 0.10f;
-                    float head = MobileHudTheme.SdSegment(nx, ny, -0.06f, -0.52f, 0.54f, 0.08f) - 0.18f;
-                    px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(handle, head) * aa);
-                }
-            }
-            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
-        }
-
-        private static Texture2D CreateChestIconTexture(GraphicsDevice gd, int size)
-        {
-            var px = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float aa = half * 0.8f;
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float nx = (x - half) / half;
-                    float ny = (y - half) / half;
-                    float box = MobileHudTheme.SdRoundedBox(nx, ny + 0.08f, 0.58f, 0.42f, 0.08f);
-                    float seam = MathF.Abs(ny + 0.06f) - 0.045f;
-                    float clasp = MobileHudTheme.SdRoundedBox(nx, ny + 0.06f, 0.11f, 0.14f, 0.03f);
-                    float lid = MathF.Max(box, -seam);
-                    float d = MathF.Min(lid, clasp);
-                    px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - d * aa);
-                }
-            }
-            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
-        }
-
-        private static Texture2D CreatePlusIconTexture(GraphicsDevice gd, int size)
-        {
-            var px = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float aa = half * 0.8f;
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float nx = (x - half) / half;
-                    float ny = (y - half) / half;
-                    float h = MobileHudTheme.SdRoundedBox(nx, ny, 0.56f, 0.14f, 0.05f);
-                    float v = MobileHudTheme.SdRoundedBox(nx, ny, 0.14f, 0.56f, 0.05f);
-                    px[y * size + x] = MobileHudTheme.AlphaPixel(0.5f - MathF.Min(h, v) * aa);
-                }
-            }
-            return MobileHudTheme.CreateMipmappedTexture(gd, size, size, px);
         }
 
         public override void Dispose()
@@ -2607,7 +2396,6 @@ namespace Client.Main.Controls.UI.Mobile
                 _subscribedState = null;
             }
 
-            DisposeProceduralTextures();
             base.Dispose();
         }
     }
