@@ -685,6 +685,7 @@ using Client.Main.Helpers;
                         continue;
 
                     RecordCurrentTouchId(touch.Id);
+#if DEBUG
                     bool isNewTouch = touch.State == TouchLocationState.Pressed || !WasTouchSeenLastFrame(touch.Id);
                     if (isNewTouch && MuGame.DiagnosticLog != null)
                     {
@@ -700,8 +701,10 @@ using Client.Main.Helpers;
                             $"chatRect=({chatRect.X},{chatRect.Y},{chatRect.Width},{chatRect.Height}), chatHit={chatHit}, " +
                             $"ShouldBlockGameTouch={shouldBlock}, InputBlocked={inputBlocked}");
                     }
+#endif
                 }
             }
+#if DEBUG
             else if (mouseLeft && !_prevMouseLeftDown && MuGame.DiagnosticLog != null)
             {
                 Vector2 mouseVirt = VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
@@ -712,6 +715,7 @@ using Client.Main.Helpers;
                     $"chatRect=({chatRect.X},{chatRect.Y},{chatRect.Width},{chatRect.Height}), chatHit={chatHit}, " +
                     $"ShouldBlockGameTouch={shouldBlock}, InputBlocked={inputBlocked}");
             }
+#endif
 
             if (shouldBlock || inputBlocked)
             {
@@ -863,7 +867,9 @@ using Client.Main.Helpers;
                 _activeChatTouchId = null;
             if (chatPressed)
             {
+#if DEBUG
                 MuGame.DiagnosticLog?.Invoke($"[ChatFlow] MobileHudControl: chatPressed=true, hasSubscriber={ChatPressed != null}");
+#endif
                 ChatPressed?.Invoke();
             }
 

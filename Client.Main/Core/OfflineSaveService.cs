@@ -93,10 +93,16 @@ namespace Client.Main.Core
         private const int AutoSaveDebounceMs = 1500;
 
         private readonly object _sync = new();
+        private readonly object _fileWriteLock = new();
         private readonly ILogger _logger;
         private readonly Timer _autoSaveTimer;
         private bool _isDirty;
         private bool _disposed;
+        private long _saveVersion;
+        private long _pendingVersion;
+        private long _writtenVersion;
+
+        private readonly record struct SaveWriteRequest(long Version, string Json, string TargetPath);
 
         public string SaveFilePath { get; }
         public OfflineSaveData Current { get; private set; }
@@ -122,6 +128,8 @@ namespace Client.Main.Core
 
         public OfflineSaveData LoadOrCreate()
         {
+            SaveWriteRequest writeRequest;
+            OfflineSaveData created;
             lock (_sync)
             {
                 if (File.Exists(SaveFilePath))
@@ -148,10 +156,15 @@ namespace Client.Main.Core
                 }
 
                 Current = CreateDefaultSave();
-                SaveInternal(Current);
-                _logger?.LogInformation("Created default offline save at {Path}.", SaveFilePath);
-                return Current;
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                created = Current;
             }
+
+            WriteRequestToDisk(writeRequest);
+            _logger?.LogInformation("Created default offline save at {Path}.", SaveFilePath);
+            return created;
         }
 
         public static OfflineSaveData CreateDefaultSave()
@@ -213,15 +226,21 @@ namespace Client.Main.Core
         public void SaveNow(CharacterState state, int? resets = null)
         {
             if (state == null) return;
+            SaveWriteRequest writeRequest;
             lock (_sync)
             {
                 CaptureFromCharacterStateNoLock(state, resets);
-                SaveInternal(Current);
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
             }
+
+            WriteRequestToDisk(writeRequest);
         }
 
         public void Save(OfflineSaveData data = null)
         {
+            SaveWriteRequest writeRequest;
             lock (_sync)
             {
                 if (data != null)
@@ -231,8 +250,12 @@ namespace Client.Main.Core
                 }
 
                 Current ??= CreateDefaultSave();
-                SaveInternal(Current);
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
             }
+
+            WriteRequestToDisk(writeRequest);
         }
 
         public void RequestAutoSave(CharacterState state, int? resets = null)
@@ -242,6 +265,7 @@ namespace Client.Main.Core
             {
                 if (_disposed) return;
                 CaptureFromCharacterStateNoLock(state, resets);
+                _pendingVersion = ++_saveVersion;
                 _isDirty = true;
                 _autoSaveTimer.Change(AutoSaveDebounceMs, Timeout.Infinite);
             }
@@ -253,6 +277,7 @@ namespace Client.Main.Core
             lock (_sync)
             {
                 if (_disposed || Current == null) return;
+                _pendingVersion = ++_saveVersion;
                 _isDirty = true;
                 _autoSaveTimer.Change(AutoSaveDebounceMs, Timeout.Infinite);
             }
@@ -260,11 +285,16 @@ namespace Client.Main.Core
 
         public void FlushAutoSave()
         {
+            SaveWriteRequest? writeRequest = null;
             lock (_sync)
             {
                 if (!_disposed) _autoSaveTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                if (_isDirty && Current != null) SaveInternal(Current);
+                if (_isDirty && Current != null)
+                    writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
             }
+
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
         }
 
         public OfflineSaveData CaptureFromCharacterState(CharacterState state, int? resets = null)
@@ -334,24 +364,36 @@ namespace Client.Main.Core
 
         public OfflineSaveData ResetToDefault()
         {
+            SaveWriteRequest writeRequest;
+            OfflineSaveData reset;
             lock (_sync)
             {
                 Current = CreateDefaultSave();
-                SaveInternal(Current);
-                return Current;
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                reset = Current;
             }
+
+            WriteRequestToDisk(writeRequest);
+            return reset;
         }
 
         public void Dispose()
         {
+            SaveWriteRequest? writeRequest = null;
             lock (_sync)
             {
                 if (_disposed) return;
-                _autoSaveTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                if (_isDirty && Current != null) SaveInternal(Current);
                 _disposed = true;
+                _autoSaveTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                if (_isDirty && Current != null)
+                    writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
                 _autoSaveTimer.Dispose();
             }
+
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
         }
         private void CaptureFromCharacterStateNoLock(CharacterState state, int? resets)
         {
@@ -435,34 +477,65 @@ namespace Client.Main.Core
         }
         private void OnAutoSaveTimerElapsed(object state)
         {
+            SaveWriteRequest? writeRequest = null;
             lock (_sync)
             {
                 if (_disposed || !_isDirty || Current == null) return;
-                SaveInternal(Current);
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
             }
+
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
         }
 
-        private void SaveInternal(OfflineSaveData data)
+        private SaveWriteRequest PrepareWriteNoLock(OfflineSaveData data, long version)
+        {
+            data.Version = 1;
+            data.LastSavedUtc = DateTime.UtcNow.ToString("O");
+            string json = JsonSerializer.Serialize(data, OfflineSaveJsonContext.Default.OfflineSaveData);
+            return new SaveWriteRequest(version, json, SaveFilePath);
+        }
+
+        private void WriteRequestToDisk(SaveWriteRequest request)
         {
             try
             {
-                data.Version = 1;
-                data.LastSavedUtc = DateTime.UtcNow.ToString("O");
+                // Serialize all disk writes independently of _sync and drop stale snapshots
+                // so out-of-order threads can never overwrite a newer save with an older one.
+                lock (_fileWriteLock)
+                {
+                    if (request.Version <= _writtenVersion)
+                    {
+                        lock (_sync)
+                        {
+                            if (_pendingVersion <= _writtenVersion)
+                                _isDirty = false;
+                        }
+                        return;
+                    }
 
-                string directory = Path.GetDirectoryName(SaveFilePath);
-                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                    string directory = Path.GetDirectoryName(request.TargetPath);
+                    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
-                string json = JsonSerializer.Serialize(data, OfflineSaveJsonContext.Default.OfflineSaveData);
-                string tempPath = SaveFilePath + ".tmp";
-                File.WriteAllText(tempPath, json);
-                File.Move(tempPath, SaveFilePath, overwrite: true);
+                    string tempPath = request.TargetPath + ".tmp";
+                    File.WriteAllText(tempPath, request.Json);
+                    File.Move(tempPath, request.TargetPath, overwrite: true);
 
-                _isDirty = false;
-                _logger?.LogDebug("Saved offline progress to {Path}.", SaveFilePath);
+                    _writtenVersion = request.Version;
+                }
+
+                // Clear _isDirty only if no newer mutation arrived while writing to disk.
+                lock (_sync)
+                {
+                    if (_pendingVersion <= request.Version)
+                        _isDirty = false;
+                }
+
+                _logger?.LogDebug("Saved offline progress v{Version} to {Path}.", request.Version, request.TargetPath);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Failed to save offline progress to {Path}.", SaveFilePath);
+                _logger?.LogError(ex, "Failed to save offline progress v{Version} to {Path}.", request.Version, request.TargetPath);
             }
         }
 

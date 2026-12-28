@@ -1460,26 +1460,34 @@ namespace Client.Main.Scenes
 
         private void OnMobileChatPressed()
         {
+#if DEBUG
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] OnMobileChatPressed: chatInputNull={_chatInput == null}, " +
                 $"visible={_chatInput?.Visible}, " +
                 $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
                 $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
                 $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
+#endif
 
             if (_chatInput == null)
                 return;
 
             if (_chatInput.Visible)
             {
+#if DEBUG
                 MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: hiding _chatInput");
+#endif
                 _chatInput.Hide();
             }
             else
             {
+#if DEBUG
                 MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: calling _chatInput.Show()");
+#endif
                 _chatInput.Show();
+#if DEBUG
                 MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatPressed: calling _chatInput.OpenChatKeyboard()");
+#endif
                 _chatInput.OpenChatKeyboard();
             }
 
@@ -1488,23 +1496,29 @@ namespace Client.Main.Scenes
 
         private void OnMobileChatBodyPressed()
         {
+#if DEBUG
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] OnMobileChatBodyPressed: chatInputNull={_chatInput == null}, " +
                 $"visible={_chatInput?.Visible}, " +
                 $"handlerSet={TextFieldControl.PlatformKeyboardHandler != null}, " +
                 $"isKbOpen={TextFieldControl.IsMobileKeyboardOpen}, " +
                 $"blockTouch={TextFieldControl.ShouldBlockGameTouch}");
+#endif
 
             if (_chatInput == null)
                 return;
 
             if (!_chatInput.Visible)
             {
+#if DEBUG
                 MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatBodyPressed: calling _chatInput.Show()");
+#endif
                 _chatInput.Show();
             }
 
+#if DEBUG
             MuGame.DiagnosticLog?.Invoke("[ChatFlow] OnMobileChatBodyPressed: calling _chatInput.OpenChatKeyboard()");
+#endif
             _chatInput.OpenChatKeyboard();
             UpdateMobileChatPositions();
         }

@@ -324,13 +324,19 @@ namespace Client.Main.Controls.UI
 
         public void OpenChatKeyboard()
         {
+#if DEBUG
             MuGame.DiagnosticLog?.Invoke(
                 $"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: " +
                 $"chatInputNull={_chatInput == null}, visible={_chatInput?.Visible}, " +
                 $"sceneNull={Scene == null}, handlerSet={TextFieldControl.PlatformKeyboardHandler != null}");
+#endif
 
+#if DEBUG
             bool opened = _chatInput?.OpenMobileKeyboard() == true;
             MuGame.DiagnosticLog?.Invoke($"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: OpenMobileKeyboard returned {opened}");
+#else
+            _ = _chatInput?.OpenMobileKeyboard();
+#endif
         }
 
         public void StartWhisperTo(string targetName)
