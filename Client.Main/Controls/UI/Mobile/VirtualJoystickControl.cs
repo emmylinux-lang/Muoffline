@@ -479,26 +479,17 @@ namespace Client.Main.Controls.UI.Mobile
 
             float half = (size - 1) * 0.5f;
             float outerR = half - 2.0f;
-            float ringThickness = size * 0.013f;   // Soft pale-orange outer ring
-            float glowBand = size * 0.055f;        // Subtle pale-orange inner fade
+            float ringThickness = size * 0.011f;   // Thin faint outer ring
 
-            // Pale warm-orange translucent disc + ring + bold orange-gold 4-way chevrons.
-            const float baseFillR = 224f;
-            const float baseFillG = 148f;
-            const float baseFillB = 56f;
-            const float baseFillAlpha = 0.08f;
+            // Nearly transparent neutral white-silver styling (no orange/gold).
+            const float neutralR = 240f;
+            const float neutralG = 244f;
+            const float neutralB = 250f;
+            const float baseFillAlpha = 0.04f;
+            const float ringTargetA = 0.16f;       // ~10-20% alpha
 
-            const float ringR = 248f;
-            const float ringG = 178f;
-            const float ringB = 82f;
-            const float ringTargetA = 0.50f;
-
-            const float arrowStrokeHalf = 0.042f;
-            const float arrowShadowExtra = 0.018f;
-            const float arrowR = 250f;
-            const float arrowG = 180f;
-            const float arrowB = 64f;
-            const float arrowTargetA = 0.94f;
+            const float arrowStrokeHalf = 0.032f;
+            const float arrowTargetA = 0.18f;      // ~10-20% alpha
             float aa = MathF.Max(1.1f / MathF.Max(outerR, 1f), 0.003f);
 
             for (int y = 0; y < size; y++)
@@ -517,56 +508,35 @@ namespace Client.Main.Controls.UI.Mobile
 
                     float edgeAlpha = Math.Clamp(outerR + 0.8f - dist, 0f, 1f);
                     float outA = baseFillAlpha * edgeAlpha;
-                    float outR = baseFillR * outA;
-                    float outG = baseFillG * outA;
-                    float outB = baseFillB * outA;
+                    float outR = neutralR * outA;
+                    float outG = neutralG * outA;
+                    float outB = neutralB * outA;
 
-                    // Soft pale-orange inner rim glow fading inward from outer ring.
+                    // Faint thin neutral outer ring border.
                     float innerRingR = outerR - ringThickness;
-                    if (dist < innerRingR && dist > innerRingR - glowBand)
-                    {
-                        float t = (dist - (innerRingR - glowBand)) / glowBand;
-                        float glowA = t * t * 0.14f * edgeAlpha;
-                        outR = ringR * glowA + outR * (1f - glowA);
-                        outG = ringG * glowA + outG * (1f - glowA);
-                        outB = ringB * glowA + outB * (1f - glowA);
-                        outA = glowA + outA * (1f - glowA);
-                    }
-
-                    // Pale warm-orange outer ring border.
                     float ringMask = Math.Clamp(dist - innerRingR + 0.6f, 0f, 1f) * edgeAlpha;
                     if (ringMask > 0f)
                     {
                         float srcA = ringTargetA * ringMask;
-                        outR = ringR * srcA + outR * (1f - srcA);
-                        outG = ringG * srcA + outG * (1f - srcA);
-                        outB = ringB * srcA + outB * (1f - srcA);
+                        outR = neutralR * srcA + outR * (1f - srcA);
+                        outG = neutralG * srcA + outG * (1f - srcA);
+                        outB = neutralB * srcA + outB * (1f - srcA);
                         outA = srcA + outA * (1f - srcA);
                     }
                     else
                     {
-                        // Bold thick 4-way orange-gold chevrons around the outer ring only (never over center knob).
+                        // Faint 4-way neutral chevrons around the outer ring only (never over center knob).
                         float normX = dx / outerR;
                         float normY = dy / outerR;
                         float dChev = GetChevronDistance(normX, normY);
-
-                        float shadowMask = Math.Clamp((arrowStrokeHalf + arrowShadowExtra + aa * 0.5f - dChev) / aa, 0f, 1f);
-                        if (shadowMask > 0f)
-                        {
-                            float sA = 0.42f * shadowMask * edgeAlpha;
-                            outR = outR * (1f - sA);
-                            outG = outG * (1f - sA);
-                            outB = outB * (1f - sA);
-                            outA = sA + outA * (1f - sA);
-                        }
 
                         float chevMask = Math.Clamp((arrowStrokeHalf + aa * 0.5f - dChev) / aa, 0f, 1f);
                         if (chevMask > 0f)
                         {
                             float srcA = arrowTargetA * chevMask * edgeAlpha;
-                            outR = arrowR * srcA + outR * (1f - srcA);
-                            outG = arrowG * srcA + outG * (1f - srcA);
-                            outB = arrowB * srcA + outB * (1f - srcA);
+                            outR = neutralR * srcA + outR * (1f - srcA);
+                            outG = neutralG * srcA + outG * (1f - srcA);
+                            outB = neutralB * srcA + outB * (1f - srcA);
                             outA = srcA + outA * (1f - srcA);
                         }
                     }
@@ -588,11 +558,17 @@ namespace Client.Main.Controls.UI.Mobile
 
             float half = (size - 1) * 0.5f;
             float radius = half - 2.0f;
-            // Thick black outer border + one crisp thin bright inner ring, NO arrow/chevron on knob.
-            float blackBorderWidth = radius * 0.13f;
-            float brightRingWidth = radius * 0.032f;
-            float brightOuterR = radius - blackBorderWidth;
-            float brightInnerR = brightOuterR - brightRingWidth;
+            // Translucent neutral circle with thin light bright ring (30-40% alpha), NOT solid filled, NO arrows.
+            float ringWidth = MathF.Max(3.0f, radius * 0.055f);
+            float innerR = radius - ringWidth;
+            const float fillR = 240f;
+            const float fillG = 244f;
+            const float fillB = 250f;
+            const float fillAlpha = 0.11f;
+            const float borderR = 246f;
+            const float borderG = 248f;
+            const float borderB = 255f;
+            const float borderAlpha = 0.36f;
 
             for (int y = 0; y < size; y++)
             {
@@ -609,43 +585,21 @@ namespace Client.Main.Controls.UI.Mobile
                     }
 
                     float edgeAlpha = Math.Clamp(radius + 0.8f - dist, 0f, 1f);
-                    float radial = Math.Clamp(dist / MathF.Max(brightInnerR, 1f), 0f, 1f);
+                    float outA = fillAlpha * edgeAlpha;
+                    float outR = fillR * outA;
+                    float outG = fillG * outA;
+                    float outB = fillB * outA;
 
-                    // Dark opaque charcoal center so base chevrons never show through faintly.
-                    float shade = 1f - radial * 0.42f;
-                    float outA = 0.96f;
-                    float outR = 38f * shade * outA;
-                    float outG = 36f * shade * outA;
-                    float outB = 34f * shade * outA;
-
-                    // Crisp thin bright inner ring right inside the thick black outer border.
-                    float brightOuterMask = Math.Clamp(brightOuterR + 0.6f - dist, 0f, 1f);
-                    float brightInnerMask = Math.Clamp(dist - brightInnerR + 0.6f, 0f, 1f);
-                    float brightMask = brightOuterMask * brightInnerMask;
-                    if (brightMask > 0f)
+                    // Thin translucent bright-light outer ring.
+                    float ringMask = Math.Clamp(dist - innerR + 0.6f, 0f, 1f) * edgeAlpha;
+                    if (ringMask > 0f)
                     {
-                        float sA = 0.90f * brightMask;
-                        outR = 238f * sA + outR * (1f - sA);
-                        outG = 232f * sA + outG * (1f - sA);
-                        outB = 220f * sA + outB * (1f - sA);
+                        float sA = borderAlpha * ringMask;
+                        outR = borderR * sA + outR * (1f - sA);
+                        outG = borderG * sA + outG * (1f - sA);
+                        outB = borderB * sA + outB * (1f - sA);
                         outA = sA + outA * (1f - sA);
                     }
-
-                    // Thick solid black outer border.
-                    float blackMask = Math.Clamp(dist - brightOuterR + 0.6f, 0f, 1f);
-                    if (blackMask > 0f)
-                    {
-                        float sA = 0.96f * blackMask;
-                        outR = 8f * sA + outR * (1f - sA);
-                        outG = 8f * sA + outG * (1f - sA);
-                        outB = 8f * sA + outB * (1f - sA);
-                        outA = sA + outA * (1f - sA);
-                    }
-
-                    outR *= edgeAlpha;
-                    outG *= edgeAlpha;
-                    outB *= edgeAlpha;
-                    outA *= edgeAlpha;
 
                     pixels[y * size + x] = new Color(
                         (byte)Math.Clamp(MathF.Round(outR), 0f, 255f),

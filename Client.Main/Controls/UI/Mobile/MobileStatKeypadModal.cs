@@ -117,10 +117,10 @@ namespace Client.Main.Controls.UI.Mobile
 
             Dispose();
             _texDevice = gd;
-            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 48, 48, 10f);
-            _panelBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 48, 48, 10f, 1.5f);
-            _keyFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _keyBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 32, 32, 6f, 1f);
+            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _panelBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
+            _keyFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _keyBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.5f);
         }
 
         private readonly struct KeypadLayout
@@ -493,43 +493,7 @@ namespace Client.Main.Controls.UI.Mobile
 
         private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
         {
-            if (tex == null || tex.IsDisposed || dest.Width <= 0 || dest.Height <= 0)
-                return;
-
-            int tw = tex.Width;
-            int th = tex.Height;
-            int c = Math.Min(corner, Math.Min(tw / 2, th / 2));
-            int dc = Math.Min(c, Math.Min(dest.Width / 2, dest.Height / 2));
-            if (dc <= 0)
-            {
-                sb.Draw(tex, dest, color);
-                return;
-            }
-
-            int srcMidW = tw - c * 2;
-            int srcMidH = th - c * 2;
-            int dstMidW = dest.Width - dc * 2;
-            int dstMidH = dest.Height - dc * 2;
-
-            sb.Draw(tex, new Rectangle(dest.X, dest.Y, dc, dc), new Rectangle(0, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y, dc, dc), new Rectangle(tw - c, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.X, dest.Bottom - dc, dc, dc), new Rectangle(0, th - c, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Bottom - dc, dc, dc), new Rectangle(tw - c, th - c, c, c), color);
-
-            if (dstMidW > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y, dstMidW, dc), new Rectangle(c, 0, srcMidW, c), color);
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Bottom - dc, dstMidW, dc), new Rectangle(c, th - c, srcMidW, c), color);
-            }
-            if (dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X, dest.Y + dc, dc, dstMidH), new Rectangle(0, c, c, srcMidH), color);
-                sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y + dc, dc, dstMidH), new Rectangle(tw - c, c, c, srcMidH), color);
-            }
-            if (dstMidW > 0 && dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(c, c, srcMidW, srcMidH), color);
-            }
+            MobileHudTheme.DrawNineSlice(sb, tex, dest, srcCorner: 24, dstCorner: corner, color);
         }
 
         private static void DrawTextFitCenter(SpriteBatch sb, SpriteFont font, string text, Rectangle rect, float baseScale, Color color)

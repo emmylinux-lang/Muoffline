@@ -97,10 +97,13 @@ namespace Client.Main.Controls.UI.Mobile
                 MobileHudMetrics.MapWarpRefWidth,
                 MobileHudMetrics.MapWarpRefHeight);
 
+            int minX = (int)MathF.Ceiling(safe.Left);
+            int minY = (int)MathF.Ceiling(MathF.Max(safe.Top, vs.Y * 0.02f));
             int maxRight = virtualSize.X - (int)MathF.Ceiling(safe.Right);
-            int maxBottom = virtualSize.Y - (int)MathF.Ceiling(safe.Bottom);
-            int x = Math.Clamp(r.X, (int)MathF.Ceiling(safe.Left), Math.Max((int)MathF.Ceiling(safe.Left), maxRight - r.Width));
-            int y = Math.Clamp(r.Y, (int)MathF.Ceiling(safe.Top), Math.Max((int)MathF.Ceiling(safe.Top), maxBottom - r.Height));
+            float bottomBarH = Game.Hud.ExperienceBarControl.GetBarHeight(vs) + MobileHudMetrics.RefY(vs, MobileHudMetrics.BottomInfoStripRefHeight);
+            int maxBottom = virtualSize.Y - (int)MathF.Ceiling(MathF.Max(safe.Bottom, bottomBarH) + vs.Y * 0.02f);
+            int x = Math.Clamp(r.X, minX, Math.Max(minX, maxRight - r.Width));
+            int y = Math.Clamp(r.Y, minY, Math.Max(minY, maxBottom - r.Height));
             int h = Math.Min(r.Height, Math.Max(80, maxBottom - y));
             return new Rectangle(x, y, r.Width, h);
         }

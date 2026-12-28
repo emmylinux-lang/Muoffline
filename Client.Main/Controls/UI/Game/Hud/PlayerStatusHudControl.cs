@@ -99,7 +99,7 @@ namespace Client.Main.Controls.UI.Game.Hud
         private Vector2 _levelTextSize;
         private bool _textSizesDirty = true;
 
-        private const int PortraitCacheSize = 96;
+        private const int PortraitCacheSize = 128;
         private const int StaticHeadPortraitSize = 128;
         private const double HeadCaptureRetryIntervalSeconds = 0.25;
         private static GraphicsDevice? _portraitCacheDevice;
@@ -691,9 +691,9 @@ namespace Client.Main.Controls.UI.Game.Hud
 
             // Compact bar value text (~70% of previous size), sharply centered inside the rounded bar.
             float maxTextW = MathF.Max(14f, rect.Width - 12f * scaleRef);
-            float targetTextH = MathF.Max(8f, rect.Height * 0.54f);
-            float valueScale = rawValueSize.Y > 0f ? targetTextH / rawValueSize.Y : 0.45f;
-            valueScale = Math.Clamp(valueScale, 0.28f, 1.15f);
+            float targetTextH = MathF.Max(8f, rect.Height * 0.50f);
+            float valueScale = rawValueSize.Y > 0f ? targetTextH / rawValueSize.Y : 0.42f;
+            valueScale = Math.Clamp(valueScale, 0.24f, 1.10f);
             Vector2 valueSize = rawValueSize * valueScale;
 
             if (valueSize.X > maxTextW && valueSize.X > 0f)
@@ -1349,9 +1349,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 }
             }
 
-            var texture = new Texture2D(gd, size, size, false, SurfaceFormat.Color);
-            texture.SetData(pixels);
-            return texture;
+            return Mobile.MobileHudTheme.CreateMipmappedTexture(gd, size, size, pixels);
         }
 
         private static int GetClassArchetype(CharacterClassNumber charClass)

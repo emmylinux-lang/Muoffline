@@ -257,7 +257,10 @@ namespace Client.Main.Controls.UI.Mobile
         private bool _texturesRequested;
         private GraphicsDevice? _texDevice;
         private Texture2D? _frameGradTex;
+        private Texture2D? _panelFillTex;
+        private Texture2D? _panelBorderTex;
         private Texture2D? _roundRectTex;
+        private Texture2D? _roundBorderTex;
         private Texture2D? _coinIconTex;
         private Texture2D? _closeIconTex;
         private Texture2D? _hammerIconTex;
@@ -284,27 +287,73 @@ namespace Client.Main.Controls.UI.Mobile
             SyncBounds();
         }
 
-        public static Rectangle ComputeVirtualBounds(Point virtualSize)
+        /// <summary>
+        /// Computes the exact native-pixel panel bounds scaled UNIFORMLY (no distortion) so the entire
+        /// inventory panel — including header, equipment slots, 8x8 grid, Zen bar, and footer buttons —
+        /// fits cleanly inside safe area insets with ~2% top/bottom margins, clearing the EXP bar,
+        /// bottom info strip, and iPhone home indicator.
+        /// </summary>
+        public static Rectangle ComputeActualBounds(Point virtualSize)
         {
             Vector2 vs = virtualSize.ToVector2();
             var safe = MobileHudMetrics.GetSafeInsets(vs);
-            Rectangle r = MobileHudMetrics.RefRect(
-                vs,
-                MobileHudMetrics.BagPanelRefX,
-                MobileHudMetrics.BagPanelRefY,
-                MobileHudMetrics.BagPanelRefWidth,
-                MobileHudMetrics.BagPanelRefHeight);
 
-            int minX = (int)MathF.Ceiling(safe.Left);
-            int minY = (int)MathF.Ceiling(safe.Top);
-            int maxRight = virtualSize.X - (int)MathF.Ceiling(safe.Right);
-            int maxBottom = virtualSize.Y - (int)MathF.Ceiling(safe.Bottom);
+            float actualW = UiScaler.IsConfigured && UiScaler.ActualSize.X > 0 ? UiScaler.ActualSize.X : MathF.Max(1f, vs.X);
+            float actualH = UiScaler.IsConfigured && UiScaler.ActualSize.Y > 0 ? UiScaler.ActualSize.Y : MathF.Max(1f, vs.Y);
+            float scaleX = UiScaler.IsConfigured && UiScaler.ScaleX > 0.001f ? UiScaler.ScaleX : 1f;
+            float scaleY = UiScaler.IsConfigured && UiScaler.ScaleY > 0.001f ? UiScaler.ScaleY : 1f;
+            Vector2 offset = UiScaler.IsConfigured ? UiScaler.Offset : Vector2.Zero;
 
-            int w = Math.Min(r.Width, Math.Max(180, maxRight - minX));
-            int h = Math.Min(r.Height, Math.Max(260, maxBottom - minY));
-            int x = Math.Clamp(r.X, minX, Math.Max(minX, maxRight - w));
-            int y = Math.Clamp(r.Y, minY, Math.Max(minY, maxBottom - h));
+            float safeLeftActual = offset.X + safe.Left * scaleX;
+            float safeRightActual = (offset.X + vs.X * scaleX) - safe.Right * scaleX;
+            float safeTopActual = offset.Y + safe.Top * scaleY;
+            float safeBottomActual = (offset.Y + vs.Y * scaleY) - safe.Bottom * scaleY;
+
+            // Reserve bottom EXP bar + info strip height (in actual pixels), plus 2% top/bottom margins.
+            float expBarVirtH = Game.Hud.ExperienceBarControl.GetBarHeight(vs);
+            float stripVirtH = MobileHudMetrics.RefY(vs, MobileHudMetrics.BottomInfoStripRefHeight);
+            float bottomBarActualTop = (offset.Y + vs.Y * scaleY) - (expBarVirtH + stripVirtH) * scaleY;
+            float marginY = actualH * 0.02f;
+
+            float minX = MathF.Max(0f, safeLeftActual);
+            float maxRight = MathF.Min(actualW, safeRightActual);
+            float minY = MathF.Max(0f, MathF.Max(safeTopActual, marginY));
+            float maxBottom = MathF.Min(actualH - marginY, MathF.Min(safeBottomActual, bottomBarActualTop) - marginY);
+
+            float availW = MathF.Max(180f, maxRight - minX);
+            float availH = MathF.Max(260f, maxBottom - minY);
+
+            // Uniform scale preserving exact BagPanelRefWidth : BagPanelRefHeight aspect ratio.
+            float refW = MobileHudMetrics.BagPanelRefWidth;
+            float refH = MobileHudMetrics.BagPanelRefHeight;
+            float uniformScale = MathF.Min(availW / refW, availH / refH);
+            if (uniformScale <= 0f || !float.IsFinite(uniformScale))
+                uniformScale = 0.5f;
+
+            int w = Math.Max(140, (int)MathF.Round(refW * uniformScale));
+            int h = Math.Max(220, (int)MathF.Round(refH * uniformScale));
+
+            // Anchor right edge inside safe area (matching reference), vertically centered in safe band.
+            int x = (int)MathF.Round(maxRight - w);
+            int y = (int)MathF.Round(minY + (availH - h) * 0.5f);
+            x = Math.Clamp(x, (int)MathF.Round(minX), Math.Max((int)MathF.Round(minX), (int)MathF.Round(maxRight - w)));
+            y = Math.Clamp(y, (int)MathF.Round(minY), Math.Max((int)MathF.Round(minY), (int)MathF.Round(maxBottom - h)));
             return new Rectangle(x, y, w, h);
+        }
+
+        public static Rectangle ComputeVirtualBounds(Point virtualSize)
+        {
+            Rectangle actual = ComputeActualBounds(virtualSize);
+            if (!UiScaler.IsConfigured || UiScaler.ScaleX <= 0.001f || UiScaler.ScaleY <= 0.001f)
+                return actual;
+
+            Vector2 tl = UiScaler.ToVirtual(new Vector2(actual.X, actual.Y));
+            Vector2 br = UiScaler.ToVirtual(new Vector2(actual.Right, actual.Bottom));
+            int vx = (int)MathF.Round(tl.X);
+            int vy = (int)MathF.Round(tl.Y);
+            int vw = Math.Max(1, (int)MathF.Round(br.X) - vx);
+            int vh = Math.Max(1, (int)MathF.Round(br.Y) - vy);
+            return new Rectangle(vx, vy, vw, vh);
         }
 
         public bool ContainsScreenPoint(Vector2 screenPoint)
@@ -313,16 +362,13 @@ namespace Client.Main.Controls.UI.Mobile
                 return false;
 
             Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
-            int px = (int)MathF.Round(vPos.X);
-            int py = (int)MathF.Round(vPos.Y);
-            Rectangle vPanel = ComputeVirtualBounds(UiScaler.VirtualSize);
-            if (vPanel.Contains(px, py))
-                return true;
-
-            Rectangle pPanel = UiScaler.ToActual(vPanel);
-            PanelLayout layout = ComputePixelLayout(pPanel);
             Vector2 actualPt = UiScaler.ToActual(vPos);
             Point aPt = new((int)MathF.Round(actualPt.X), (int)MathF.Round(actualPt.Y));
+            Rectangle pPanel = ComputeActualBounds(UiScaler.VirtualSize);
+            if (pPanel.Contains(aPt))
+                return true;
+
+            PanelLayout layout = ComputePixelLayout(pPanel);
 
             if (_confirmKind != ConfirmKind.None && layout.ConfirmRect.Contains(aPt))
                 return true;
@@ -900,7 +946,7 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
-            Rectangle pPanel = UiScaler.ToActual(ComputeVirtualBounds(UiScaler.VirtualSize));
+            Rectangle pPanel = ComputeActualBounds(UiScaler.VirtualSize);
             PanelLayout layout = ComputePixelLayout(pPanel);
             float scale = pPanel.Height / MobileHudMetrics.BagPanelRefHeight;
             float dragThreshold = MathF.Max(8f, DragStartThresholdRefPx * scale);
@@ -1846,7 +1892,7 @@ namespace Client.Main.Controls.UI.Mobile
             if (_inventoryDirty)
                 RefreshInventoryCache();
 
-            Rectangle pPanel = UiScaler.ToActual(ComputeVirtualBounds(UiScaler.VirtualSize));
+            Rectangle pPanel = ComputeActualBounds(UiScaler.VirtualSize);
             PanelLayout l = ComputePixelLayout(pPanel);
             float scale = pPanel.Height / MobileHudMetrics.BagPanelRefHeight;
             var inv = _inventoryControl ?? InventoryControl.Instance;
@@ -1863,19 +1909,49 @@ namespace Client.Main.Controls.UI.Mobile
                 effect: null,
                 transform: Matrix.Identity);
 
-            // 1. Carved dark-stone panel shell with silver trim
-            if (_stoneBackTexture != null && !_stoneBackTexture.IsDisposed)
-                sb.Draw(_stoneBackTexture, pPanel, new Color(110, 114, 120, 245));
-            else if (_frameGradTex != null && !_frameGradTex.IsDisposed)
-                sb.Draw(_frameGradTex, pPanel, Color.White);
+            // 1. Rounded carved dark-stone panel shell (corner radius ~1% of panel width) with silver trim
+            int cornerR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.01f), 4, 14);
+            if (_panelFillTex != null && !_panelFillTex.IsDisposed)
+            {
+                int capH = Math.Min(cornerR * 2, pPanel.Height / 2);
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, new Rectangle(pPanel.X, pPanel.Y, pPanel.Width, capH), 24, cornerR, StoneBgTop);
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, new Rectangle(pPanel.X, pPanel.Bottom - capH, pPanel.Width, capH), 24, cornerR, StoneBgBottom);
+                if (_frameGradTex != null && !_frameGradTex.IsDisposed && pPanel.Height > cornerR * 2)
+                {
+                    sb.Draw(_frameGradTex, new Rectangle(pPanel.X, pPanel.Y + cornerR, pPanel.Width, pPanel.Height - cornerR * 2), Color.White);
+                }
+                else
+                {
+                    MobileHudTheme.DrawNineSlice(sb, _panelFillTex, pPanel, 24, cornerR, StoneBgTop);
+                }
+                if (_stoneBackTexture != null && !_stoneBackTexture.IsDisposed && pPanel.Height > cornerR * 2)
+                {
+                    int inset = Math.Max(2, cornerR / 2);
+                    var stoneRect = new Rectangle(pPanel.X + inset, pPanel.Y + cornerR, Math.Max(1, pPanel.Width - inset * 2), Math.Max(1, pPanel.Height - cornerR * 2));
+                    sb.Draw(_stoneBackTexture, stoneRect, new Color(110, 114, 120, 72));
+                }
+                if (_panelBorderTex != null && !_panelBorderTex.IsDisposed)
+                {
+                    MobileHudTheme.DrawNineSlice(sb, _panelBorderTex, pPanel, 24, cornerR, SilverOuterBorder);
+                    int innerInset = Math.Max(3, (int)MathF.Round(5f * scale));
+                    var innerRect = new Rectangle(pPanel.X + innerInset, pPanel.Y + innerInset, Math.Max(1, pPanel.Width - innerInset * 2), Math.Max(1, pPanel.Height - innerInset * 2));
+                    MobileHudTheme.DrawNineSlice(sb, _panelBorderTex, innerRect, 24, Math.Max(2, cornerR - 1), SilverInnerBorder);
+                }
+            }
             else
-                sb.Draw(pixel, pPanel, StoneBgTop);
+            {
+                if (_stoneBackTexture != null && !_stoneBackTexture.IsDisposed)
+                    sb.Draw(_stoneBackTexture, pPanel, new Color(110, 114, 120, 245));
+                else if (_frameGradTex != null && !_frameGradTex.IsDisposed)
+                    sb.Draw(_frameGradTex, pPanel, Color.White);
+                else
+                    sb.Draw(pixel, pPanel, StoneBgTop);
 
-            int outerThick = Math.Max(2, (int)MathF.Round(3f * scale));
-            int innerInset = Math.Max(4, (int)MathF.Round(6f * scale));
-            UiDrawHelper.DrawBorder(sb, pPanel, SilverOuterBorder, outerThick);
-            UiDrawHelper.DrawBorder(sb, new Rectangle(pPanel.X + innerInset, pPanel.Y + innerInset, pPanel.Width - innerInset * 2, pPanel.Height - innerInset * 2), SilverInnerBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
-            DrawSilverCornerAccents(sb, pixel, pPanel, Math.Max(10, (int)MathF.Round(22f * scale)), Math.Max(2, (int)MathF.Round(2.5f * scale)));
+                int outerThick = Math.Max(2, (int)MathF.Round(3f * scale));
+                int innerInset = Math.Max(4, (int)MathF.Round(6f * scale));
+                UiDrawHelper.DrawBorder(sb, pPanel, SilverOuterBorder, outerThick);
+                UiDrawHelper.DrawBorder(sb, new Rectangle(pPanel.X + innerInset, pPanel.Y + innerInset, pPanel.Width - innerInset * 2, pPanel.Height - innerInset * 2), SilverInnerBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+            }
 
             // Header band + centered "Túi đồ" title
             if (font != null)
@@ -2265,11 +2341,16 @@ namespace Client.Main.Controls.UI.Mobile
         {
             Color bg = active ? FooterBtnBgActive : (pressed ? FooterBtnBgPressed : FooterBtnBg);
             Color border = active ? MobileHudTheme.GoldTextActive : FooterBtnBorder;
+            int r = Math.Clamp((int)MathF.Round(Math.Min(rect.Width, rect.Height) * 0.14f), 4, 10);
             if (_roundRectTex != null && !_roundRectTex.IsDisposed)
-                sb.Draw(_roundRectTex, rect, bg);
+                MobileHudTheme.DrawNineSlice(sb, _roundRectTex, rect, 24, r, bg);
             else
                 sb.Draw(pixel, rect, bg);
-            UiDrawHelper.DrawBorder(sb, rect, border, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+
+            if (_roundBorderTex != null && !_roundBorderTex.IsDisposed)
+                MobileHudTheme.DrawNineSlice(sb, _roundBorderTex, rect, 24, r, border);
+            else
+                UiDrawHelper.DrawBorder(sb, rect, border, Math.Max(1, (int)MathF.Round(1.5f * scale)));
 
             if (icon != null && !icon.IsDisposed)
             {
@@ -2282,9 +2363,21 @@ namespace Client.Main.Controls.UI.Mobile
         private void DrawItemDetailPopup(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)
         {
             Rectangle pop = l.PopupRect;
-            sb.Draw(pixel, new Rectangle(pop.X + 4, pop.Y + 6, pop.Width, pop.Height), new Color(0, 0, 0, 140));
-            sb.Draw(pixel, pop, PopupBg);
-            UiDrawHelper.DrawBorder(sb, pop, PopupBorder, Math.Max(2, (int)MathF.Round(2f * scale)));
+            int popR = Math.Clamp((int)MathF.Round(pop.Width * 0.02f), 5, 12);
+            if (_panelFillTex != null && !_panelFillTex.IsDisposed)
+            {
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, new Rectangle(pop.X + 4, pop.Y + 6, pop.Width, pop.Height), 24, popR, new Color(0, 0, 0, 140));
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, pop, 24, popR, PopupBg);
+            }
+            else
+            {
+                sb.Draw(pixel, new Rectangle(pop.X + 4, pop.Y + 6, pop.Width, pop.Height), new Color(0, 0, 0, 140));
+                sb.Draw(pixel, pop, PopupBg);
+            }
+            if (_panelBorderTex != null && !_panelBorderTex.IsDisposed)
+                MobileHudTheme.DrawNineSlice(sb, _panelBorderTex, pop, 24, popR, PopupBorder);
+            else
+                UiDrawHelper.DrawBorder(sb, pop, PopupBorder, Math.Max(2, (int)MathF.Round(2f * scale)));
 
             int pad = Math.Max(10, (int)MathF.Round(20f * scale));
             float textY = pop.Y + pad;
@@ -2307,22 +2400,50 @@ namespace Client.Main.Controls.UI.Mobile
             if (_selectedCanUse || _selectedCanEquipToggle || _selectedIsJewel)
             {
                 bool pressed = _pressedHit.Kind == HitKind.PopupAction;
-                sb.Draw(pixel, l.PopupActionBtn, pressed ? ActionBtnBgPressed : ActionBtnBg);
-                UiDrawHelper.DrawBorder(sb, l.PopupActionBtn, ActionBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+                if (_roundRectTex != null && !_roundRectTex.IsDisposed && _roundBorderTex != null && !_roundBorderTex.IsDisposed)
+                {
+                    MobileHudTheme.DrawNineSlice(sb, _roundRectTex, l.PopupActionBtn, 24, 6, pressed ? ActionBtnBgPressed : ActionBtnBg);
+                    MobileHudTheme.DrawNineSlice(sb, _roundBorderTex, l.PopupActionBtn, 24, 6, ActionBtnBorder);
+                }
+                else
+                {
+                    sb.Draw(pixel, l.PopupActionBtn, pressed ? ActionBtnBgPressed : ActionBtnBg);
+                    UiDrawHelper.DrawBorder(sb, l.PopupActionBtn, ActionBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+                }
                 DrawCenteredText(sb, font, _selectedActionLabel, l.PopupActionBtn, lineScale * 1.05f, MobileHudTheme.White);
             }
 
-            sb.Draw(pixel, l.PopupCloseBtn, _pressedHit.Kind == HitKind.PopupClose ? FooterBtnBgPressed : CloseBtnBg);
-            UiDrawHelper.DrawBorder(sb, l.PopupCloseBtn, CloseBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+            if (_roundRectTex != null && !_roundRectTex.IsDisposed && _roundBorderTex != null && !_roundBorderTex.IsDisposed)
+            {
+                MobileHudTheme.DrawNineSlice(sb, _roundRectTex, l.PopupCloseBtn, 24, 6, _pressedHit.Kind == HitKind.PopupClose ? FooterBtnBgPressed : CloseBtnBg);
+                MobileHudTheme.DrawNineSlice(sb, _roundBorderTex, l.PopupCloseBtn, 24, 6, CloseBtnBorder);
+            }
+            else
+            {
+                sb.Draw(pixel, l.PopupCloseBtn, _pressedHit.Kind == HitKind.PopupClose ? FooterBtnBgPressed : CloseBtnBg);
+                UiDrawHelper.DrawBorder(sb, l.PopupCloseBtn, CloseBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+            }
             DrawCenteredText(sb, font, "Đóng", l.PopupCloseBtn, lineScale * 1.05f, MobileHudTheme.WhiteSoft);
         }
 
         private void DrawConfirmDialog(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)
         {
             Rectangle cf = l.ConfirmRect;
-            sb.Draw(pixel, new Rectangle(cf.X + 4, cf.Y + 6, cf.Width, cf.Height), new Color(0, 0, 0, 160));
-            sb.Draw(pixel, cf, PopupBg);
-            UiDrawHelper.DrawBorder(sb, cf, MobileHudTheme.GoldTextActive, Math.Max(2, (int)MathF.Round(2f * scale)));
+            int cfR = Math.Clamp((int)MathF.Round(cf.Width * 0.02f), 5, 12);
+            if (_panelFillTex != null && !_panelFillTex.IsDisposed)
+            {
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, new Rectangle(cf.X + 4, cf.Y + 6, cf.Width, cf.Height), 24, cfR, new Color(0, 0, 0, 160));
+                MobileHudTheme.DrawNineSlice(sb, _panelFillTex, cf, 24, cfR, PopupBg);
+            }
+            else
+            {
+                sb.Draw(pixel, new Rectangle(cf.X + 4, cf.Y + 6, cf.Width, cf.Height), new Color(0, 0, 0, 160));
+                sb.Draw(pixel, cf, PopupBg);
+            }
+            if (_panelBorderTex != null && !_panelBorderTex.IsDisposed)
+                MobileHudTheme.DrawNineSlice(sb, _panelBorderTex, cf, 24, cfR, MobileHudTheme.GoldTextActive);
+            else
+                UiDrawHelper.DrawBorder(sb, cf, MobileHudTheme.GoldTextActive, Math.Max(2, (int)MathF.Round(2f * scale)));
 
             int pad = Math.Max(12, (int)MathF.Round(20f * scale));
             float titleScale = Math.Clamp(26f * scale / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.25f);
@@ -2346,12 +2467,21 @@ namespace Client.Main.Controls.UI.Mobile
                 textY += font.LineSpacing * fit + 4f * scale;
             }
 
-            sb.Draw(pixel, l.ConfirmOkBtn, _pressedHit.Kind == HitKind.ConfirmOk ? ActionBtnBgPressed : ActionBtnBg);
-            UiDrawHelper.DrawBorder(sb, l.ConfirmOkBtn, ActionBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+            if (_roundRectTex != null && !_roundRectTex.IsDisposed && _roundBorderTex != null && !_roundBorderTex.IsDisposed)
+            {
+                MobileHudTheme.DrawNineSlice(sb, _roundRectTex, l.ConfirmOkBtn, 24, 6, _pressedHit.Kind == HitKind.ConfirmOk ? ActionBtnBgPressed : ActionBtnBg);
+                MobileHudTheme.DrawNineSlice(sb, _roundBorderTex, l.ConfirmOkBtn, 24, 6, ActionBtnBorder);
+                MobileHudTheme.DrawNineSlice(sb, _roundRectTex, l.ConfirmCancelBtn, 24, 6, _pressedHit.Kind == HitKind.ConfirmCancel ? FooterBtnBgPressed : CloseBtnBg);
+                MobileHudTheme.DrawNineSlice(sb, _roundBorderTex, l.ConfirmCancelBtn, 24, 6, CloseBtnBorder);
+            }
+            else
+            {
+                sb.Draw(pixel, l.ConfirmOkBtn, _pressedHit.Kind == HitKind.ConfirmOk ? ActionBtnBgPressed : ActionBtnBg);
+                UiDrawHelper.DrawBorder(sb, l.ConfirmOkBtn, ActionBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+                sb.Draw(pixel, l.ConfirmCancelBtn, _pressedHit.Kind == HitKind.ConfirmCancel ? FooterBtnBgPressed : CloseBtnBg);
+                UiDrawHelper.DrawBorder(sb, l.ConfirmCancelBtn, CloseBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
+            }
             DrawCenteredText(sb, font, "Xác nhận", l.ConfirmOkBtn, bodyScale * 1.05f, MobileHudTheme.White);
-
-            sb.Draw(pixel, l.ConfirmCancelBtn, _pressedHit.Kind == HitKind.ConfirmCancel ? FooterBtnBgPressed : CloseBtnBg);
-            UiDrawHelper.DrawBorder(sb, l.ConfirmCancelBtn, CloseBtnBorder, Math.Max(1, (int)MathF.Round(1.5f * scale)));
             DrawCenteredText(sb, font, "Huỷ", l.ConfirmCancelBtn, bodyScale * 1.05f, MobileHudTheme.WhiteSoft);
         }
 
@@ -2423,7 +2553,10 @@ namespace Client.Main.Controls.UI.Mobile
             DisposeProceduralTextures();
             _texDevice = gd;
             _frameGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, StoneBgTop, StoneBgBottom);
+            _panelFillTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _panelBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.0f);
             _roundRectTex = MobileHudTheme.CreateRoundedRectTexture(gd, 128, 128, 24f);
+            _roundBorderTex = MobileHudTheme.CreateRoundedRectBorderTexture(gd, 128, 128, 24f, 4.5f);
             _coinIconTex = CreateCoinIconTexture(gd, 128);
             _closeIconTex = CreateCloseIconTexture(gd, 128);
             _hammerIconTex = CreateHammerIconTexture(gd, 128);
@@ -2434,7 +2567,10 @@ namespace Client.Main.Controls.UI.Mobile
         private void DisposeProceduralTextures()
         {
             _frameGradTex?.Dispose(); _frameGradTex = null;
+            _panelFillTex?.Dispose(); _panelFillTex = null;
+            _panelBorderTex?.Dispose(); _panelBorderTex = null;
             _roundRectTex?.Dispose(); _roundRectTex = null;
+            _roundBorderTex?.Dispose(); _roundBorderTex = null;
             _coinIconTex?.Dispose(); _coinIconTex = null;
             _closeIconTex?.Dispose(); _closeIconTex = null;
             _hammerIconTex?.Dispose(); _hammerIconTex = null;

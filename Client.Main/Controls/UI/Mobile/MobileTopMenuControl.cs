@@ -555,55 +555,79 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.Draw(pixel, divRect, HelperDivider);
             }
 
-            // Gold bold "Helper" tag straddling the top-left edge of the box.
+            // Gold bold "Helper" label strictly INSIDE the top of helperMain (auto-fit width/height, never overflows).
+            float padX = MathF.Max(4f, helperMain.Width * 0.08f);
+            float padTop = MathF.Max(3f, helperMain.Height * 0.08f);
+            float padBottom = MathF.Max(3f, helperMain.Height * 0.08f);
+            float innerW = MathF.Max(12f, helperMain.Width - padX * 2f);
+            float innerH = MathF.Max(16f, helperMain.Height - padTop - padBottom);
+            float topRowH = innerH * 0.44f;
+            float botRowH = innerH * 0.50f;
+            float botRowY = helperMain.Y + padTop + innerH - botRowH;
+
             if (font != null)
             {
                 const string tag = "Helper";
                 Vector2 tagRaw = MeasureLabelCached(font, tag);
-                float maxTagH = MathF.Max(12f, box.Height * 0.34f);
-                float maxTagW = MathF.Max(20f, helperMain.Width * 1.15f);
-                float tagScale = MathF.Min(maxTagH / MathF.Max(tagRaw.Y, 1f), maxTagW / MathF.Max(tagRaw.X, 1f));
-                tagScale = Math.Clamp(tagScale, 0.32f, 1.4f);
+                float tagScale = MathF.Min(topRowH / MathF.Max(tagRaw.Y, 1f), innerW / MathF.Max(tagRaw.X, 1f));
+                tagScale = Math.Clamp(tagScale, 0.12f, 1.25f);
                 Vector2 tagSize = tagRaw * tagScale;
                 Vector2 tagPos = new(
-                    MathF.Round(box.X + MathF.Max(4f, box.Width * 0.05f)),
-                    MathF.Round(box.Y - tagSize.Y * 0.56f));
+                    MathF.Round(helperMain.X + (helperMain.Width - tagSize.X) * 0.5f),
+                    MathF.Round(helperMain.Y + padTop + (topRowH - tagSize.Y) * 0.5f));
 
                 DrawBoldGoldText(sb, font, tag, tagPos, tagScale, HelperTagColor, scaleRef);
             }
 
-            // Left half: play triangle on top + "Lv.20" below.
-            int playSize = Math.Clamp((int)MathF.Round(helperMain.Height * 0.34f), 10, Math.Max(10, helperMain.Width - 10));
-            if (_cachedPlayIcon != null)
+            // Bottom row inside helperMain: compact play triangle + auto-fitted "Lv.XX" side-by-side, centered.
+            int playSize = Math.Clamp((int)MathF.Round(botRowH * 0.58f), 6, Math.Max(6, (int)MathF.Round(innerW * 0.28f)));
+            int gapPlayLv = Math.Max(2, (int)MathF.Round(4f * scaleRef));
+            if (font != null)
+            {
+                Vector2 lvRaw = MeasureLabelCached(font, _helperLevelText);
+                float maxLvW = MathF.Max(8f, innerW - (_cachedPlayIcon != null ? playSize + gapPlayLv : 0f));
+                float maxLvH = MathF.Max(8f, botRowH * 0.86f);
+                float lvScale = MathF.Min(maxLvW / MathF.Max(lvRaw.X, 1f), maxLvH / MathF.Max(lvRaw.Y, 1f));
+                lvScale = Math.Clamp(lvScale, 0.10f, 1.15f);
+                Vector2 lvSize = lvRaw * lvScale;
+
+                float totalRowW = (_cachedPlayIcon != null ? playSize + gapPlayLv : 0f) + lvSize.X;
+                float rowStartX = helperMain.X + (helperMain.Width - totalRowW) * 0.5f;
+                float lvX = rowStartX;
+
+                if (_cachedPlayIcon != null)
+                {
+                    var playRect = new Rectangle(
+                        (int)MathF.Round(rowStartX),
+                        (int)MathF.Round(botRowY + (botRowH - playSize) * 0.5f),
+                        playSize,
+                        playSize);
+                    Color playColor = HelperActive ? MobileHudTheme.StatusGood : (mainPressed ? MobileHudTheme.White : HelperTextColor);
+                    sb.Draw(_cachedPlayIcon, playRect, playColor);
+                    lvX = rowStartX + playSize + gapPlayLv;
+                }
+
+                Vector2 lvPos = new(
+                    MathF.Round(lvX),
+                    MathF.Round(botRowY + (botRowH - lvSize.Y) * 0.5f));
+                Color lvColor = HelperActive ? MobileHudTheme.GoldTextActive : HelperTextColor;
+                sb.DrawString(font, _helperLevelText, lvPos, lvColor, 0f, Vector2.Zero, lvScale, SpriteEffects.None, 0f);
+            }
+            else if (_cachedPlayIcon != null)
             {
                 var playRect = new Rectangle(
                     helperMain.X + (helperMain.Width - playSize) / 2,
-                    helperMain.Y + Math.Max(2, (int)MathF.Round(helperMain.Height * 0.22f)),
+                    (int)MathF.Round(botRowY + (botRowH - playSize) * 0.5f),
                     playSize,
                     playSize);
                 Color playColor = HelperActive ? MobileHudTheme.StatusGood : (mainPressed ? MobileHudTheme.White : HelperTextColor);
                 sb.Draw(_cachedPlayIcon, playRect, playColor);
             }
 
-            if (font != null)
-            {
-                Vector2 lvRaw = MeasureLabelCached(font, _helperLevelText);
-                float maxLvW = MathF.Max(12f, helperMain.Width - 10f * scaleRef);
-                float maxLvH = MathF.Max(10f, helperMain.Height * 0.32f);
-                float lvScale = MathF.Min(maxLvW / MathF.Max(lvRaw.X, 1f), maxLvH / MathF.Max(lvRaw.Y, 1f));
-                lvScale = Math.Clamp(lvScale, 0.28f, 1.2f);
-                Vector2 lvSize = lvRaw * lvScale;
-                Vector2 lvPos = new(
-                    MathF.Round(helperMain.X + (helperMain.Width - lvSize.X) * 0.5f),
-                    MathF.Round(helperMain.Bottom - lvSize.Y - MathF.Max(3f, helperMain.Height * 0.09f)));
-                Color lvColor = HelperActive ? MobileHudTheme.GoldTextActive : HelperTextColor;
-                sb.DrawString(font, _helperLevelText, lvPos, lvColor, 0f, Vector2.Zero, lvScale, SpriteEffects.None, 0f);
-            }
-
             // Right half: bold gold wrench icon.
             if (_cachedWrenchIcon != null)
             {
-                int iconSize = Math.Clamp((int)MathF.Round(helperWrench.Height * 0.58f), 12, Math.Max(12, helperWrench.Width - 8));
+                int iconSize = Math.Clamp((int)MathF.Round(helperWrench.Height * 0.62f), 12, Math.Max(12, helperWrench.Width - 8));
                 var iconRect = new Rectangle(
                     helperWrench.X + (helperWrench.Width - iconSize) / 2,
                     helperWrench.Y + (helperWrench.Height - iconSize) / 2,
@@ -616,19 +640,19 @@ namespace Client.Main.Controls.UI.Mobile
         private void DrawMenuButtons(SpriteBatch sb, Texture2D pixel, SpriteFont font, in MenuLayout layout, float scaleRef)
         {
             Rectangle sampleRect = UiScaler.ToActual(layout.GetMenuButton(0));
-            float bottomPad = MathF.Max(2f, sampleRect.Height * 0.045f);
-            int iconZoneH = Math.Max(18, (int)MathF.Round(sampleRect.Height * 0.57f));
+            float bottomPad = MathF.Max(2f, sampleRect.Height * 0.04f);
+            int iconZoneH = Math.Max(18, (int)MathF.Round(sampleRect.Height * 0.58f));
             float labelZoneH = MathF.Max(14f, sampleRect.Height - iconZoneH - bottomPad);
 
             // Compute ONE shared uniform compact font scale across all 5 labels so "Cửa\nhàng"
             // fits comfortably on 2 lines without clipping or crowding the icon.
             float sharedScale = 0.5f;
-            float lineStepFactor = 0.90f;
+            float lineStepFactor = 0.88f;
             if (font != null)
             {
                 float maxSingleW = MathF.Max(12f, sampleRect.Width - MathF.Max(6f, sampleRect.Width * 0.12f));
                 float maxTwoLineH = MathF.Max(12f, labelZoneH * 0.96f);
-                sharedScale = MathF.Min(1.25f, (sampleRect.Height * 0.185f) / MathF.Max(font.LineSpacing, 1f));
+                sharedScale = MathF.Min(1.25f, (sampleRect.Height * 0.18f) / MathF.Max(font.LineSpacing, 1f));
 
                 for (int i = 0; i < MenuButtonCount; i++)
                 {
@@ -655,7 +679,7 @@ namespace Client.Main.Controls.UI.Mobile
                     }
                 }
 
-                sharedScale = MathF.Max(0.28f, sharedScale);
+                sharedScale = MathF.Max(0.20f, sharedScale);
             }
 
             for (int i = 0; i < MenuButtonCount; i++)
@@ -679,16 +703,16 @@ namespace Client.Main.Controls.UI.Mobile
                     sb.Draw(pixel, rect, fill);
                 }
 
-                // Bold solid icon occupying ~58-64% width/upper zone of the button.
+                // Bold solid icon occupying ~62% of the button width/upper zone.
                 Texture2D icon = GetMenuIconTexture(i);
                 if (icon != null)
                 {
                     int btnMin = Math.Min(rect.Width, rect.Height);
-                    int iconSize = Math.Clamp((int)MathF.Round(btnMin * 0.56f), 14, Math.Max(14, rect.Width - 8));
-                    int topZone = Math.Max(iconSize, (int)MathF.Round(rect.Height * 0.58f));
+                    int iconSize = Math.Clamp((int)MathF.Round(btnMin * 0.62f), 14, Math.Max(14, rect.Width - 6));
+                    int topZone = Math.Max(iconSize, (int)MathF.Round(rect.Height * 0.59f));
                     var iconRect = new Rectangle(
                         rect.X + (rect.Width - iconSize) / 2,
-                        rect.Y + Math.Max(2, (topZone - iconSize) / 2 + (int)MathF.Round(1.5f * scaleRef)),
+                        rect.Y + Math.Max(1, (topZone - iconSize) / 2 + (int)MathF.Round(1f * scaleRef)),
                         iconSize,
                         iconSize);
                     sb.Draw(icon, iconRect, iconColor);
@@ -697,7 +721,7 @@ namespace Client.Main.Controls.UI.Mobile
                 if (font != null)
                 {
                     string label = ButtonLabels[i];
-                    float localZoneTop = rect.Y + rect.Height * 0.57f;
+                    float localZoneTop = rect.Y + rect.Height * 0.58f;
                     float localZoneH = MathF.Max(10f, rect.Bottom - bottomPad - localZoneTop);
                     int nlIdx = label.IndexOf('\n');
                     if (nlIdx >= 0)

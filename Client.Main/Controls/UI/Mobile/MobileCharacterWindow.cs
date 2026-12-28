@@ -427,22 +427,37 @@ namespace Client.Main.Controls.UI.Mobile
         {
             Vector2 vs = virtualSize.ToVector2();
             var safe = MobileHudMetrics.GetSafeInsets(vs);
-            Rectangle refRect = MobileHudMetrics.RefRect(
-                vs,
-                MobileHudMetrics.CharWinRefX,
-                MobileHudMetrics.CharWinRefY,
-                MobileHudMetrics.CharWinRefWidth,
-                MobileHudMetrics.CharWinRefHeight);
 
-            int minX = (int)MathF.Ceiling(safe.Left);
-            int minY = (int)MathF.Ceiling(safe.Top);
-            int maxW = Math.Max(420, virtualSize.X - minX - (int)MathF.Ceiling(safe.Right));
-            int maxH = Math.Max(280, virtualSize.Y - minY - (int)MathF.Ceiling(safe.Bottom));
+            float expBarVirtH = Game.Hud.ExperienceBarControl.GetBarHeight(vs);
+            float stripVirtH = MobileHudMetrics.RefY(vs, MobileHudMetrics.BottomInfoStripRefHeight);
+            float marginY = vs.Y * 0.02f;
 
-            int w = Math.Clamp(refRect.Width, Math.Min(420, maxW), maxW);
-            int h = Math.Clamp(refRect.Height, Math.Min(280, maxH), maxH);
-            int x = Math.Clamp(refRect.X, minX, Math.Max(minX, virtualSize.X - (int)MathF.Ceiling(safe.Right) - w));
-            int y = Math.Clamp(refRect.Y, minY, Math.Max(minY, virtualSize.Y - (int)MathF.Ceiling(safe.Bottom) - h));
+            float minX = safe.Left;
+            float minY = MathF.Max(safe.Top, marginY);
+            float maxRight = vs.X - safe.Right;
+            float maxBottom = vs.Y - MathF.Max(safe.Bottom, expBarVirtH + stripVirtH) - marginY;
+
+            float availW = MathF.Max(420f, maxRight - minX);
+            float availH = MathF.Max(280f, maxBottom - minY);
+
+            // Preserve reference aspect ratio uniformly in physical pixels (no distortion).
+            float y2x = MobileHudMetrics.HeightToWidthAspectFactor;
+            float refW = MobileHudMetrics.CharWinRefWidth;
+            float refH = MobileHudMetrics.CharWinRefHeight;
+            float refAspect = refW / MathF.Max(refH, 1f);
+
+            float targetH = availH;
+            float targetW = targetH * refAspect * y2x;
+            if (targetW > availW)
+            {
+                targetW = availW;
+                targetH = targetW / MathF.Max(refAspect * y2x, 0.01f);
+            }
+
+            int w = Math.Max(320, (int)MathF.Round(targetW));
+            int h = Math.Max(240, (int)MathF.Round(targetH));
+            int x = (int)MathF.Round(minX + (availW - w) * 0.5f);
+            int y = (int)MathF.Round(minY + (availH - h) * 0.5f);
             return new Rectangle(x, y, w, h);
         }
 
@@ -1733,61 +1748,21 @@ namespace Client.Main.Controls.UI.Mobile
 
         private static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int corner, Color color)
         {
-            if (tex == null || tex.IsDisposed || dest.Width <= 0 || dest.Height <= 0)
-                return;
-
-            int tw = tex.Width;
-            int th = tex.Height;
-            int c = Math.Min(corner, Math.Min(tw / 2, th / 2));
-            int dc = Math.Min(c, Math.Min(dest.Width / 2, dest.Height / 2));
-            if (dc <= 0)
-            {
-                sb.Draw(tex, dest, color);
-                return;
-            }
-
-            int srcMidW = tw - c * 2;
-            int srcMidH = th - c * 2;
-            int dstMidW = dest.Width - dc * 2;
-            int dstMidH = dest.Height - dc * 2;
-
-            // Corners
-            sb.Draw(tex, new Rectangle(dest.X, dest.Y, dc, dc), new Rectangle(0, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y, dc, dc), new Rectangle(tw - c, 0, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.X, dest.Bottom - dc, dc, dc), new Rectangle(0, th - c, c, c), color);
-            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Bottom - dc, dc, dc), new Rectangle(tw - c, th - c, c, c), color);
-
-            // Edges
-            if (dstMidW > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y, dstMidW, dc), new Rectangle(c, 0, srcMidW, c), color);
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Bottom - dc, dstMidW, dc), new Rectangle(c, th - c, srcMidW, c), color);
-            }
-            if (dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X, dest.Y + dc, dc, dstMidH), new Rectangle(0, c, c, srcMidH), color);
-                sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y + dc, dc, dstMidH), new Rectangle(tw - c, c, c, srcMidH), color);
-            }
-
-            // Center
-            if (dstMidW > 0 && dstMidH > 0)
-            {
-                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(c, c, srcMidW, srcMidH), color);
-            }
+            MobileHudTheme.DrawNineSlice(sb, tex, dest, srcCorner: 24, dstCorner: corner, color);
         }
 
         private void DrawStaticShell(SpriteBatch sb, Texture2D pixel, Rectangle localWin)
         {
             WindowLayout layout = ComputeLayout(localWin, _isDarkLordFamily);
 
-            // Rounded gradient window body (#1A222E -> #0A0E14), no gold corner accents, no header divider
+            // Rounded gradient window body (#1A222E -> #0A0E14), corner radius ~1% of panel width.
             var inner = new Rectangle(localWin.X, localWin.Y, localWin.Width, localWin.Height);
             if (_windowRoundFillTex != null && !_windowRoundFillTex.IsDisposed)
             {
-                const int r = 12;
+                int r = Math.Clamp((int)MathF.Round(inner.Width * 0.01f), 6, 20);
                 int capH = Math.Min(r * 2, inner.Height / 2);
-                DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Y, inner.Width, capH), r, Theme.WindowGradTop);
-                DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Bottom - capH, inner.Width, capH), r, Theme.WindowGradBottom);
+                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Y, inner.Width, capH), 32, r, Theme.WindowGradTop);
+                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, new Rectangle(inner.X, inner.Bottom - capH, inner.Width, capH), 32, r, Theme.WindowGradBottom);
                 if (_windowGradTex != null && !_windowGradTex.IsDisposed && inner.Height > r * 2)
                 {
                     sb.Draw(_windowGradTex, new Rectangle(inner.X, inner.Y + r, inner.Width, inner.Height - r * 2), Color.White);
@@ -1797,7 +1772,7 @@ namespace Client.Main.Controls.UI.Mobile
                     UiDrawHelper.DrawVerticalGradient(sb, new Rectangle(inner.X, inner.Y + r, inner.Width, Math.Max(1, inner.Height - r * 2)), Theme.WindowGradTop, Theme.WindowGradBottom);
                 }
                 // Thin rounded outer border
-                DrawNineSlice(sb, _windowRoundBorderTex, inner, r, Theme.BorderOuter);
+                MobileHudTheme.DrawNineSlice(sb, _windowRoundBorderTex, inner, 32, r, Theme.BorderOuter);
             }
             else
             {
@@ -1826,8 +1801,8 @@ namespace Client.Main.Controls.UI.Mobile
         {
             if (_panelRoundFillTex != null && !_panelRoundFillTex.IsDisposed)
             {
-                DrawNineSlice(sb, _panelRoundFillTex, rect, 6, Theme.BgDark);
-                DrawNineSlice(sb, _panelRoundBorderTex, rect, 6, Theme.BorderInner);
+                MobileHudTheme.DrawNineSlice(sb, _panelRoundFillTex, rect, 24, 8, Theme.BgDark);
+                MobileHudTheme.DrawNineSlice(sb, _panelRoundBorderTex, rect, 24, 8, Theme.BorderInner);
             }
             else
             {
@@ -1896,8 +1871,9 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.Draw(pixel, new Rectangle(0, 0, vs.X, vs.Y), Theme.BackdropDim * Alpha);
 
                 // Soft outer drop shadow under rounded window
+                int shadowR = Math.Clamp((int)MathF.Round(win.Width * 0.01f), 6, 20);
                 var shadowRect = new Rectangle(win.X + 2, win.Y + 5, win.Width, win.Height);
-                DrawNineSlice(sb, _windowRoundFillTex, shadowRect, 12, MobileHudTheme.PanelShadow * Alpha);
+                MobileHudTheme.DrawNineSlice(sb, _windowRoundFillTex, shadowRect, 32, shadowR, MobileHudTheme.PanelShadow * Alpha);
 
                 // Draw cached static shell (fallback directly if surface unavailable)
                 if (_staticSurface != null && !_staticSurface.IsDisposed)

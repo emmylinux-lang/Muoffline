@@ -29,7 +29,7 @@ namespace Client.Main.Controls.UI.Mobile
         public static readonly Color PanelDivider = Color.FromNonPremultiplied(255, 255, 255, 42);
         public static readonly Color ActionBtnBg = Color.FromNonPremultiplied(12, 10, 10, 178);
         public static readonly Color ActionBtnBgPressed = Color.FromNonPremultiplied(44, 40, 36, 218);
-        public static readonly Color ActionBtnRing = Color.FromNonPremultiplied(228, 230, 236, 238);
+        public static readonly Color ActionBtnRing = Color.FromNonPremultiplied(240, 242, 248, 245);
         public static readonly Color ActionBtnRingPressed = Color.FromNonPremultiplied(255, 224, 128, 255);
         public static readonly Color ActionClusterArc = Color.FromNonPremultiplied(238, 228, 206, 78);
 
@@ -292,6 +292,55 @@ namespace Client.Main.Controls.UI.Mobile
             }
             tex.SetData(pixels);
             return tex;
+        }
+
+        /// <summary>
+        /// Draws a rounded-rectangle SDF texture as a 9-slice with independent source and destination corner sizes
+        /// so corners stay sharp and undistorted at any panel aspect ratio.
+        /// </summary>
+        public static void DrawNineSlice(SpriteBatch sb, Texture2D? tex, Rectangle dest, int srcCorner, int dstCorner, Color color)
+        {
+            if (tex == null || tex.IsDisposed || dest.Width <= 0 || dest.Height <= 0)
+                return;
+
+            int tw = tex.Width;
+            int th = tex.Height;
+            int sc = Math.Clamp(srcCorner, 0, Math.Min(tw / 2, th / 2));
+            int dc = Math.Clamp(dstCorner, 0, Math.Min(dest.Width / 2, dest.Height / 2));
+            if (sc <= 0 || dc <= 0)
+            {
+                sb.Draw(tex, dest, color);
+                return;
+            }
+
+            int srcMidW = Math.Max(1, tw - sc * 2);
+            int srcMidH = Math.Max(1, th - sc * 2);
+            int dstMidW = dest.Width - dc * 2;
+            int dstMidH = dest.Height - dc * 2;
+
+            // Corners
+            sb.Draw(tex, new Rectangle(dest.X, dest.Y, dc, dc), new Rectangle(0, 0, sc, sc), color);
+            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y, dc, dc), new Rectangle(tw - sc, 0, sc, sc), color);
+            sb.Draw(tex, new Rectangle(dest.X, dest.Bottom - dc, dc, dc), new Rectangle(0, th - sc, sc, sc), color);
+            sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Bottom - dc, dc, dc), new Rectangle(tw - sc, th - sc, sc, sc), color);
+
+            // Edges
+            if (dstMidW > 0)
+            {
+                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y, dstMidW, dc), new Rectangle(sc, 0, srcMidW, sc), color);
+                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Bottom - dc, dstMidW, dc), new Rectangle(sc, th - sc, srcMidW, sc), color);
+            }
+            if (dstMidH > 0)
+            {
+                sb.Draw(tex, new Rectangle(dest.X, dest.Y + dc, dc, dstMidH), new Rectangle(0, sc, sc, srcMidH), color);
+                sb.Draw(tex, new Rectangle(dest.Right - dc, dest.Y + dc, dc, dstMidH), new Rectangle(tw - sc, sc, sc, srcMidH), color);
+            }
+
+            // Center
+            if (dstMidW > 0 && dstMidH > 0)
+            {
+                sb.Draw(tex, new Rectangle(dest.X + dc, dest.Y + dc, dstMidW, dstMidH), new Rectangle(sc, sc, srcMidW, srcMidH), color);
+            }
         }
     }
 }

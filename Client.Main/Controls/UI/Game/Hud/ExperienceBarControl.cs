@@ -17,22 +17,22 @@ namespace Client.Main.Controls.UI.Game.Hud
     /// </summary>
     public class ExperienceBarControl : UIControl
     {
-        public const int BAR_HEIGHT = 24;
+        public const int BAR_HEIGHT = 12;
         private const int DESKTOP_STRIP_HEIGHT = 16;
         private const int STATUS_ICON_SIZE = 128;
         private const float LERP_SPEED = 6f;
         private const float LABEL_SCALE = 0.42f;
         private const int EDGE_PAD_X = 8;
-        private const float MIN_VISIBLE_FILL_ACTUAL_PX = 10f;
+        private const float MIN_VISIBLE_FILL_ACTUAL_PX = 8f;
 
-        // Dark EXP bar palette (10 equal segments) with bright blue fill for clear visibility.
-        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 12, 20, 240);
+        // Dark EXP bar palette (10 equal segments) with bright green fill matching reference.
+        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 16, 10, 240);
         private static readonly Color TopBorderColor = Color.FromNonPremultiplied(0, 0, 0, 245);
-        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(100, 140, 195, 145);
-        private static readonly Color FillTopColor = Color.FromNonPremultiplied(72, 184, 255, 255);
-        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(24, 110, 232, 255);
-        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(178, 230, 255, 195);
-        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(220, 245, 255, 240);
+        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(92, 180, 102, 130);
+        private static readonly Color FillTopColor = Color.FromNonPremultiplied(84, 232, 96, 255);
+        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(28, 152, 48, 255);
+        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(178, 255, 186, 200);
+        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(222, 255, 228, 240);
         private static readonly Color TickDark = Color.FromNonPremultiplied(0, 0, 0, 225);
         private static readonly Color TickLight = Color.FromNonPremultiplied(255, 255, 255, 42);
 
@@ -111,7 +111,7 @@ namespace Client.Main.Controls.UI.Game.Hud
         }
 
         /// <summary>
-        /// Single source of truth for the EXP bar height in virtual UI pixels (26px on 2778x1284 mobile reference).
+        /// Single source of truth for the EXP bar height in virtual UI pixels (24px on 2778x1284 mobile reference).
         /// </summary>
         public static int GetBarHeight(Vector2 viewSize)
         {
@@ -121,10 +121,10 @@ namespace Client.Main.Controls.UI.Game.Hud
                 {
                     float targetActualH = MobileHudMetrics.ExpBarRefHeight * (UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
                     int virtualH = (int)MathF.Round(targetActualH / UiScaler.ScaleY);
-                    return Math.Max(10, virtualH);
+                    return Math.Max(6, virtualH);
                 }
 
-                return Math.Max(10, (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ExpBarRefHeight)));
+                return Math.Max(6, (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ExpBarRefHeight)));
             }
 
             return BAR_HEIGHT;
@@ -382,7 +382,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     0,
                     UiScaler.ToActual(barRect).Y,
                     Math.Max(1, UiScaler.ActualSize.X),
-                    Math.Max(10, UiScaler.ActualSize.Y - UiScaler.ToActual(barRect).Y));
+                    Math.Max(6, UiScaler.ActualSize.Y - UiScaler.ToActual(barRect).Y));
                 float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / MobileHudMetrics.HudReferenceHeight);
 
                 using (new SpriteBatchScope(
