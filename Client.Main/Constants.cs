@@ -131,6 +131,7 @@ namespace Client.Main
         public static bool REMASTERED_TEXTURES = true;
         public static bool TERRAIN_ANTI_TILING = true;
         public static float RIM_LIGHT_STRENGTH = 0.5f;
+        public static bool ENABLE_PARTICLE_BATCHING = false;
 
         // Lighting
         public static bool SUN_ENABLED = true;

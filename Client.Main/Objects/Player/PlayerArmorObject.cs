@@ -7,7 +7,7 @@ namespace Client.Main.Objects.Player
 {
     public class PlayerArmorObject : ModelObject
     {
-        public int MaterialItemGroup { get; set; } = -1;
+        public override int MaterialItemGroup { get; set; } = -1;
         private PlayerClass _playerClass;
         public PlayerClass PlayerClass
         {

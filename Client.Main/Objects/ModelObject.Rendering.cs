@@ -147,6 +147,9 @@ namespace Client.Main.Objects
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool IsMeshTwoSided(int mesh, bool isBlendMesh)
         {
+            if (ForceTwoSidedMeshes)
+                return true;
+
             if (_meshIsRGBA == null || mesh < 0 || mesh >= _meshIsRGBA.Length)
                 return false;
 

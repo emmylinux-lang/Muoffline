@@ -372,6 +372,7 @@ namespace Client.Main.Controls
                 return;
 
             var glow = WorldGlow;
+            glow.Intensity = Constants.ENABLE_WORLD_BLOOM ? 0.55f : 0f;
             ApplyWorldGrade(glow);
 
             glow.AmbientOcclusion = null;

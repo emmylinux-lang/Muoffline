@@ -486,6 +486,24 @@ namespace Client.Main.Objects
         protected new ILogger _logger = ModelObject.AppLoggerFactory?.CreateLogger<MonsterObject>();
 
         /// <summary>
+        /// When greater than zero, approximates RENDER_BRIGHT / RENDER_CHROME body passes (golden monsters, etc.).
+        /// </summary>
+        public float BrightOverlay { get; set; } = 0f;
+        public string BrightOverlayTexturePath { get; set; }
+        public Vector3 BrightOverlayTint { get; set; } = Vector3.One;
+        public string BrightOverlayTexturePath2 { get; set; }
+        public Vector3 BrightOverlayTint2 { get; set; } = Vector3.One;
+
+        protected void ApplyGoldenOverlay(bool metalOnly = false)
+        {
+            BrightOverlay = 1f;
+            BrightOverlayTexturePath = metalOnly ? "Effect/Shiny02.jpg" : "Effect/Shiny01.jpg";
+            BrightOverlayTint = new Vector3(1f, 0.5f, 0f);
+            BrightOverlayTexturePath2 = metalOnly ? null : "Effect/Chrome01.jpg";
+            BrightOverlayTint2 = BrightOverlayTint;
+        }
+
+        /// <summary>
         /// Override to support NoneBlendMeshes functionality from original code.
         /// </summary>
         protected override bool IsBlendMesh(int mesh)

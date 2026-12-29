@@ -33,6 +33,11 @@ namespace Client.Main.Objects
             return null;
         }
 
+        protected virtual IVertexDeformer GetVertexDeformerForMesh(int meshIndex)
+        {
+            return GetVertexDeformer();
+        }
+
         private void SetDynamicBuffers()
         {
             if (_invalidatedBufferFlags == 0 || Model?.Meshes == null)

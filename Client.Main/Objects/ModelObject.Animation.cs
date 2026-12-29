@@ -133,6 +133,7 @@ namespace Client.Main.Objects
             int f0 = (int)framePos;
             int f1 = (f0 + 1) % totalFrames;
             float t = (float)(framePos - f0);
+            _animationFramePos = framePos;
             CurrentFrame = f0;
             CurrentAnimationFrame = (float)framePos;
 
@@ -527,6 +528,78 @@ namespace Client.Main.Objects
                 return local * parentResults[bone.Parent];
 
             return local;
+        }
+
+        private double _animationFramePos;
+
+        /// <summary>Fractional animation frame of <see cref="CurrentAction"/> after the last animation step.</summary>
+        internal double AnimationFramePosition => _animationFramePos;
+
+        /// <summary>
+        /// Model-space matrix of one bone at a fractional frame of an action, evaluating only the bone's parent chain.
+        /// </summary>
+        internal bool TryComputeBoneAt(int actionIdx, double framePos, int boneIndex, out Matrix result)
+        {
+            result = Matrix.Identity;
+            var bones = Model?.Bones;
+            var actions = Model?.Actions;
+            if (bones == null || actions == null || actions.Length == 0 || boneIndex < 0 || boneIndex >= bones.Length)
+                return false;
+
+            if (actionIdx < 0 || actionIdx >= actions.Length)
+                actionIdx = 0;
+
+            var action = actions[actionIdx];
+            if (action == null)
+                return false;
+
+            int totalFrames = Math.Max(action.LockPositions ? action.NumAnimationKeys - 1 : action.NumAnimationKeys, 1);
+            if (framePos < 0)
+                framePos = 0;
+            framePos %= totalFrames;
+            int frame0 = (int)framePos;
+            int frame1 = (frame0 + 1) % totalFrames;
+            float t = (float)(framePos - frame0);
+
+            Span<int> chain = stackalloc int[64];
+            int count = 0;
+            for (int b = boneIndex; b >= 0 && b < bones.Length && count < chain.Length; b = bones[b].Parent)
+                chain[count++] = b;
+
+            Matrix accumulated = Matrix.Identity;
+            for (int k = count - 1; k >= 0; k--)
+            {
+                int i = chain[k];
+                var bone = bones[i];
+                if (bone == BMDTextureBone.Dummy || bone.Matrixes == null || actionIdx >= bone.Matrixes.Length)
+                    return false;
+
+                var bm = bone.Matrixes[actionIdx];
+                int keys = Math.Min(bm.Position?.Length ?? 0, bm.Quaternion?.Length ?? 0);
+                if (keys == 0)
+                    return false;
+
+                int k0 = Math.Min(frame0, keys - 1);
+                int k1 = Math.Min(frame1, keys - 1);
+                float kt = k0 == k1 ? 0f : t;
+
+                var q0 = bm.Quaternion[k0];
+                var q1 = bm.Quaternion[k1];
+                Matrix m = Matrix.CreateFromQuaternion(Nlerp(new Quaternion(q0.X, q0.Y, q0.Z, q0.W), new Quaternion(q1.X, q1.Y, q1.Z, q1.W), kt));
+                var p0 = bm.Position[k0];
+                var p1 = bm.Position[k1];
+                m.M41 = p0.X + (p1.X - p0.X) * kt;
+                m.M42 = p0.Y + (p1.Y - p0.Y) * kt;
+                m.M43 = p0.Z + (p1.Z - p0.Z) * kt;
+
+                if (i == 0 && action.LockPositions)
+                    m.Translation = new Vector3(bm.Position[0].X, bm.Position[0].Y, m.M43 + BodyHeight);
+
+                accumulated = k == count - 1 ? m : m * accumulated;
+            }
+
+            result = accumulated;
+            return true;
         }
     }
 }

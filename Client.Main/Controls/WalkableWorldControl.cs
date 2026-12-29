@@ -292,6 +292,8 @@ namespace Client.Main.Controls
             }
         }
 
+        public bool AudioSuppressed { get; set; }
+
         /// <summary>
         /// Returns the first <see cref="MonsterObject"/> occupying the given tile, or <c>null</c>.
         /// </summary>

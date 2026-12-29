@@ -669,6 +669,96 @@ namespace Client.Main.Objects
         private float ResolveRimStrength() =>
             Constants.RIM_LIGHT_STRENGTH > 0f && HasWalkerAncestor() ? Constants.RIM_LIGHT_STRENGTH : 0f;
 
+        protected virtual bool ForceTwoSidedMeshes => false;
+        protected virtual bool ShouldRenderMesh(int mesh) => true;
+        protected virtual bool PreserveBlendMeshesInLowQuality => false;
+        protected virtual bool AllowGpuSkinning => false;
+        protected virtual bool AllowMapObjectInstancing => false;
+        protected bool FreezeAnimationPose { get; set; }
+
+        public double GetAnimationTime() => _animTime;
+        public int TextureCoordinateOffsetMeshIndex { get; protected set; } = -1;
+        public Vector2 TextureCoordinateOffset { get; set; } = Vector2.Zero;
+        public virtual int MaterialItemGroup { get; set; } = -1;
+        public int MaterialItemIndex { get; set; } = -1;
+
+        protected enum ItemOverlayMode
+        {
+            None = 0,
+            Chrome = 1,
+            Chrome6 = 2,
+            Texture = 3,
+            ClampedTexture = 4,
+            Metal = 5,
+            Chrome4 = 6,
+            Chrome5 = 7,
+            Chrome7 = 8
+        }
+
+        internal void EnsureDynamicBuffers()
+        {
+            if (Model?.Meshes != null)
+                SetDynamicBuffers();
+        }
+
+        private System.Collections.Generic.Dictionary<int, Texture2D> _meshTextureOverrides;
+
+        protected bool SetMeshTextureOverride(int meshIndex, Texture2D texture)
+        {
+            if (_boneTextures == null || (uint)meshIndex >= (uint)_boneTextures.Length)
+                return false;
+            if (ReferenceEquals(_boneTextures[meshIndex], texture))
+                return false;
+            _meshTextureOverrides ??= new System.Collections.Generic.Dictionary<int, Texture2D>();
+            if (!_meshTextureOverrides.ContainsKey(meshIndex))
+                _meshTextureOverrides[meshIndex] = _boneTextures[meshIndex];
+            _boneTextures[meshIndex] = texture;
+            return true;
+        }
+
+        protected bool ClearMeshTextureOverride(int meshIndex)
+        {
+            if (_meshTextureOverrides == null || _boneTextures == null ||
+                (uint)meshIndex >= (uint)_boneTextures.Length ||
+                !_meshTextureOverrides.TryGetValue(meshIndex, out var original))
+            {
+                return false;
+            }
+            _meshTextureOverrides.Remove(meshIndex);
+            _boneTextures[meshIndex] = original;
+            return true;
+        }
+
+        protected Texture2D GetMeshTexture(int meshIndex)
+        {
+            if (_boneTextures == null || (uint)meshIndex >= (uint)_boneTextures.Length)
+                return null;
+            return _boneTextures[meshIndex];
+        }
+
+        internal static void DrawFighterGhost(Player.PlayerObject player, Models.PlayerAction action, float frame, Matrix world, float opacity)
+        {
+            // No-op fallback on Muoffline (full RageFighter ghost pass lives in muonline's SM5+ ModelObject.RageFighter).
+        }
+
+        protected virtual void DrawMeshItemOverlay(int meshIndex, ItemOverlayMode mode, Vector3 tint, Texture2D overlayTexture = null, Vector2? uvOffset = null)
+        {
+            if (overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture))
+            {
+                try
+                {
+                    DrawMesh(meshIndex);
+                }
+                finally
+                {
+                    ClearMeshTextureOverride(meshIndex);
+                }
+                return;
+            }
+
+            DrawMesh(meshIndex);
+        }
+
         /// <summary>
         /// Indicates whether the active shader/backend supports GPU bone-palette skinning.
         /// Currently false on Muoffline (vs_3_0/ps_3_0 shaders lack BonePaletteTexture / Texture2D.Load),

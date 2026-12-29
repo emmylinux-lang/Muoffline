@@ -71,7 +71,9 @@ namespace Client.Main.Graphics
         public Vector3 Right => new(View.M11, View.M21, View.M31);
         public Vector3 Up => new(View.M12, View.M22, View.M32);
         public Matrix Projection { get; private set; }
+        public Matrix ViewProjection => View * Projection;
         public BoundingFrustum Frustum => _frustum;
+        public void SetEarthQuake(float power) { }
 
         // Events
         public event EventHandler CameraMoved;

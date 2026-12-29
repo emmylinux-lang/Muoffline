@@ -666,6 +666,11 @@ namespace Client.Main.Objects
             BoundingBoxWorld = BoundingBox.CreateFromPoints(_bboxCorners);
         }
 
+        protected bool IsLoadInProgress { get; set; }
+        public virtual bool ForceVisibleInWorld => false;
+        public bool IsMapPlacementObject { get; set; }
+        protected bool IsDisposeRequested => Status == Models.GameControlStatus.Disposed;
+
         public virtual ushort NetworkId { get; protected set; }
     }
 }
