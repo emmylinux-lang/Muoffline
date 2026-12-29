@@ -55,6 +55,7 @@ namespace Client.Main.Core
         public uint Zen { get; set; } = OfflineSaveService.DefaultZen;
         public byte InventoryExpansionState { get; set; }
         public bool Starter380GearApplied { get; set; }
+        public bool Class3And380WeaponsApplied { get; set; }
         public List<OfflineItemData> EquippedItems { get; set; } = new();
         public List<OfflineItemData> InventoryItems { get; set; } = new();
         public List<OfflineSkillData> Skills { get; set; } = new();
@@ -184,13 +185,11 @@ namespace Client.Main.Core
 
         public static OfflineSaveData CreateDefaultSave()
         {
-            const CharacterClassNumber defaultClass = CharacterClassNumber.DarkKnight;
+            const CharacterClassNumber defaultClass = CharacterClassNumber.BladeMaster;
             var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(defaultClass);
             ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
-            var equipped = new List<OfflineItemData>
-            {
-                OfflineItemCodec.CreateShortSword(OfflineItemCodec.SlotRightHand)
-            };
+            var equipped = new List<OfflineItemData>();
+            equipped.AddRange(OfflineItemCodec.CreateClass380Weapons(defaultClass));
             equipped.AddRange(OfflineItemCodec.CreateClass380Equipment(defaultClass));
 
             var derived = Utilities.CharacterStatCalculator.CalculateAll(defaultClass, DefaultLevel, str, agi, vit, ene, cmd);
@@ -208,7 +207,7 @@ namespace Client.Main.Core
                 Character = new OfflineCharacterData
                 {
                     Name = DefaultCharacterName,
-                    Class = FormatClass(CharacterClassNumber.DarkKnight),
+                    Class = FormatClass(defaultClass),
                     Level = DefaultLevel,
                     Resets = 0,
                     Experience = 0,
@@ -232,6 +231,7 @@ namespace Client.Main.Core
                     MaximumAbility = maxAg,
                     Zen = DefaultZen,
                     Starter380GearApplied = true,
+                    Class3And380WeaponsApplied = true,
                     EquippedItems = equipped,
                     InventoryItems = new List<OfflineItemData>
                     {
@@ -240,7 +240,7 @@ namespace Client.Main.Core
                         OfflineItemCodec.CreateAntidote((byte)(OfflineItemCodec.InventoryStartSlot + 2), count: 5),
                         OfflineItemCodec.CreateTownPortalScroll((byte)(OfflineItemCodec.InventoryStartSlot + 3), count: 5)
                     },
-                    Skills = CreateStarterSkills(CharacterClassNumber.DarkKnight)
+                    Skills = CreateStarterSkills(defaultClass)
                 }
             };
         }
@@ -612,9 +612,22 @@ namespace Client.Main.Core
             }
 
             var cls = ParseClass(data.Character.Class);
+            if (!data.Character.Class3And380WeaponsApplied)
+            {
+                var promoted = OfflineItemCodec.PromoteToThirdClass(cls);
+                if (promoted != cls)
+                {
+                    cls = promoted;
+                    data.Character.Class = FormatClass(promoted);
+                }
+                ApplyEquippedLoadout(data.Character, OfflineItemCodec.CreateClass380Weapons(cls));
+                data.Character.Class3And380WeaponsApplied = true;
+                upgraded = true;
+            }
+
             if (!data.Character.Starter380GearApplied)
             {
-                ApplyStarter380Gear(data.Character, cls);
+                ApplyEquippedLoadout(data.Character, OfflineItemCodec.CreateClass380Equipment(cls));
                 data.Character.Starter380GearApplied = true;
                 upgraded = true;
             }
@@ -639,9 +652,8 @@ namespace Client.Main.Core
             return upgraded;
         }
 
-        private static void ApplyStarter380Gear(OfflineCharacterData character, CharacterClassNumber cls)
+        private static void ApplyEquippedLoadout(OfflineCharacterData character, List<OfflineItemData> loadout)
         {
-            var loadout = OfflineItemCodec.CreateClass380Equipment(cls);
             for (int i = 0; i < loadout.Count; i++)
             {
                 var target = loadout[i];

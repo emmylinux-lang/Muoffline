@@ -283,15 +283,16 @@ namespace Client.Main.Controls.UI.Mobile
             float safeTopActual = offset.Y + safe.Top * scaleY;
             float safeBottomActual = (offset.Y + vs.Y * scaleY) - safe.Bottom * scaleY;
 
-            // Reserve bottom EXP bar + info strip height (in actual pixels), plus 2% top/bottom margins.
+            // Reserve bottom EXP bar + info strip height (in actual pixels), plus comfortable screen-edge margins.
             float expBarVirtH = Game.Hud.ExperienceBarControl.GetBarHeight(vs);
             float stripVirtH = MobileHudMetrics.RefY(vs, MobileHudMetrics.BottomInfoStripRefHeight);
             float bottomBarActualTop = (offset.Y + vs.Y * scaleY) - (expBarVirtH + stripVirtH) * scaleY;
-            float marginY = actualH * 0.02f;
+            float marginX = MathF.Max(14f, actualW * 0.022f);
+            float marginY = MathF.Max(10f, actualH * 0.028f);
 
-            float minX = MathF.Max(0f, safeLeftActual);
-            float maxRight = MathF.Min(actualW, safeRightActual);
-            float minY = MathF.Max(0f, MathF.Max(safeTopActual, marginY));
+            float minX = MathF.Max(marginX, safeLeftActual + marginX * 0.5f);
+            float maxRight = MathF.Min(actualW - marginX, safeRightActual - marginX * 0.5f);
+            float minY = MathF.Max(marginY, MathF.Max(safeTopActual + marginY * 0.3f, marginY));
             float maxBottom = MathF.Min(actualH - marginY, MathF.Min(safeBottomActual, bottomBarActualTop) - marginY);
 
             float availW = MathF.Max(180f, maxRight - minX);
@@ -307,7 +308,7 @@ namespace Client.Main.Controls.UI.Mobile
             int w = Math.Max(140, (int)MathF.Round(refW * uniformScale));
             int h = Math.Max(220, (int)MathF.Round(refH * uniformScale));
 
-            // Anchor right edge inside safe area (matching reference), vertically centered in safe band.
+            // Anchor right edge comfortably inside safe area & outer margin, vertically centered.
             int x = (int)MathF.Round(maxRight - w);
             int y = (int)MathF.Round(minY + (availH - h) * 0.5f);
             x = Math.Clamp(x, (int)MathF.Round(minX), Math.Max((int)MathF.Round(minX), (int)MathF.Round(maxRight - w)));
@@ -760,18 +761,37 @@ namespace Client.Main.Controls.UI.Mobile
             l.BtnVault = new Rectangle(Rx(2416f), btnY, Rw(2505f - 2416f), btnH);
             l.BtnExpand = new Rectangle(Rx(2526f), btnY, Rw(2615f - 2526f), btnH);
 
-            // Item detail popup positioned to the LEFT of the panel and clamped to viewport
+            // Compact floating item tooltip positioned HIGH UP to the LEFT of the panel (matching photo-1.jpg)
             int screenW = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.X));
             int screenH = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.Y));
-            int popW = Math.Min(Math.Max(220, Rw(430f)), Math.Max(200, pPanel.X - 24));
-            int popH = Math.Min(Math.Max(220, Rh(560f)), Math.Max(200, screenH - 32));
-            int popX = Math.Clamp(pPanel.X - popW - Math.Max(8, Rw(18f)), 8, Math.Max(8, screenW - popW - 8));
-            int popY = Math.Clamp(pPanel.Center.Y - popH / 2, 12, Math.Max(12, screenH - popH - 12));
+            int popPad = Math.Max(8, Rw(14f));
+            int popBtnH = Math.Max(28, Rh(44f));
+            int popBtnGap = Math.Max(6, Rw(10f));
+            int popGapX = Math.Max(8, Rw(14f));
+            int maxPopW = Math.Min(Math.Max(200, Rw(340f)), Math.Max(160, pPanel.X - popGapX - 8));
+            int maxPopH = Math.Min(Math.Max(160, Rh(680f)), Math.Max(140, screenH - 28));
+            int popW = Math.Min(maxPopW, Math.Max(175, Rw(285f)));
+            int lineCount = _selectedTooltipLines?.Count ?? 0;
+            SpriteFont? tipFont = GraphicsManager.Instance?.Font;
+            float tipScale = Math.Clamp(18.5f * sy / MathF.Max(tipFont?.LineSpacing ?? 20f, 1f), 0.28f, 1.0f);
+            float estLineH = (tipFont?.LineSpacing ?? 20f) * tipScale + 3f * sy;
+            float measuredMaxW = 0f;
+            if (tipFont != null && lineCount > 0)
+            {
+                for (int i = 0; i < lineCount; i++)
+                {
+                    float ls = i == 0 ? tipScale * 1.12f : tipScale;
+                    float w = tipFont.MeasureString(_selectedTooltipLines![i].text).X * ls;
+                    if (w > measuredMaxW) measuredMaxW = w;
+                }
+                popW = Math.Clamp((int)MathF.Ceiling(measuredMaxW) + popPad * 2 + 8, Math.Max(175, Rw(235f)), maxPopW);
+            }
+            float estTextH = lineCount > 0 ? lineCount * estLineH + popPad * 0.6f : Rh(60f);
+            int popH = Math.Clamp((int)MathF.Ceiling(popPad * 2 + estTextH + popBtnH + popBtnGap), Math.Max(105, Rh(140f)), maxPopH);
+            int popX = Math.Clamp(pPanel.X - popW - popGapX, 8, Math.Max(8, screenW - popW - 8));
+            int popY = Math.Clamp(pPanel.Y + Rh(8f), 10, Math.Max(10, screenH - popH - 12));
             l.PopupRect = new Rectangle(popX, popY, popW, popH);
 
-            int popPad = Math.Max(10, Rw(20f));
-            int popBtnH = Math.Max(34, Rh(64f));
-            int popBtnGap = Math.Max(8, Rw(14f));
             int popBtnY = l.PopupRect.Bottom - popPad - popBtnH;
             int halfBtnW = (l.PopupRect.Width - popPad * 2 - popBtnGap) / 2;
             l.PopupActionBtn = new Rectangle(l.PopupRect.X + popPad, popBtnY, halfBtnW, popBtnH);
@@ -1893,25 +1913,57 @@ namespace Client.Main.Controls.UI.Mobile
                 effect: null,
                 transform: uiTransform);
 
-            // 1. Classic MU carved stone/metal window shell with thick raised silver border,
-            // fixed-scale ornate 4 corner clasps, sculpted header ribbon, and small centered white title.
-            bool modernHud = OrnateHudSkin.IsModernEnabled;
-            if (modernHud)
-                OrnateHudSkin.Preload();
-
+            // 1. Ornate gothic dark-iron MU Classic inventory frame matching photo-1.jpg
+            InventoryFrameArt.Preload();
             string title = _extendedPage ? "Túi đồ (Mở rộng)" : "Túi đồ";
-            MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pPanel, l.Header, title, scale, drawHeaderRibbon: true, drawShadow: true);
-            if (modernHud)
-                OrnateHudSkin.DrawOrnateFrameOverlay(sb, pPanel, scale);
+            var invPanelTex = InventoryFrameArt.Panel;
+            var invTitleTex = InventoryFrameArt.Title;
+            var invRectTex = InventoryFrameArt.Rect;
+            if (invPanelTex != null)
+            {
+                // Subtle outer drop shadow + exact carved dark-iron frame from photo-1.jpg
+                var shadowRect = new Rectangle(pPanel.X + 4, pPanel.Y + 6, pPanel.Width, pPanel.Height);
+                sb.Draw(pixel, shadowRect, Color.Black * 0.42f);
+                sb.Draw(invPanelTex, pPanel, Color.White);
+                if (invTitleTex != null)
+                {
+                    int titlePadX = Math.Max(6, (int)MathF.Round(16f * scale));
+                    var titleRect = new Rectangle(
+                        pPanel.X + titlePadX,
+                        l.Header.Y + Math.Max(2, (int)MathF.Round(8f * scale)),
+                        Math.Max(20, pPanel.Width - titlePadX * 2),
+                        Math.Max(20, l.Header.Height - Math.Max(2, (int)MathF.Round(6f * scale))));
+                    sb.Draw(invTitleTex, titleRect, Color.White);
+                }
+                if (font != null)
+                {
+                    float tScale = Math.Clamp(22f * scale / MathF.Max(font.LineSpacing, 1f), 0.34f, 1.15f);
+                    Vector2 tSz = font.MeasureString(title) * tScale;
+                    Vector2 tPos = new(
+                        MathF.Round(l.Header.X + (l.Header.Width - tSz.X) * 0.5f),
+                        MathF.Round(l.Header.Y + (l.Header.Height - tSz.Y) * 0.5f + 2f * scale));
+                    sb.DrawString(font, title, tPos + Vector2.One, Color.Black * 0.92f, 0f, Vector2.Zero, tScale, SpriteEffects.None, 0f);
+                    sb.DrawString(font, title, tPos, Color.FromNonPremultiplied(238, 232, 218, 255), 0f, Vector2.Zero, tScale, SpriteEffects.None, 0f);
+                }
+            }
+            else
+            {
+                bool modernHud = OrnateHudSkin.IsModernEnabled;
+                if (modernHud)
+                    OrnateHudSkin.Preload();
+                MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pPanel, l.Header, title, scale, drawHeaderRibbon: true, drawShadow: true);
+                if (modernHud)
+                    OrnateHudSkin.DrawOrnateFrameOverlay(sb, pPanel, scale);
+            }
 
-            // 2. 3-row equipment slots (double-bordered raised metal frame + deeply recessed dark cavity)
+            // 2. 3-row equipment slots
             for (int i = 0; i < AllEquipSlots.Length; i++)
             {
                 byte slotId = AllEquipSlots[i];
                 DrawEquipSlot(sb, pixel, font, l.GetEquipSlot(slotId), slotId, inv, scale);
             }
 
-            // 3. Status message strip (or sculpted classic MU metallic divider bar when idle)
+            // 3. Status message strip (or divider bar when idle)
             if (!string.IsNullOrEmpty(_statusMessage) && font != null)
             {
                 float sScale = Math.Clamp(19f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.1f);
@@ -1923,35 +1975,63 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.DrawString(font, _statusMessage, sPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
                 sb.DrawString(font, _statusMessage, sPos, _statusIsError ? StatusErrColor : StatusOkColor, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
             }
-            else if (modernHud)
+            else if (invPanelTex == null)
             {
-                OrnateHudSkin.DrawOrnateDivider(sb, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width);
-            }
-            else
-            {
-                MuClassicSkin.DrawDividerBar(sb, pixel, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width, scale);
+                if (OrnateHudSkin.IsModernEnabled)
+                    OrnateHudSkin.DrawOrnateDivider(sb, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width);
+                else
+                    MuClassicSkin.DrawDividerBar(sb, pixel, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width, scale);
             }
 
-            // 4. 8x8 inventory grid surrounded by a deeply recessed metallic trough frame
+            // 4. 8x8 inventory grid (exact inv_rect + inv_grid_row art from photo-1.jpg)
             int gridFramePad = Math.Clamp((int)MathF.Round(5f * scale), 3, 7);
             var gridOuter = new Rectangle(
                 l.GridRect.X - gridFramePad,
                 l.GridRect.Y - gridFramePad,
                 l.GridRect.Width + gridFramePad * 2,
                 l.GridRect.Height + gridFramePad * 2);
-            MuClassicSkin.DrawRecessedTrough(sb, pixel, gridOuter, Color.FromNonPremultiplied(7, 8, 11, 255), Math.Max(2, gridFramePad - 1), drawCornerRivets: true);
-
-            int borderThick = Math.Max(1, (int)MathF.Round(1.2f * scale));
-            for (int y = 0; y < InventoryControl.Rows; y++)
+            if (invRectTex != null)
             {
-                for (int x = 0; x < InventoryControl.Columns; x++)
+                sb.Draw(pixel, gridOuter, Color.FromNonPremultiplied(8, 9, 12, 240));
+                InventoryFrameArt.DrawNineSlice(sb, invRectTex, gridOuter, 14, Color.White);
+            }
+            else
+            {
+                MuClassicSkin.DrawRecessedTrough(sb, pixel, gridOuter, Color.FromNonPremultiplied(7, 8, 11, 255), Math.Max(2, gridFramePad - 1), drawCornerRivets: true);
+            }
+
+            var invGridRowTex = InventoryFrameArt.GridRow;
+            int borderThick = Math.Max(1, (int)MathF.Round(1.2f * scale));
+            if (invGridRowTex != null)
+            {
+                int srcCellW = Math.Max(1, invGridRowTex.Width / InventoryControl.Columns);
+                for (int y = 0; y < InventoryControl.Rows; y++)
                 {
-                    var cellRect = new Rectangle(
-                        l.GridRect.X + x * l.StepX,
-                        l.GridRect.Y + y * l.StepY,
-                        l.CellW,
-                        l.CellH);
-                    MuClassicSkin.DrawGridCell(sb, pixel, cellRect);
+                    for (int x = 0; x < InventoryControl.Columns; x++)
+                    {
+                        var cellRect = new Rectangle(
+                            l.GridRect.X + x * l.StepX,
+                            l.GridRect.Y + y * l.StepY,
+                            l.StepX,
+                            l.StepY);
+                        var srcRect = new Rectangle(x * srcCellW, 0, srcCellW, invGridRowTex.Height);
+                        sb.Draw(invGridRowTex, cellRect, srcRect, Color.White);
+                    }
+                }
+            }
+            else
+            {
+                for (int y = 0; y < InventoryControl.Rows; y++)
+                {
+                    for (int x = 0; x < InventoryControl.Columns; x++)
+                    {
+                        var cellRect = new Rectangle(
+                            l.GridRect.X + x * l.StepX,
+                            l.GridRect.Y + y * l.StepY,
+                            l.CellW,
+                            l.CellH);
+                        MuClassicSkin.DrawGridCell(sb, pixel, cellRect);
+                    }
                 }
             }
 
@@ -1976,7 +2056,6 @@ namespace Client.Main.Controls.UI.Mobile
                                         IsEligibleUpgradeTarget(_upgradeJewelItem, item);
                 bool dimForUpgrade = _upgradeJewelSlot.HasValue && !upgradeHighlight && slotIdx != _upgradeJewelSlot.Value;
 
-                // Keep multi-cell item highlight harmonious with the classic MU dark stone/silver skin.
                 sb.Draw(pixel, itemRect, upgradeHighlight ? UpgradeEligibleFill : SlotFilledBg);
                 Color itemBorder = selected ? SlotSelectedBorder
                     : upgradeHighlight ? UpgradeEligibleBorder
@@ -2041,13 +2120,21 @@ namespace Client.Main.Controls.UI.Mobile
                 DrawDragTargetHighlight(sb, pixel, in l, borderThick);
             }
 
-            // 5. Recessed Zen bar with large stacked gold coin icon on the left & clear left-aligned Zen number
-            int zenBevel = Math.Clamp((int)MathF.Round(4f * scale), 2, 5);
-            MuClassicSkin.DrawRecessedTrough(sb, pixel, l.ZenBar, MuClassicSkin.CavityDark, zenBevel, drawCornerRivets: true);
-            var coinTex = MuClassicSkin.CoinStackTexture;
+            // 5. Zen bar (inv_field + inv_coin_gold matching photo-1.jpg)
+            var fieldTex = InventoryFrameArt.Field;
+            if (fieldTex != null)
+            {
+                InventoryFrameArt.DrawNineSlice(sb, fieldTex, l.ZenBar, 6, Color.White);
+            }
+            else
+            {
+                int zenBevel = Math.Clamp((int)MathF.Round(4f * scale), 2, 5);
+                MuClassicSkin.DrawRecessedTrough(sb, pixel, l.ZenBar, MuClassicSkin.CavityDark, zenBevel, drawCornerRivets: true);
+            }
+            var coinTex = InventoryFrameArt.CoinGold ?? MuClassicSkin.CoinStackTexture;
             if (coinTex != null && !coinTex.IsDisposed)
             {
-                int coinDrawSize = Math.Max(l.ZenCoin.Height, Math.Min(l.ZenBar.Height - 4, (int)MathF.Round(l.ZenBar.Height * 0.88f)));
+                int coinDrawSize = Math.Max(l.ZenCoin.Height, Math.Min(l.ZenBar.Height - 4, (int)MathF.Round(l.ZenBar.Height * 0.84f)));
                 int coinY = l.ZenBar.Y + (l.ZenBar.Height - coinDrawSize) / 2;
                 var coinDrawRect = new Rectangle(l.ZenCoin.X, coinY, coinDrawSize, coinDrawSize);
                 sb.Draw(coinTex, coinDrawRect, Color.White);
@@ -2068,8 +2155,14 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.DrawString(font, _zenText, zPos, MobileHudTheme.GoldTextActive, 0f, Vector2.Zero, zScale, SpriteEffects.None, 0f);
             }
 
-            // 6. Bottom 4 classic MU raised double-border metallic buttons with embossed gold icons:
-            // X (close), Hammer (repair), Chest (vault — visually muted when offline), + (expand page)
+            // 6. Footer bar + 4 ornate classic buttons matching photo-1.jpg
+            var bottomBarTex = InventoryFrameArt.BottomBar;
+            if (bottomBarTex != null)
+            {
+                int barPad = Math.Max(4, (int)MathF.Round(8f * scale));
+                var barRect = new Rectangle(l.GridRect.X - barPad, l.BtnClose.Y - barPad, l.GridRect.Width + barPad * 2, l.BtnClose.Height + barPad * 2);
+                sb.Draw(bottomBarTex, barRect, Color.White);
+            }
             bool vaultDisabled = MuGame.AppSettings?.OfflineMode == true;
             MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnClose, MuClassicSkin.IconCloseTexture, active: false, pressed: _pressedHit.Kind == HitKind.BtnClose, disabled: false, scale);
             MuClassicSkin.DrawMetallicButton(sb, pixel, l.BtnRepair, MuClassicSkin.IconHammerTexture, active: _repairMode, pressed: _pressedHit.Kind == HitKind.BtnRepair, disabled: false, scale);
@@ -2186,34 +2279,50 @@ namespace Client.Main.Controls.UI.Mobile
             bool dimForUpgrade = _upgradeJewelSlot.HasValue && hasItem && !upgradeHighlight;
             bool isBeingDragged = _isDragging && _dragFromEquipped && _dragSourceSlot == slotId;
 
-            // Classic MU double-bordered raised metal frame with deeply recessed dark cavity (no flat teal fill!).
-            Color? customFill = upgradeHighlight ? UpgradeEligibleFill : null;
-            MuClassicSkin.DrawEquipSlotFrame(sb, pixel, rect, selected, upgradeHighlight, customFill, scale);
-
-            // Show embossed grey/silver silhouette icon when empty; hide when an item is equipped.
-            if (!hasItem)
+            var boxTex = InventoryFrameArt.EquipBox(slotId);
+            if (boxTex != null)
             {
-                int padBg = Math.Max(4, Math.Min(rect.Width, rect.Height) / 10);
-                var bgRect = new Rectangle(rect.X + padBg, rect.Y + padBg, Math.Max(4, rect.Width - padBg * 2), Math.Max(4, rect.Height - padBg * 2));
-                if (_equipSlotTextures.TryGetValue(slotId, out var slotTex) && slotTex != null && !slotTex.IsDisposed)
+                sb.Draw(boxTex, rect, hasItem ? Color.FromNonPremultiplied(165, 165, 165, 255) : Color.White);
+                if (upgradeHighlight)
                 {
-                    Rectangle? src = _equipSlotSourceRects.TryGetValue(slotId, out var sRect) ? sRect : null;
-                    DrawTextureFitCentered(sb, slotTex, src, bgRect, MuClassicSkin.EquipWellTint);
+                    sb.Draw(pixel, rect, UpgradeEligibleFill);
+                    UiDrawHelper.DrawBorder(sb, rect, UpgradeEligibleBorder, Math.Max(2, (int)MathF.Round(2f * scale)));
                 }
-                else
+                else if (selected)
                 {
-                    var fallbackSil = MuClassicSkin.GetFallbackSlotSilhouette(slotId);
-                    if (fallbackSil != null && !fallbackSil.IsDisposed)
+                    UiDrawHelper.DrawBorder(sb, rect, SlotSelectedBorder, Math.Max(2, (int)MathF.Round(2f * scale)));
+                }
+            }
+            else
+            {
+                Color? customFill = upgradeHighlight ? UpgradeEligibleFill : null;
+                MuClassicSkin.DrawEquipSlotFrame(sb, pixel, rect, selected, upgradeHighlight, customFill, scale);
+
+                // Show embossed grey/silver silhouette icon when empty; hide when an item is equipped.
+                if (!hasItem)
+                {
+                    int padBg = Math.Max(4, Math.Min(rect.Width, rect.Height) / 10);
+                    var bgRect = new Rectangle(rect.X + padBg, rect.Y + padBg, Math.Max(4, rect.Width - padBg * 2), Math.Max(4, rect.Height - padBg * 2));
+                    if (_equipSlotTextures.TryGetValue(slotId, out var slotTex) && slotTex != null && !slotTex.IsDisposed)
                     {
-                        DrawTextureFitCentered(sb, fallbackSil, null, bgRect, Color.White);
+                        Rectangle? src = _equipSlotSourceRects.TryGetValue(slotId, out var sRect) ? sRect : null;
+                        DrawTextureFitCentered(sb, slotTex, src, bgRect, MuClassicSkin.EquipWellTint);
                     }
-                    else if (font != null)
+                    else
                     {
-                        string lbl = GetSlotShortLabel(slotId);
-                        float ls = Math.Clamp(16f * scale / MathF.Max(font.LineSpacing, 1f), 0.25f, 0.95f);
-                        Vector2 sz = font.MeasureString(lbl) * ls;
-                        Vector2 pos = new(MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f), MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
-                        sb.DrawString(font, lbl, pos, MobileHudTheme.MutedGray * 0.65f, 0f, Vector2.Zero, ls, SpriteEffects.None, 0f);
+                        var fallbackSil = MuClassicSkin.GetFallbackSlotSilhouette(slotId);
+                        if (fallbackSil != null && !fallbackSil.IsDisposed)
+                        {
+                            DrawTextureFitCentered(sb, fallbackSil, null, bgRect, Color.White);
+                        }
+                        else if (font != null)
+                        {
+                            string lbl = GetSlotShortLabel(slotId);
+                            float ls = Math.Clamp(16f * scale / MathF.Max(font.LineSpacing, 1f), 0.25f, 0.95f);
+                            Vector2 sz = font.MeasureString(lbl) * ls;
+                            Vector2 pos = new(MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f), MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
+                            sb.DrawString(font, lbl, pos, MobileHudTheme.MutedGray * 0.65f, 0f, Vector2.Zero, ls, SpriteEffects.None, 0f);
+                        }
                     }
                 }
             }

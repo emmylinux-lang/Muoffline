@@ -111,10 +111,9 @@ namespace Client.Main.Controls.UI.Game.Common
 
             if (def.AllowedClasses != null && def.AllowedClasses.Count > 0)
             {
-                string className = CharacterClassDatabase.GetClassName(characterState.Class);
-                if (!string.IsNullOrEmpty(className) &&
-                    !def.AllowedClasses.Contains(className))
+                if (!CharacterClassDatabase.IsClassAllowed(def.AllowedClasses, characterState.Class))
                 {
+                    string className = CharacterClassDatabase.GetClassName(characterState.Class);
                     reason = $"Nhân vật {className} không thể mặc vật phẩm này.";
                     return false;
                 }
@@ -368,7 +367,7 @@ namespace Client.Main.Controls.UI.Game.Common
                 foreach (var cls in def.AllowedClasses)
                     lines.Add(($"Can be equipped by {cls}", Color.LightGray));
 
-                bool canEquip = characterState != null && def.AllowedClasses.Contains(CharacterClassDatabase.GetClassName(characterState.Class));
+                bool canEquip = characterState != null && CharacterClassDatabase.IsClassAllowed(def.AllowedClasses, characterState.Class);
                 if (!canEquip)
                 {
                     var className = characterState != null ? CharacterClassDatabase.GetClassName(characterState.Class) : "Unknown";

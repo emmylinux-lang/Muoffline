@@ -353,6 +353,91 @@ namespace Client.Main.Core
             return items;
         }
 
+        /// <summary>
+        /// Promotes any character class to its completed 3rd-class evolution (3rd quest completed).
+        /// </summary>
+        public static MUnique.OpenMU.Network.Packets.CharacterClassNumber PromoteToThirdClass(
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber characterClass) => characterClass switch
+        {
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkWizard
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.SoulMaster
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.GrandMaster
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.GrandMaster,
+
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.FairyElf
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.MuseElf
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.HighElf
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.HighElf,
+
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.MagicGladiator
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DuelMaster
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.DuelMaster,
+
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkLord
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.LordEmperor
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.LordEmperor,
+
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.Summoner
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.BloodySummoner
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DimensionMaster
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.DimensionMaster,
+
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber.RageFighter
+                or MUnique.OpenMU.Network.Packets.CharacterClassNumber.FistMaster
+                => MUnique.OpenMU.Network.Packets.CharacterClassNumber.FistMaster,
+
+            _ => MUnique.OpenMU.Network.Packets.CharacterClassNumber.BladeMaster,
+        };
+
+        /// <summary>
+        /// Builds two +15 Level 380 weapons matching the given class (or one for bow/scepter classes)
+        /// using exact S6 item.bmd indices, durabilities, and weapon skill flags.
+        /// </summary>
+        public static System.Collections.Generic.List<OfflineItemData> CreateClass380Weapons(
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber characterClass)
+        {
+            const byte weaponLevel = 15;
+            var (group, number, dur, hasSkill, dualWield) = characterClass switch
+            {
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkWizard
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.SoulMaster
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.GrandMaster
+                    => ((byte)5, (short)12, (byte)100, false, true),  // Grand Viper Staff (MagicDur=100)
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.FairyElf
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.MuseElf
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.HighElf
+                    => ((byte)4, (short)21, (byte)93, true, false),   // Sylph Wind Bow
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.MagicGladiator
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DuelMaster
+                    => ((byte)0, (short)28, (byte)90, true, true),    // Rune Bastard Sword (1H)
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkLord
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.LordEmperor
+                    => ((byte)2, (short)14, (byte)95, true, false),   // Soleil Scepter
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.Summoner
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.BloodySummoner
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DimensionMaster
+                    => ((byte)5, (short)19, (byte)95, false, true),   // Storm Blitz Stick (MagicDur=95)
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.RageFighter
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.FistMaster
+                    => ((byte)0, (short)35, (byte)98, true, true),    // Phoenix Soul Star (1H)
+
+                _ => ((byte)0, (short)22, (byte)95, true, true),      // Bone Blade (1H, DK/BK/BM)
+            };
+
+            var weapons = new System.Collections.Generic.List<OfflineItemData>(2)
+            {
+                CreateItem(SlotRightHand, group, number, level: weaponLevel, durability: dur, hasSkill: hasSkill)
+            };
+            if (dualWield)
+                weapons.Add(CreateItem(SlotLeftHand, group, number, level: weaponLevel, durability: dur, hasSkill: hasSkill));
+            return weapons;
+        }
+
         public static string ToHex(ReadOnlySpan<byte> data) => Convert.ToHexString(data);
 
         public static bool TryFromHex(string hex, out byte[] bytes)
