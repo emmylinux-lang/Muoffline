@@ -77,7 +77,18 @@ namespace Client.Main.Graphics
             if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
                 effectiveSamples = 0;
 
-            EnsureTargets(device, width, height, effectiveSamples);
+            try
+            {
+                EnsureTargets(device, width, height, effectiveSamples);
+            }
+            catch (Exception ex)
+            {
+                MuGame.DiagnosticException?.Invoke("SceneBloom.Begin.EnsureTargets", ex);
+                DisposeTargets();
+                _previousTargets = null;
+                return false;
+            }
+
             if (_scene == null || _scene.IsDisposed || _quarterA == null || _quarterB == null)
             {
                 _previousTargets = null;
@@ -119,6 +130,7 @@ namespace Client.Main.Graphics
                     _quarterB == null || _quarterB.IsDisposed)
                 {
                     RestoreTargets(device, prevTargets, prevViewport);
+                    BlitFallback(device, sprite, prevViewport);
                     return;
                 }
 
@@ -181,18 +193,44 @@ namespace Client.Main.Graphics
                 {
                     sprite.Draw(_scene, new Rectangle(0, 0, Math.Max(1, prevViewport.Width), Math.Max(1, prevViewport.Height)), Color.White);
                 }
-
-                device.Textures[1] = null;
-                device.Textures[2] = null;
-                SetTexture(effect, "BloomTexture", "BloomSampler", null);
-                SetTexture(effect, "AoTexture", "AoSampler", null);
+            }
+            catch
+            {
+                RestoreTargets(device, prevTargets, prevViewport);
+                BlitFallback(device, sprite, prevViewport);
+                throw;
             }
             finally
             {
+                device.Textures[1] = null;
+                device.Textures[2] = null;
+                if (effect != null && !effect.IsDisposed)
+                {
+                    SetTexture(effect, "BloomTexture", "BloomSampler", null);
+                    SetTexture(effect, "AoTexture", "AoSampler", null);
+                }
                 RestoreTargets(device, prevTargets, prevViewport);
                 device.BlendState = prevBlend;
                 device.DepthStencilState = prevDepth;
                 device.RasterizerState = prevRaster;
+            }
+        }
+
+        private void BlitFallback(GraphicsDevice device, SpriteBatch sprite, Viewport viewport)
+        {
+            if (sprite == null || _scene == null || _scene.IsDisposed)
+                return;
+
+            try
+            {
+                using (new SpriteBatchScope(sprite, SpriteSortMode.Deferred, BlendState.Opaque, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone))
+                {
+                    sprite.Draw(_scene, new Rectangle(0, 0, Math.Max(1, viewport.Width), Math.Max(1, viewport.Height)), Color.White);
+                }
+            }
+            catch
+            {
+                // Ignore secondary fallback blit errors.
             }
         }
 
@@ -240,8 +278,12 @@ namespace Client.Main.Graphics
                 return;
 
             DisposeTargets();
-            // PreserveContents ensures mid-frame target switches (e.g., Phase C GroundShadowMask) do not wipe the scene on mobile TBDR GPUs.
-            _scene = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, DepthFormat.Depth24Stencil8, samples, RenderTargetUsage.PreserveContents);
+            // Match GraphicsManager.MainRenderTarget depth format on mobile; PreserveContents ensures mid-frame
+            // target switches (e.g., Phase C GroundShadowMask) do not wipe the scene on mobile TBDR GPUs.
+            DepthFormat depthFormat = (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+                ? DepthFormat.Depth24
+                : DepthFormat.Depth24Stencil8;
+            _scene = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, depthFormat, samples, RenderTargetUsage.PreserveContents);
             _quarterA = new RenderTarget2D(device, Math.Max(1, width / 4), Math.Max(1, height / 4), false, SurfaceFormat.Color, DepthFormat.None);
             _quarterB = new RenderTarget2D(device, Math.Max(1, width / 4), Math.Max(1, height / 4), false, SurfaceFormat.Color, DepthFormat.None);
             _requestedSampleCount = samples;

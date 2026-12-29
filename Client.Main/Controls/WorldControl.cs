@@ -308,6 +308,7 @@ namespace Client.Main.Controls
 
         private Graphics.SceneBloom _worldGlow;
         private bool _worldGlowActive;
+        private bool _worldGlowFailed;
         private bool? _appliedMapGrade;
 
         /// <summary>False for worlds that opt out of world bloom/grade.</summary>
@@ -315,6 +316,7 @@ namespace Client.Main.Controls
 
         internal bool WorldGlowEnabled =>
             UsesWorldGlow &&
+            !_worldGlowFailed &&
             Constants.ENABLE_WORLD_BLOOM &&
             Graphics.SceneBloom.IsAvailable;
 
@@ -401,6 +403,8 @@ namespace Client.Main.Controls
             }
             catch (Exception ex)
             {
+                _worldGlowFailed = true;
+                MuGame.DiagnosticException?.Invoke("WorldControl.EndWorldGlow", ex);
                 _logger?.LogWarning(ex, "SceneBloom.End failed; disabling world glow for this world.");
                 _worldGlow?.Dispose();
                 _worldGlow = null;

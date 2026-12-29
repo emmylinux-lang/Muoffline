@@ -937,10 +937,11 @@ namespace Client.Main.Controls.UI.Mobile
                         MobileInputGuard.ConsumeFrame(Scene);
 
                     bool foundActive = false;
+                    int activeTouchId = _activeTouchId.Value;
                     Point activePt = _currentPointerPt;
                     for (int i = 0; i < touches.Count; i++)
                     {
-                        if (touches[i].Id == _activeTouchId.Value)
+                        if (touches[i].Id == activeTouchId)
                         {
                             Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
                             Vector2 aPos = UiScaler.ToActual(vPos);
@@ -962,7 +963,7 @@ namespace Client.Main.Controls.UI.Mobile
                         if (_touchStartedInside)
                         {
                             HandlePointerUp(activePt, in layout);
-                            MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                            MobileInputGuard.ConsumeTouchUntilRelease(activeTouchId, Scene);
                         }
                         else if ((_selectedItem != null || _upgradeJewelSlot.HasValue) &&
                                  !layout.PopupRect.Contains(activePt) &&
@@ -971,7 +972,7 @@ namespace Client.Main.Controls.UI.Mobile
                         {
                             ClearSelection();
                             ExitUpgradeMode();
-                            MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                            MobileInputGuard.ConsumeTouchUntilRelease(activeTouchId, Scene);
                         }
 
                         _activeTouchId = null;

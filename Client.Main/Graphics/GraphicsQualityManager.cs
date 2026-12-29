@@ -206,7 +206,7 @@ namespace Client.Main.Graphics
                     Constants.WORLD_BLOOM_BLUR_ITERATIONS = 2;
                     Constants.ENABLE_HEIGHT_FOG = true;
                     Constants.DISTANCE_FOG_ENABLED = true;
-                    Constants.ENABLE_SSAO = true;
+                    Constants.ENABLE_SSAO = !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid();
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;
