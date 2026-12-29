@@ -105,11 +105,10 @@ struct PixelInput
 // the top-N set between snapshots).  Must match DynamicLightArrayCapacity
 // on the CPU side (32).  DX vs_5_0 has no instruction limit; GL vs_3_0
 // has 512 slots, but the branchless active-mask approach keeps ALU low.
-#if OPENGL
-#define TERRAIN_MAX_LIGHTS 8
-#else
+// Keep equal to MAX_LIGHTS on OpenGL too: MojoShader trims unused trailing array
+// elements from VS_Terrain's constant buffer while MonoGame still uploads all
+// MAX_LIGHTS elements, causing Buffer.BlockCopy Argument_InvalidOffLen crashes.
 #define TERRAIN_MAX_LIGHTS MAX_LIGHTS
-#endif
 float3 CalculateTerrainLighting(float3 worldPos, float3 normal)
 {
     float3 dynamicLight = float3(0, 0, 0);
