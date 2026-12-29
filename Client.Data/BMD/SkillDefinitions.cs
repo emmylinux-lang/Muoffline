@@ -103,10 +103,12 @@ namespace Client.Data.BMD
             { 212, SkillType.Self },   // Spell of Pursuit
             { 213, SkillType.Target }, // Shield-Burn
             { 214, SkillType.Target }, // Drain Life
+            { 458, SkillType.Area },   // Drain Life Strengthener
             { 215, SkillType.Area },   // Chain Lightning
             { 217, SkillType.Self },   // Damage Reflection
             { 218, SkillType.Self },   // Berserker
             { 219, SkillType.Target }, // Sleep
+            { 220, SkillType.Target }, // Blind
             { 221, SkillType.Target }, // Weakness
             { 222, SkillType.Target }, // Innovation
             { 223, SkillType.Area },   // Explosion
@@ -115,6 +117,7 @@ namespace Client.Data.BMD
 
             // ID 230-270: Dark Lord/Rage Fighter Skills
             { 230, SkillType.Area },   // Lightning Shock
+            { 456, SkillType.Area },   // Lightning Shock Strength
             { 232, SkillType.Area },   // Strike of Destruction
             { 233, SkillType.Self },   // Expansion of Wizardry
             { 234, SkillType.Self },   // Recovery
@@ -122,6 +125,8 @@ namespace Client.Data.BMD
             { 236, SkillType.Target }, // Flame Strike
             { 237, SkillType.Area },   // Gigantic Storm
             { 238, SkillType.Area },   // Chaotic Diseier
+            { 508, SkillType.Target }, // Fire Burst Strength
+            { 514, SkillType.Target }, // Fire Burst Mastery
             { 260, SkillType.Target }, // Killing Blow
             { 261, SkillType.Target }, // Beast Uppercut
             { 262, SkillType.Target }, // Chain Drive
@@ -305,8 +310,10 @@ namespace Client.Data.BMD
             map[15] = "Sound/eTelekinesis.wav";          // Teleport Ally (ID 15)
             map[16] = "Sound/eSoulBarrier.wav";          // Soul Barrier (ID 16)
             map[17] = "Sound/sMagic.wav";                // Energy Ball (ID 17)
+            map[58] = "Sound/eHellFire2_1.wav";          // Nova charge start (ID 58)
 
             // MIXED SKILLS
+            map[44] = "Sound/sKnightSkill2.wav";         // Crescent Moon Slash (ID 44)
             map[52] = "Sound/ePiercing.wav";             // Penetration (ID 52)
             map[51] = "Sound/eIceArrow.wav";             // Ice Arrow (ID 51)
             map[49] = "Sound/sKnightSkill1.wav";         // Fire Breath (ID 49)
@@ -315,13 +322,24 @@ namespace Client.Data.BMD
             map[56] = "Sound/eRaidShoot.wav";            // Raid (ID 56)
 
             // DARK LORD SKILLS
+            map[60] = "Sound/sKnightSkill1.wav";         // Force (ID 60)
+            map[66] = map[60];                           // Force Wave (ID 66)
             map[62] = "Sound/sDarkEarthQuake.wav";       // Earthshake (ID 62)
+            map[515] = map[62];                          // Earth Shake I
+            map[516] = map[62];                          // Earth Shake II
+            map[517] = map[62];                          // Earth Shake III
+            map[518] = map[62];                          // Earth Shake IV
+            map[519] = map[62];                          // Earth Shake V
             map[61] = "Sound/eFirebust.wav";             // Fire Burst (ID 61)
+            map[508] = "Sound/eFirebust.wav";            // Fire Burst Strength
+            map[514] = "Sound/eFirebust.wav";            // Fire Burst Mastery
             map[78] = "Sound/Darklord_firescream.wav";   // Fire Scream (ID 78)
 
             // SUMMONER SKILLS
             map[214] = "Sound/SE_Ch_summoner_skill07_lifedrain.wav";      // Drain Life (ID 214)
+            map[217] = "Sound/SE_Ch_summoner_skill02_ssonze.wav";         // Damage Reflection / Thorns (ID 217)
             map[219] = "Sound/SE_Ch_summoner_skill03_sleep.wav";          // Sleep (ID 219)
+            map[220] = "Sound/SE_Ch_summoner_skill04_blind.wav";          // Blind (ID 220)
             map[215] = "Sound/SE_Ch_summoner_skill08_chainlightning.wav"; // Chain Lightning (ID 215)
             map[65] = "Sound/sDarkElecSpike.wav";        // Electric Surge (ID 65)
             map[221] = "Sound/SE_Ch_summoner_weakness.wav";               // Weakness (ID 221)
@@ -339,6 +357,8 @@ namespace Client.Data.BMD
             map[234] = "Sound/recover.wav";              // Recovery (ID 234)
 
             // RAGE FIGHTER SKILLS
+            map[260] = "Sound/Ragefighter/Rage_Thrust.wav";      // Killing Blow (ID 260)
+            map[262] = "Sound/Ragefighter/Rage_Giantswing.wav";  // Chain Drive (ID 262)
             map[263] = "Sound/Ragefighter/Rage_Darkside.wav";    // Darkside (ID 263)
             map[265] = "Sound/Ragefighter/Rage_Dragonlower.wav"; // Dragon Lore (ID 265)
             map[264] = "Sound/Ragefighter/Rage_Dragonkick.wav";  // Dragon Slayer (ID 264)

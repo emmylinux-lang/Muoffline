@@ -1,4 +1,4 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Models;
 using Microsoft.Extensions.Logging;
 using System.Threading.Tasks;
@@ -7,6 +7,7 @@ namespace Client.Main.Objects.Player
 {
     public class PlayerArmorObject : ModelObject
     {
+        public int MaterialItemGroup { get; set; } = -1;
         private PlayerClass _playerClass;
         public PlayerClass PlayerClass
         {

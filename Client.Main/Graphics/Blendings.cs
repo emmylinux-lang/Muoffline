@@ -1,4 +1,4 @@
-﻿using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace Client.Main.Graphics
@@ -10,6 +10,17 @@ namespace Client.Main.Graphics
         public static readonly BlendState AlphaBlend = BlendState.AlphaBlend;
         public static readonly BlendState NonPremultiplied = BlendState.NonPremultiplied;
         public static readonly BlendState Opaque = BlendState.Opaque;
+
+        /// <summary>Additive blending with src=One, dst=One (SourceMain5.2 EnableAlphaBlend).</summary>
+        public static readonly BlendState OneOneAdditive = new()
+        {
+            ColorBlendFunction = BlendFunction.Add,
+            ColorSourceBlend = Blend.One,
+            ColorDestinationBlend = Blend.One,
+            AlphaBlendFunction = BlendFunction.Add,
+            AlphaSourceBlend = Blend.One,
+            AlphaDestinationBlend = Blend.One
+        };
 
         // Custom Blend States
         public static readonly BlendState Negative = new()

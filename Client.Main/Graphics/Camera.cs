@@ -68,6 +68,8 @@ namespace Client.Main.Graphics
         }
 
         public Matrix View { get; private set; }
+        public Vector3 Right => new(View.M11, View.M21, View.M31);
+        public Vector3 Up => new(View.M12, View.M22, View.M32);
         public Matrix Projection { get; private set; }
         public BoundingFrustum Frustum => _frustum;
 

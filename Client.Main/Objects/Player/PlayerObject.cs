@@ -93,6 +93,7 @@ namespace Client.Main.Objects.Player
 
         // Timer for footstep sound playback
         private float _footstepTimer;
+        internal float ClothTimeStep => IsDead ? 0f : 0.005f;
 
         // Movement speed/run state (single source of truth in MovementSpeedConfig)
         private const float BaseAnimationSpeed = MovementSpeedConfig.ReferenceFps;
