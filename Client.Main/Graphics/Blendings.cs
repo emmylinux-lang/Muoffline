@@ -22,6 +22,17 @@ namespace Client.Main.Graphics
             AlphaDestinationBlend = Blend.One
         };
 
+        /// <summary>Inverse-source additive blending (SourceMain5.2 EnableAlphaBlend2).</summary>
+        public static readonly BlendState InverseSourceColorAdditive = new()
+        {
+            ColorBlendFunction = BlendFunction.Add,
+            ColorSourceBlend = Blend.InverseSourceColor,
+            ColorDestinationBlend = Blend.One,
+            AlphaBlendFunction = BlendFunction.Add,
+            AlphaSourceBlend = Blend.InverseSourceColor,
+            AlphaDestinationBlend = Blend.One
+        };
+
         // Custom Blend States
         public static readonly BlendState Negative = new()
         {
