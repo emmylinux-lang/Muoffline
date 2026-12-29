@@ -17,6 +17,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.25f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.080f, 0.280f, 0.380f), 0.50f, Falloff: 1f / 200f);
+
         private BoidManager _boidManager;
 
         public AtlansWorld() : base(worldIndex: 8)

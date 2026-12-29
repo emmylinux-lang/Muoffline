@@ -17,6 +17,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.24f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.600f, 0.450f, 0.300f), 0.45f);
+
         public TarkanWorld() : base(worldIndex: 9) // TARKAN
         {
             Name = "Tarkan";

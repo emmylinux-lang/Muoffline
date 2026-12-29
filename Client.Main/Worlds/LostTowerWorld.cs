@@ -17,6 +17,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.30f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.140f, 0.110f, 0.200f), 0.42f, Falloff: 1f / 110f);
+
         public LostTowerWorld() : base(worldIndex: 5)
         {
             Terrain.AmbientLight = 0f;

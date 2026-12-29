@@ -443,6 +443,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
                 gd.SetRenderTarget(rt);
                 gd.Clear(Color.Transparent);
+                Client.Main.Graphics.WorldFog.SetOnSharedEffects(false);
 
                 gd.BlendState = BlendState.AlphaBlend;
                 gd.DepthStencilState = DepthStencilState.Default;
@@ -590,6 +591,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     gd.DepthStencilState = originalDepthStencilState;
                     gd.RasterizerState = originalRasterizerState;
                     gd.SamplerStates[0] = originalSamplerState;
+                    Client.Main.Graphics.WorldFog.SetOnSharedEffects(true);
                 }
             }
         }

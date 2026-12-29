@@ -21,6 +21,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.26f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.300f, 0.300f, 0.350f), 0.38f);
+
         public CrywolfWorld() : base(worldIndex: 35) // CRYWOLF
         {
 

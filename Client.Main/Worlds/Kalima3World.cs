@@ -14,6 +14,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.30f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.120f, 0.180f, 0.180f), 0.45f);
+
         public Kalima3World() : base(worldIndex: 25, name: "Kalima 3")
         {
         }

@@ -389,9 +389,30 @@ namespace Client.Main.Controls
             }
         }
 
+        /// <summary>Ground-hugging height fog preset for this world (<see cref="Graphics.HeightFogPreset.None"/> = off).</summary>
+        public virtual Graphics.HeightFogPreset HeightFog => Graphics.HeightFogPreset.None;
+
+        /// <summary>Target color that distance fog blends toward at the far edge of this world.</summary>
+        protected virtual Color FogClearColor => Color.Black;
+
+        private void ApplyWorldFogForFrame()
+        {
+            var cam = Camera.Instance;
+            if (cam == null)
+                return;
+
+            Graphics.WorldFog.DistanceFogEnabled = Constants.DISTANCE_FOG_ENABLED;
+            Graphics.WorldFog.DistanceColor = FogClearColor.ToVector3();
+            Graphics.WorldFog.Height = HeightFog;
+            Graphics.WorldFog.HeightBase = cam.Target.Z - 40f;
+            Graphics.WorldFog.SetOnSharedEffects(true);
+        }
+
         public override void Draw(GameTime time)
         {
             if (Status != GameControlStatus.Ready) return;
+
+            ApplyWorldFogForFrame();
 
             // Build shadow map before any backbuffer drawing so terrain tiles aren't lost
             if (EnableShadows && Constants.ENABLE_SHADOW_MAPPING && GraphicsManager.Instance.ShadowMapRenderer != null)
@@ -1006,6 +1027,9 @@ namespace Client.Main.Controls
             _worldGlowActive = false;
             _worldGlow?.Dispose();
             _worldGlow = null;
+            Graphics.WorldFog.Height = Graphics.HeightFogPreset.None;
+            Graphics.WorldFog.DistanceFogEnabled = false;
+            Graphics.WorldFog.SetOnSharedEffects(false);
 
             base.Dispose();
 

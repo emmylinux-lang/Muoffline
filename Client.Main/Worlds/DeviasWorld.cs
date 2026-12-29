@@ -19,6 +19,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.22f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.750f, 0.800f, 0.880f), 0.40f);
+
         private DeviasSnowAmbientEffect _snowEffect;
         public DeviasWorld() : base(worldIndex: 3)
         {

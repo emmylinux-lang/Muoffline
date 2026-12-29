@@ -21,6 +21,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.24f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.200f, 0.250f, 0.300f), 0.38f);
+
         public KanturuWorld() : base(worldIndex: 38) // KANTURU (RUINS)
         {
 

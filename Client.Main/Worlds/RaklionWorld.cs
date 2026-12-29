@@ -21,6 +21,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.22f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.700f, 0.780f, 0.880f), 0.40f);
+
         public RaklionWorld() : base(worldIndex: 58) // RAKLION
         {
 

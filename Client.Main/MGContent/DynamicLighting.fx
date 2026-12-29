@@ -8,6 +8,8 @@
     #define PS_SHADERMODEL ps_5_0
 #endif
 
+#include "WorldFog.fxh"
+
 // Transformation matrices
 float4x4 World;
 float4x4 View;
@@ -331,6 +333,7 @@ float4 PS_Terrain(PixelInput input) : SV_Target
 
     float3 finalColor = texColor.rgb * finalLight;
     finalColor = lerp(finalColor, float3(0, 0, 0), isDebugPixel);
+    finalColor = ApplyWorldFog(finalColor, input.WorldPos);
 
     return float4(finalColor, finalAlpha);
 }
@@ -369,6 +372,7 @@ float4 PS_Objects(PixelInput input) : SV_Target
 
     float3 finalColor = texColor.rgb * finalLight;
     finalColor = lerp(finalColor, float3(0, 0, 0), isDebugPixel);
+    finalColor = ApplyWorldFog(finalColor, input.WorldPos);
 
     return float4(finalColor, finalAlpha);
 }

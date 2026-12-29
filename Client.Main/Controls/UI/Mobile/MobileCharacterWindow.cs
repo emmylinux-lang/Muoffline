@@ -2357,6 +2357,7 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 gd.SetRenderTarget(_charPreviewTarget);
                 gd.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Transparent, 1f, 0);
+                Client.Main.Graphics.WorldFog.SetOnSharedEffects(false);
                 gd.DepthStencilState = DepthStencilState.Default;
                 gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
 
@@ -2469,6 +2470,7 @@ namespace Client.Main.Controls.UI.Mobile
                 gd.DepthStencilState = prevDepth;
                 gd.RasterizerState = prevRaster;
                 gd.SamplerStates[0] = prevSampler;
+                Client.Main.Graphics.WorldFog.SetOnSharedEffects(true);
 
                 if (wasInBatch && sb != null)
                 {

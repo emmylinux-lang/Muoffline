@@ -7,6 +7,8 @@
     #define PS_SHADERMODEL ps_5_0
 #endif
 
+#include "WorldFog.fxh"
+
 #if OPENGL
 static const float GlowIntensityScale = 1.0;
 #else
@@ -200,6 +202,7 @@ float4 MainPS(VertexShaderOutput input) : COLOR
     float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
     color.rgb *= shadowMix;
 
+    color.rgb = ApplyWorldFog(color.rgb, input.WorldPosition);
     color.a *= Alpha;
     
     return color;

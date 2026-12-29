@@ -16,6 +16,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.18f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.600f, 0.600f, 0.550f), 0.28f);
+
         public Elbeland2World() : base(worldIndex: 51)
         {
 

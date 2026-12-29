@@ -17,6 +17,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.34f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.100f, 0.100f, 0.140f), 0.45f, Falloff: 1f / 100f);
+
         public DungeonWorld() : base(worldIndex: 2)
         {
             Terrain.AmbientLight = 0f;

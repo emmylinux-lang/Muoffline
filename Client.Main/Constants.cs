@@ -116,6 +116,12 @@ namespace Client.Main
         public static bool ENABLE_FUSED_BLOOM_EXTRACT = true;
         public static int WORLD_BLOOM_BLUR_ITERATIONS = 2;
 
+        // Phase B world fog (linear distance fog + ground-hugging height fog)
+        public static bool ENABLE_HEIGHT_FOG = true;
+        public static bool DISTANCE_FOG_ENABLED = true;
+        public static float DISTANCE_FOG_START = 2600f;
+        public static float DISTANCE_FOG_END = 3400f;
+
         // Lighting
         public static bool SUN_ENABLED = true;
         public static Vector3 SUN_DIRECTION = new Vector3(-1f, 0f, -1f);
@@ -264,6 +270,8 @@ namespace Client.Main
             ENABLE_MAP_COLOR_GRADE = true;
             ENABLE_FUSED_BLOOM_EXTRACT = true;
             WORLD_BLOOM_BLUR_ITERATIONS = 2;
+            ENABLE_HEIGHT_FOG = true;
+            DISTANCE_FOG_ENABLED = true;
             DISABLE_VSYNC = true;
             UNLIMITED_FPS = true;
             ENABLE_SHADOW_MAPPING = false;
@@ -292,6 +300,8 @@ namespace Client.Main
                 ENABLE_WORLD_BLOOM = false;
                 ENABLE_MAP_COLOR_GRADE = false;
                 WORLD_BLOOM_BLUR_ITERATIONS = 1;
+                ENABLE_HEIGHT_FOG = false;
+                DISTANCE_FOG_ENABLED = true;
                 OPTIMIZE_FOR_INTEGRATED_GPU = true;
                 HIGH_QUALITY_TEXTURES = false;
                 DYNAMIC_LIGHT_UPDATE_FPS = 20;

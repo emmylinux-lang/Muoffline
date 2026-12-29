@@ -21,6 +21,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.20f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.420f, 0.520f, 0.420f), 0.32f);
+
         private ButterflyManager _butterflyManager;
         private NoriaLeafAmbientEffect _leafEffect;
 

@@ -16,6 +16,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.22f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.350f, 0.450f, 0.300f), 0.38f);
+
         public AidaWorld() : base(worldIndex: 34) // AIDA
         {
             Name = "Aida";

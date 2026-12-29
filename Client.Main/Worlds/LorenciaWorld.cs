@@ -21,6 +21,9 @@ namespace Client.Main.Worlds
             glow.Vignette = 0.22f;
         }
 
+        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
+            new(new Microsoft.Xna.Framework.Vector3(0.550f, 0.500f, 0.420f), 0.30f);
+
         private BirdManager _birdManager;
         private LorenciaLeafAmbientEffect _leafEffect;
 
