@@ -430,5 +430,91 @@ namespace Client.Main.Controls.UI.Game.Common
 
             return lines;
         }
+
+        [ThreadStatic] private static Core.Utilities.ItemTooltip.SourceItemTooltip t_sourceTooltip;
+        [ThreadStatic] private static List<(string text, Color color)> t_cachedSourceLines;
+        [ThreadStatic] private static (InventoryItem Item, int Durability, int StateHash) t_cachedSourceKey;
+
+        /// <summary>RGB of a TEXT_COLOR_* value as RenderTipTextList sets it (ZzzInventory.cpp:385-443).</summary>
+        public static Color GetSourceTextColor(int textColor) => textColor switch
+        {
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_BLUE => new Color(0.5f, 0.7f, 1f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_GRAY => new Color(0.4f, 0.4f, 0.4f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_GREEN_BLUE => new Color(0, 255, 0),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_RED => new Color(1f, 0.2f, 0.1f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_YELLOW => new Color(1f, 0.8f, 0.1f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_GREEN => new Color(0.1f, 1f, 0.5f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_PURPLE => new Color(1f, 0.1f, 1f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_REDPURPLE => new Color(0.8f, 0.5f, 0.8f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_VIOLET => new Color(0.7f, 0.4f, 1f),
+            Core.Utilities.ItemTooltip.SourceConstants.TEXT_COLOR_ORANGE => new Color(0.9f, 0.42f, 0.04f),
+            _ => Color.White,
+        };
+
+        /// <summary>
+        /// Builds authentic Season 6 tooltip lines (Exl, Luck, Skill, Ancient Set, Harmony, Socket, durability, requirements)
+        /// using the ported <see cref="Core.Utilities.ItemTooltip.SourceItemTooltip"/> engine, falling back to
+        /// <see cref="BuildTooltipLines"/> if no source rows are produced.
+        /// </summary>
+        public static List<(string text, Color color)> BuildSourceTooltipLines(InventoryItem item)
+        {
+            if (item?.Definition == null)
+                return new List<(string, Color)>();
+
+            var state = MuGame.Network?.GetCharacterState();
+            int heroHash = state == null
+                ? 0
+                : HashCode.Combine(
+                    state.Level,
+                    (int)state.Class,
+                    state.TotalStrength,
+                    state.TotalAgility,
+                    state.TotalEnergy,
+                    state.TotalVitality,
+                    state.TotalLeadership,
+                    state.InventoryZen);
+
+            var key = (item, item.Durability, heroHash);
+            if (t_cachedSourceLines != null && t_cachedSourceKey.Equals(key))
+                return t_cachedSourceLines;
+
+            try
+            {
+                t_sourceTooltip ??= new Core.Utilities.ItemTooltip.SourceItemTooltip();
+                var ctx = new Core.Utilities.ItemTooltip.ItemTooltipContext
+                {
+                    Type = Core.Utilities.ItemTooltip.ItemTooltipType.Inventory,
+                    Character = state,
+                    NpcShopOpen = NpcShopControl.Instance?.Visible == true,
+                };
+                var sourceLines = t_sourceTooltip.Build(item, ctx);
+                if (sourceLines != null && sourceLines.Count > 0)
+                {
+                    var result = new List<(string text, Color color)>(sourceLines.Count);
+                    int start = sourceLines[0].Text.Length == 0 ? 1 : 0;
+                    for (int i = start; i < sourceLines.Count; i++)
+                    {
+                        var row = sourceLines[i];
+                        result.Add((row.Text, GetSourceTextColor(row.TextColor)));
+                    }
+
+                    if (result.Count > 0)
+                    {
+                        t_cachedSourceLines = result;
+                        t_cachedSourceKey = key;
+                        return result;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to existing tooltip builder if any S6 table is missing or malformed.
+            }
+
+            var fallback = BuildTooltipLines(item);
+            t_cachedSourceLines = fallback;
+            t_cachedSourceKey = key;
+            return fallback;
+        }
     }
 }

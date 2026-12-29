@@ -1666,7 +1666,7 @@ namespace Client.Main.Controls.UI.Mobile
             _selectedItem = item;
             _selectedSlot = slotIndex;
             _selectedIsEquipped = isEquipped;
-            _selectedTooltipLines = ItemUiHelper.BuildTooltipLines(item);
+            _selectedTooltipLines = ItemUiHelper.BuildSourceTooltipLines(item);
 
             bool isJewel = item.Definition?.IsJewel() == true;
             bool isConsumable = !isEquipped && item.Definition?.IsConsumable() == true && !isJewel;

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Client.Main.Core.Utilities;
 
 namespace Client.Main.Data;
 
@@ -16,6 +17,33 @@ internal static class EmbeddedS6Data
         var resourceName = ResourcePrefix + fileName;
         return Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName)
             ?? throw new FileNotFoundException($"Embedded S6 resource not found: {resourceName}", resourceName);
+    }
+
+    /// <summary>
+    /// Opens an S6 table file with strict external-disk priority:
+    /// checks DataPath/Local/{fileName} and DataPath/Local/Eng/{fileName} (plus optional unlocalized alias)
+    /// before falling back to the embedded resource.
+    /// </summary>
+    public static Stream OpenDiskOrEmbedded(string fileName)
+    {
+        if (!string.IsNullOrEmpty(Constants.DataPath))
+        {
+            string local = Path.Combine(Constants.DataPath, "Local");
+            string[] candidates =
+            [
+                Utils.GetActualPath(Path.Combine(local, fileName)),
+                Utils.GetActualPath(Path.Combine(local, "Eng", fileName)),
+            ];
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string path = candidates[i];
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    return File.OpenRead(path);
+            }
+        }
+
+        return Open(fileName);
     }
 
     public static bool Exists(string fileName)

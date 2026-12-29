@@ -3449,6 +3449,7 @@ namespace Client.Main.Scenes
                 MuGame.OfflineWorldService.EquippedDurabilityChanged -= OnOfflineEquippedDurabilityChanged;
                 MuGame.OfflineWorldService.MonsterAttacked -= OnOfflineMonsterAttacked;
             }
+            Core.Client.SkillCooldownTracker.ResetAll();
             if (MuGame.AppSettings?.OfflineMode == true)
             {
                 MuGame.OfflineSaveService?.SaveNow(MuGame.Network.GetCharacterState());

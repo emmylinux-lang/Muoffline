@@ -36,6 +36,12 @@ namespace Client.Main.Controls.UI.Game.Inventory
         public int ItemValue { get; set; } // Legacy value fallback if Money is missing
         public int DropLevel { get; set; } // Drop level from BMD, used as a proxy for price curve
 
+        // Additional raw ITEM_ATTRIBUTE fields used by the S6 SourceItemTooltip port.
+        public int MagicDefense { get; set; }
+        public int SetAttribute { get; set; }
+        public byte[] RequireClass { get; set; } = new byte[7];
+        public byte[] Resistance { get; set; } = new byte[7];
+
         // Classes which can equip this item
         public List<string> AllowedClasses { get; set; } = new();
 

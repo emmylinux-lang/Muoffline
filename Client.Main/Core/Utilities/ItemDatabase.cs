@@ -115,7 +115,11 @@ namespace Client.Main.Core.Utilities
                         IsExpensive = item.Expensive != 0,
                         CanSellToNpc = item.SellNpc != 0,
                         Money = item.Money,
-                        ItemValue = item.ItemValue
+                        ItemValue = item.ItemValue,
+                        MagicDefense = item.MagicResistance,
+                        SetAttribute = item.SetAttr,
+                        RequireClass = new[] { item.DW, item.DK, item.FE, item.MG, item.DL, item.SU, item.RF },
+                        Resistance = new[] { item.Resist_0, item.Resist_1, item.Resist_2, item.Resist_3, item.Resist_4, item.Resist_5, item.Resist_6 }
                     };
 
                     data.Add(key, definition);

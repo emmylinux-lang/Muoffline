@@ -24,6 +24,7 @@ internal static class Program
         MovementSimulationTests.RunAll(Run, True);
         SkillAssignmentTests.RunAll(Run, True);
         Phase1DataAndAudioTests.RunAll(Run, True);
+        Phase5MobileUxTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

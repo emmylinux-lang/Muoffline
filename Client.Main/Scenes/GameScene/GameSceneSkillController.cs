@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Client.Data.ATT;
 using Client.Main.Controls;
 using Client.Main.Controls.UI.Game.Skills;
+using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
 using Client.Main.Objects;
 using Client.Main.Objects.Player;
@@ -32,7 +33,6 @@ namespace Client.Main.Scenes
         private uint _pendingSkillRange;
         private bool _pendingSkillIsArea;
         private bool _pendingSkillTargetIsPlayer;
-        private readonly Dictionary<ushort, double> _nextSkillAllowedMs = new();
         private byte _nextAreaSkillAnimationCounter;
 
         public GameSceneSkillController(
@@ -164,11 +164,11 @@ namespace Client.Main.Scenes
 
         public float GetRemainingCooldownSeconds(ushort skillId)
         {
-            if (skillId == 0 || !_nextSkillAllowedMs.TryGetValue(skillId, out double nextAllowed))
+            if (skillId == 0)
                 return 0f;
 
-            double remainMs = nextAllowed - GetNowMs();
-            return remainMs > 0 ? (float)(remainMs / 1000.0) : 0f;
+            int remainMs = SkillCooldownTracker.GetRemainingMs(skillId, GetNowMs());
+            return remainMs > 0 ? remainMs / 1000f : 0f;
         }
 
         public float GetTotalCooldownSeconds(ushort skillId)
@@ -775,18 +775,7 @@ namespace Client.Main.Scenes
         }
 
         private bool TryConsumeSkillDelay(ushort skillId)
-        {
-            int delayMs = SkillDatabase.GetSkillCooldown(skillId);
-            if (delayMs <= 0)
-                return true;
-
-            double now = GetNowMs();
-            if (_nextSkillAllowedMs.TryGetValue(skillId, out double nextAllowed) && now < nextAllowed)
-                return false;
-
-            _nextSkillAllowedMs[skillId] = now + delayMs;
-            return true;
-        }
+            => SkillCooldownTracker.TryConsume(skillId, GetNowMs());
 
         private static double GetNowMs()
         {
