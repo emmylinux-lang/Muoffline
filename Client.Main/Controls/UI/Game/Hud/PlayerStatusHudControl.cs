@@ -90,6 +90,11 @@ namespace Client.Main.Controls.UI.Game.Hud
         private float _hpTargetRatio;
         private float _mpTargetRatio;
         private float _agTargetRatio;
+        private float _hpTrail;
+        private float _mpTrail;
+        private float _orbTime;
+        private float _hpPulse;
+        private float _mpPulse;
         private bool _ratiosInitialized;
 
         private SpriteFont? _cachedMeasureFont;
@@ -241,6 +246,13 @@ namespace Client.Main.Controls.UI.Game.Hud
             _agRatio = MathF.Abs(_agRatio - _agTargetRatio) < 0.001f
                 ? _agTargetRatio
                 : MathHelper.Lerp(_agRatio, _agTargetRatio, t);
+
+            _orbTime += dt;
+            float trailDrop = MathHelper.Clamp(0.45f * dt, 0f, 1f);
+            _hpTrail = _hpRatio >= _hpTrail ? _hpRatio : MathF.Max(_hpRatio, _hpTrail - trailDrop);
+            _mpTrail = _mpRatio >= _mpTrail ? _mpRatio : MathF.Max(_mpRatio, _mpTrail - trailDrop);
+            _hpPulse = MathF.Max(0f, _hpPulse - dt * 2.5f);
+            _mpPulse = MathF.Max(0f, _mpPulse - dt * 2.5f);
         }
 
         private void UpdateMobileAvatarTouch()
@@ -464,6 +476,12 @@ namespace Client.Main.Controls.UI.Game.Hud
                 int barW = Math.Max(24, frameActual.Right - rightPad - barX);
                 int barY = frameActual.Y + Math.Max(0, (frameActual.Height - (barH * 3 + barGap * 2)) / 2);
 
+                if (Mobile.OrnateHudSkin.IsModernEnabled)
+                {
+                    DrawModernMobileHud(sb, pixel, gd, frameActual, avatarActual, barX, barW, rightPad, scaleRef);
+                    return;
+                }
+
                 using (new SpriteBatchScope(
                     sb,
                     SpriteSortMode.Deferred,
@@ -636,6 +654,153 @@ namespace Client.Main.Controls.UI.Game.Hud
                 sb.Draw(pixel, shadowRect, Mobile.MobileHudTheme.PanelShadow * Alpha);
                 sb.Draw(pixel, frame, Mobile.MobileHudTheme.PanelBg * Alpha);
             }
+        }
+
+        private void DrawModernMobileHud(
+            SpriteBatch sb,
+            Texture2D pixel,
+            GraphicsDevice gd,
+            Rectangle frameActual,
+            Rectangle avatarActual,
+            int barX,
+            int barW,
+            int rightPad,
+            float scaleRef)
+        {
+            Mobile.OrnateHudSkin.Preload();
+            Matrix nativeTransform = UiScaler.GetNativeUiTransform(gd);
+
+            // Compute two equal liquid orbs (HP red + MP blue) with padding for ornate metal rings.
+            int orbPad = Math.Max(4, (int)MathF.Round(frameActual.Height * 0.13f));
+            int maxOrbByHeight = Math.Max(28, frameActual.Height - orbPad * 2);
+            int maxOrbByWidth = Math.Max(28, (int)MathF.Round(barW * 0.25f));
+            int orbSize = Math.Min(maxOrbByHeight, maxOrbByWidth);
+            int orbGap = Math.Max(6, (int)MathF.Round(orbSize * 0.28f));
+            int orbY = frameActual.Y + (frameActual.Height - orbSize) / 2;
+
+            var hpOrbRect = new Rectangle(barX + Math.Max(2, orbPad / 2), orbY, orbSize, orbSize);
+            var mpOrbRect = new Rectangle(hpOrbRect.Right + orbGap, orbY, orbSize, orbSize);
+
+            int infoX = mpOrbRect.Right + Math.Max(8, (int)MathF.Round(12f * scaleRef));
+            int infoW = Math.Max(40, frameActual.Right - rightPad - infoX);
+
+            // Pass 1: Ornate dark gilded backing plate + portrait + level badge.
+            using (new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                null,
+                nativeTransform))
+            {
+                int shadowOff = Math.Max(1, (int)MathF.Round(Mobile.MobileHudTheme.ShadowOffsetY * scaleRef));
+                var shadowRect = new Rectangle(frameActual.X, frameActual.Y + shadowOff, frameActual.Width, frameActual.Height);
+                sb.Draw(pixel, shadowRect, Mobile.MobileHudTheme.PanelShadow * Alpha);
+                sb.Draw(pixel, frameActual, Mobile.OrnateHudSkin.PanelTint * Alpha);
+
+                // Subtle portrait frame inside avatarActual
+                sb.Draw(pixel, avatarActual, Mobile.MobileHudTheme.BarTrackNeutral * Alpha);
+                if (_portraitTexture != null && !_portraitTexture.IsDisposed)
+                {
+                    sb.Draw(_portraitTexture, avatarActual, Color.White * Alpha);
+                }
+                if (_avatarPressed)
+                {
+                    sb.Draw(pixel, avatarActual, Mobile.MobileHudTheme.GoldText * (0.22f * Alpha));
+                }
+                UiDrawHelper.DrawBorder(sb, avatarActual, Mobile.OrnateHudSkin.GoldRim * (0.85f * Alpha), Math.Max(1, (int)MathF.Round(1.5f * scaleRef)));
+
+                if (_font != null && !string.IsNullOrEmpty(_levelText))
+                {
+                    float lvScale = Math.Clamp((avatarActual.Height * 0.22f) / MathF.Max(_font.LineSpacing, 1f), 0.28f, 0.90f);
+                    Vector2 lvSize = _levelTextSize * lvScale;
+                    int pillPadX = Math.Max(4, (int)MathF.Round(5f * scaleRef));
+                    int pillH = Math.Max(12, (int)MathF.Round(lvSize.Y + 3f * scaleRef));
+                    int pillW = Math.Min(avatarActual.Width, (int)MathF.Round(lvSize.X) + pillPadX * 2);
+                    var pillRect = new Rectangle(avatarActual.X + (avatarActual.Width - pillW) / 2, avatarActual.Bottom - pillH - 1, pillW, pillH);
+                    sb.Draw(pixel, pillRect, Theme.LevelPillBg * Alpha);
+                    UiDrawHelper.DrawBorder(sb, pillRect, Mobile.OrnateHudSkin.GoldDim * Alpha, 1);
+                    Vector2 lvPos = new(
+                        MathF.Round(pillRect.X + (pillRect.Width - lvSize.X) * 0.5f),
+                        MathF.Round(pillRect.Y + (pillRect.Height - lvSize.Y) * 0.5f));
+                    sb.DrawString(_font, _levelText, lvPos, Theme.TextGold * Alpha, 0f, Vector2.Zero, lvScale, SpriteEffects.None, 0f);
+                }
+
+                Mobile.OrnateHudSkin.DrawOrnateFrameOverlay(sb, frameActual, scaleRef, Alpha);
+            }
+
+            // Pass 2: Liquid shader HP & MP orbs (each manages its own SpriteBatchScope with HudOrb.fx).
+            HudOrb.Draw(sb, hpOrbRect, _hpRatio, _hpTrail, HudOrb.Health, _hpPulse, _orbTime, Alpha, nativeTransform);
+            HudOrb.Draw(sb, mpOrbRect, _mpRatio, _mpTrail, HudOrb.Mana, _mpPulse, _orbTime, Alpha, nativeTransform);
+
+            // Pass 3: Ornate orb rings, crisp numeric readouts, and gilded AG bar.
+            using (new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                null,
+                nativeTransform))
+            {
+                Mobile.OrnateHudSkin.DrawOrnateOrbRing(sb, hpOrbRect, Alpha);
+                Mobile.OrnateHudSkin.DrawOrnateOrbRing(sb, mpOrbRect, Alpha);
+
+                if (_font != null)
+                {
+                    float tagScale = Math.Clamp((orbSize * 0.24f) / MathF.Max(_font.LineSpacing, 1f), 0.26f, 0.72f);
+                    DrawCenteredShadowText(sb, _font, "HP", hpOrbRect, tagScale, Color.White * Alpha);
+                    DrawCenteredShadowText(sb, _font, "MP", mpOrbRect, tagScale, Color.White * Alpha);
+                }
+
+                int rowGap = Math.Max(3, (int)MathF.Round(5f * scaleRef));
+                int barH = Math.Max(14, (int)MathF.Round(frameActual.Height * 0.24f));
+                int totalInfoH = barH * 3 + rowGap * 2;
+                int infoY = frameActual.Y + Math.Max(0, (frameActual.Height - totalInfoH) / 2);
+
+                DrawOrnateMiniReadout(sb, pixel, new Rectangle(infoX, infoY, infoW, barH), _hpText, _hpTextSize, _hpRatio, Theme.HpTop, Theme.HpLabel, scaleRef);
+                DrawOrnateMiniReadout(sb, pixel, new Rectangle(infoX, infoY + barH + rowGap, infoW, barH), _mpText, _mpTextSize, _mpRatio, Theme.MpTop, Theme.MpLabel, scaleRef);
+                DrawOrnateMiniReadout(sb, pixel, new Rectangle(infoX, infoY + (barH + rowGap) * 2, infoW, barH), _agText, _agTextSize, _agRatio, Theme.AgTop, Theme.AgLabel, scaleRef);
+            }
+        }
+
+        private void DrawOrnateMiniReadout(SpriteBatch sb, Texture2D pixel, Rectangle rect, string valueText, Vector2 rawSize, float ratio, Color fillColor, Color labelColor, float scaleRef)
+        {
+            sb.Draw(pixel, rect, Color.FromNonPremultiplied(10, 9, 8, 220) * Alpha);
+            int innerPad = 1;
+            int fillW = (int)MathF.Round(Math.Max(0, rect.Width - innerPad * 2) * MathHelper.Clamp(ratio, 0f, 1f));
+            if (fillW > 0)
+            {
+                sb.Draw(pixel, new Rectangle(rect.X + innerPad, rect.Y + innerPad, fillW, Math.Max(1, rect.Height - innerPad * 2)), fillColor * (0.78f * Alpha));
+            }
+            UiDrawHelper.DrawBorder(sb, rect, Mobile.OrnateHudSkin.GoldDim * (0.85f * Alpha), 1);
+
+            if (_font == null)
+                return;
+
+            float maxH = Math.Max(8f, rect.Height - 2f);
+            float maxW = Math.Max(16f, rect.Width - 10f * scaleRef);
+            float s = MathF.Min(maxH / MathF.Max(rawSize.Y, 1f) * 0.85f, maxW / MathF.Max(rawSize.X, 1f));
+            s = Math.Clamp(s, 0.22f, 0.88f);
+            Vector2 sz = rawSize * s;
+            Vector2 pos = new(
+                MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f),
+                MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
+            sb.DrawString(_font, valueText, pos + Vector2.One, Color.Black * (0.90f * Alpha), 0f, Vector2.Zero, s, SpriteEffects.None, 0f);
+            sb.DrawString(_font, valueText, pos, labelColor * Alpha, 0f, Vector2.Zero, s, SpriteEffects.None, 0f);
+        }
+
+        private static void DrawCenteredShadowText(SpriteBatch sb, SpriteFont font, string text, Rectangle rect, float scale, Color color)
+        {
+            Vector2 sz = font.MeasureString(text) * scale;
+            Vector2 pos = new(
+                MathF.Round(rect.X + (rect.Width - sz.X) * 0.5f),
+                MathF.Round(rect.Y + (rect.Height - sz.Y) * 0.5f));
+            sb.DrawString(font, text, pos + Vector2.One, Color.Black * 0.90f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
         private void DrawMobileAvatarBox(SpriteBatch sb, Texture2D pixel, Rectangle avatarRect)

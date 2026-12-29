@@ -100,3 +100,9 @@
 /processor:EffectProcessor
 /processorParam:DebugMode=Auto
 /build:SceneWater.fx
+
+#begin HudOrb.fx
+/importer:EffectImporter
+/processor:EffectProcessor
+/processorParam:DebugMode=Auto
+/build:HudOrb.fx

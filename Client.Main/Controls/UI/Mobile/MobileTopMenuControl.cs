@@ -546,6 +546,12 @@ namespace Client.Main.Controls.UI.Mobile
                 sb.Draw(pixel, box, boxFill);
             }
 
+            if (OrnateHudSkin.IsModernEnabled && pixel != null)
+            {
+                OrnateHudSkin.Preload();
+                UiDrawHelper.DrawBorder(sb, box, HelperActive ? MobileHudTheme.StatusGood : OrnateHudSkin.GoldRim * 0.9f, Math.Max(1, (int)MathF.Round(1.5f * scaleRef)));
+            }
+
             // Subtle vertical divider between play/Lv and wrench halves.
             if (pixel != null)
             {
@@ -693,8 +699,13 @@ namespace Client.Main.Controls.UI.Mobile
                 Color iconColor = active ? IconColorActive : IconColorGold;
                 Color labelColor = active ? LabelColorActive : LabelColorGold;
 
-                // Solid dark rounded fill (~85% alpha), NO bright border.
-                if (_cachedMenuFill != null)
+                bool modern = OrnateHudSkin.IsModernEnabled;
+                if (modern)
+                {
+                    OrnateHudSkin.Preload();
+                    OrnateHudSkin.DrawOrnateButton(sb, rect, active, primary: i == IndexInventory && active);
+                }
+                else if (_cachedMenuFill != null)
                 {
                     sb.Draw(_cachedMenuFill, rect, fill);
                 }

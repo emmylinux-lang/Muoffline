@@ -2037,6 +2037,12 @@ namespace Client.Main.Controls.UI.Mobile
                 DrawStaticShell(gd, sb, pixel, win, pWin, scaleX, scaleY, in style, useLocalOrigin: false);
             }
 
+            if (OrnateHudSkin.IsModernEnabled)
+            {
+                OrnateHudSkin.Preload();
+                OrnateHudSkin.DrawOrnateFrameOverlay(sb, pWin, MathF.Min(scaleX, scaleY), Alpha);
+            }
+
             DrawHeader(gd, sb, pixel, font, in layout, scaleX, scaleY, in style);
 
             if (_activeTab == CharacterTab.Stats)

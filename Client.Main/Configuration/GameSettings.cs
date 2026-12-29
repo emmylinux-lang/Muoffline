@@ -58,6 +58,7 @@ namespace Client.Main.Configuration
         public bool ShowMonsterInfo { get; set; } = true;
         public bool ShowFps { get; set; } = true;
         public bool SwapPotionChat { get; set; } = false;
+        public bool UseModernHud { get; set; } = false;
 
         public int SkillButtonScalePercent { get; set; } = 100;
         public int JoystickScalePercent { get; set; } = 100;
@@ -94,6 +95,7 @@ namespace Client.Main.Configuration
                 ShowMonsterInfo = ShowMonsterInfo,
                 ShowFps = ShowFps,
                 SwapPotionChat = SwapPotionChat,
+                UseModernHud = UseModernHud,
                 SkillButtonScalePercent = SkillButtonScalePercent,
                 JoystickScalePercent = JoystickScalePercent,
                 QuickSlotScalePercent = QuickSlotScalePercent,

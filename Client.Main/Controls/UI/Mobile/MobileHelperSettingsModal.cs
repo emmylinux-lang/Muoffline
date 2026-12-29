@@ -1293,7 +1293,12 @@ namespace Client.Main.Controls.UI.Mobile
                 int btnR = Math.Clamp((int)MathF.Round(4f * sRef), 2, 5);
 
                 // Main panel frame matching reference screenshots
-                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pPanel, panelR, borderT, ModalPanelBg, ModalOuterBorder);
+                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pPanel, panelR, borderT, OrnateHudSkin.IsModernEnabled ? OrnateHudSkin.PanelTint : ModalPanelBg, OrnateHudSkin.IsModernEnabled ? OrnateHudSkin.GoldDim : ModalOuterBorder);
+                if (OrnateHudSkin.IsModernEnabled)
+                {
+                    OrnateHudSkin.Preload();
+                    OrnateHudSkin.DrawOrnateFrameOverlay(sb, _pPanel, sRef);
+                }
 
                 // Title bar
                 if (font != null)

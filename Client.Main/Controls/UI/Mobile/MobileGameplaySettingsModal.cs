@@ -770,6 +770,12 @@ namespace Client.Main.Controls.UI.Mobile
 
             switch (row.Id)
             {
+                case "UseModernHud":
+                    gs.UseModernHud = !gs.UseModernHud;
+                    if (gs.UseModernHud)
+                        OrnateHudSkin.Preload();
+                    changedGameSettings = true;
+                    break;
                 case "HideMiniMap":
                     gs.HideMiniMap = !gs.HideMiniMap;
                     changedGameSettings = true;
@@ -1020,10 +1026,19 @@ namespace Client.Main.Controls.UI.Mobile
                 Rectangle fullScreen = new(0, 0, Math.Max(1, UiScaler.ActualSize.X), Math.Max(1, UiScaler.ActualSize.Y));
                 sb.Draw(pixel, fullScreen, MobileHudTheme.WindowBackdropDim);
 
-                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pPanel, panelR, borderT, ModalPanelBg, ModalOuterBorder);
+                bool modern = OrnateHudSkin.IsModernEnabled;
+                if (modern)
+                    OrnateHudSkin.Preload();
+
+                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pPanel, panelR, borderT, modern ? OrnateHudSkin.PanelTint : ModalPanelBg, modern ? OrnateHudSkin.GoldDim : ModalOuterBorder);
 
                 float titleScale = Math.Clamp((28f * scale) / MathF.Max(font.LineSpacing, 1f), 0.45f, 1.35f);
                 DrawFittedCenteredText(sb, font, "Lối chơi", _pTitleRect, titleScale, MobileHudTheme.GoldText);
+
+                if (modern)
+                {
+                    OrnateHudSkin.DrawOrnateDivider(sb, _pPanel.X + Math.Max(14, (int)(18 * scale)), _pTitleRect.Bottom + Math.Max(2, (int)(3 * scale)), Math.Max(20, _pPanel.Width - Math.Max(28, (int)(36 * scale))));
+                }
 
                 string[] tabTitles = { "Giao diện", "Âm thanh", "Đồ họa" };
                 float tabScale = Math.Clamp((21f * scale) / MathF.Max(font.LineSpacing, 1f), 0.38f, 1.10f);
@@ -1031,17 +1046,36 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     bool active = (int)_activeTab == i;
                     bool pressed = _pressedHit.Kind == HitKind.Tab && _pressedHit.OptionIndex == i;
-                    Color fill = active ? TabActiveBg : (pressed ? StepperBgPressed : TabInactiveBg);
-                    Color border = active ? TabActiveBorder : TabInactiveBorder;
                     Color textCol = active ? MobileHudTheme.GoldTextActive : MobileHudTheme.WhiteSoft;
-                    MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pTabs[i], btnR, borderT, fill, border);
+                    if (modern)
+                    {
+                        OrnateHudSkin.DrawOrnateButton(sb, _pTabs[i], active || pressed, primary: active);
+                    }
+                    else
+                    {
+                        Color fill = active ? TabActiveBg : (pressed ? StepperBgPressed : TabInactiveBg);
+                        Color border = active ? TabActiveBorder : TabInactiveBorder;
+                        MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pTabs[i], btnR, borderT, fill, border);
+                    }
                     DrawFittedCenteredText(sb, font, tabTitles[i], _pTabs[i], tabScale, textCol);
                 }
 
                 bool closePressed = _pressedHit.Kind == HitKind.Close;
-                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pCloseBtn, btnR, borderT, closePressed ? FooterBtnBgPressed : FooterBtnBg, FooterBtnBorder);
+                if (modern)
+                {
+                    OrnateHudSkin.DrawOrnateButton(sb, _pCloseBtn, closePressed);
+                }
+                else
+                {
+                    MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pCloseBtn, btnR, borderT, closePressed ? FooterBtnBgPressed : FooterBtnBg, FooterBtnBorder);
+                }
                 float closeScale = Math.Clamp((21f * scale) / MathF.Max(font.LineSpacing, 1f), 0.40f, 1.10f);
                 DrawFittedCenteredText(sb, font, "Đóng", _pCloseBtn, closeScale, MobileHudTheme.White);
+
+                if (modern)
+                {
+                    OrnateHudSkin.DrawOrnateFrameOverlay(sb, _pPanel, scale);
+                }
 
                 if (_maxScroll > 0f && _pScrollThumb.Height > 0)
                 {

@@ -1768,7 +1768,15 @@ using Client.Main.Helpers;
                     : GetQuickSlotBorderColor(iconType, count);
                 Color fillTint = quickPressed ? new Color(220, 220, 220) : Color.White;
 
-                if (_cachedSlotFillTexture != null && _cachedSlotBorderTexture != null)
+                bool modern = OrnateHudSkin.IsModernEnabled;
+                if (modern)
+                {
+                    OrnateHudSkin.Preload();
+                    OrnateHudSkin.DrawOrnateSlot(sb, rect, quickPressed || HighlightQuickSlotIndex == i);
+                    if (HighlightQuickSlotIndex == i && pixel != null)
+                        UiDrawHelper.DrawBorder(sb, rect, new Color(110, 240, 145), Math.Max(2, (int)MathF.Round(3f * scaleRef)));
+                }
+                else if (_cachedSlotFillTexture != null && _cachedSlotBorderTexture != null)
                 {
                     sb.Draw(_cachedSlotFillTexture, rect, fillTint);
                     sb.Draw(_cachedSlotBorderTexture, rect, borderColor);
@@ -1861,11 +1869,14 @@ using Client.Main.Helpers;
             CircleButton lockBtn = ToActualCircle(in layout.TargetLock);
             CircleButton chatBtn = ToActualCircle(in layout.Chat);
 
+            bool modernHud = OrnateHudSkin.IsModernEnabled;
+
             // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
             float atkLabelScale = (MobileHudMetrics.AtkLabelRefHeight * scaleRef) / atkRawHeight;
-            DrawRoundButton(sb, in atkBtn, _isAttacking ? BtnFillPressed : BtnFillAtkNormal, _isAttacking ? BtnBorderPressed : BtnBorderGray, useThickRing: true);
-            DrawCenteredLabel(sb, font, in atkBtn, "ATK", _isAttacking ? Color.White : IconColorNormal, atkLabelScale);
+            Color atkBorder = _isAttacking ? BtnBorderPressed : (modernHud ? OrnateHudSkin.GoldRim : BtnBorderGray);
+            DrawRoundButton(sb, in atkBtn, _isAttacking ? BtnFillPressed : (modernHud ? OrnateHudSkin.PanelTint : BtnFillAtkNormal), atkBorder, useThickRing: true);
+            DrawCenteredLabel(sb, font, in atkBtn, "ATK", _isAttacking ? Color.White : (modernHud ? MobileHudTheme.GoldTextActive : IconColorNormal), atkLabelScale);
 
             // 4 Skill buttons (d128 on 2778x1284) arranged in an arc left and above ATK
             for (int i = 0; i < 4; i++)
@@ -1880,17 +1891,17 @@ using Client.Main.Helpers;
 
                 Color ringColor = activeSkill
                     ? BtnBorderPressed
-                    : (hasSkill && !isUsable ? new Color(130, 134, 142, 220) : BtnBorderGray);
+                    : (hasSkill && !isUsable ? new Color(130, 134, 142, 220) : (modernHud ? OrnateHudSkin.GoldRim : BtnBorderGray));
                 if (hasSkill && activeSkill && _skillHoldElapsed[i] > 0.12)
                 {
                     ringColor = MobileHudTheme.GoldTextActive;
                 }
 
-                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : BtnFillNormal, ringColor, useThickRing: true);
+                DrawRoundButton(sb, in skBtn, activeSkill ? BtnFillPressed : (modernHud ? OrnateHudSkin.PanelTint : BtnFillNormal), ringColor, useThickRing: true);
 
                 if (!hasSkill)
                 {
-                    DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : PlusLabelColor, (skBtn.RadiusY * 0.96f) / lineH, -1f * scaleRef);
+                    DrawCenteredLabel(sb, font, in skBtn, "+", activeSkill ? IconColorPressed : (modernHud ? OrnateHudSkin.GoldDim : PlusLabelColor), (skBtn.RadiusY * 0.96f) / lineH, -1f * scaleRef);
                     continue;
                 }
 
@@ -1939,13 +1950,13 @@ using Client.Main.Helpers;
             {
                 DaggerMode.Pk => MobileHudTheme.TargetLockActiveBg,
                 DaggerMode.AutoPotion => MobileHudTheme.UtilityBatteryBg,
-                _ => BtnFillNormal
+                _ => modernHud ? OrnateHudSkin.PanelTint : BtnFillNormal
             };
             Color swordBorder = CurrentDaggerMode switch
             {
                 DaggerMode.Pk => MobileHudTheme.HpTop,
                 DaggerMode.AutoPotion => MobileHudTheme.StatusGood,
-                _ => BtnBorderGray
+                _ => modernHud ? OrnateHudSkin.GoldDim : BtnBorderGray
             };
             Color swordIconColor = CurrentDaggerMode switch
             {
@@ -1959,8 +1970,8 @@ using Client.Main.Helpers;
             // Page toggle button (d90 at 2456,1183 on 2778x1284, "1/2" / "2/2") below ATK
             bool pageActive = _activePageTouchId != null;
             float pageLineH = font != null ? MathF.Max(font.LineSpacing, 1f) : 20f;
-            DrawRoundButton(sb, in pageBtn, pageActive ? BtnFillPressed : BtnFillNormal, pageActive ? BtnBorderPressed : BtnBorderGray, useThickRing: false);
-            DrawCenteredLabel(sb, font, in pageBtn, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : IconColorNormal, (pageBtn.RadiusY * 0.62f) / pageLineH);
+            DrawRoundButton(sb, in pageBtn, pageActive ? BtnFillPressed : (modernHud ? OrnateHudSkin.PanelTint : BtnFillNormal), pageActive ? BtnBorderPressed : (modernHud ? OrnateHudSkin.GoldDim : BtnBorderGray), useThickRing: false);
+            DrawCenteredLabel(sb, font, in pageBtn, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : (modernHud ? MobileHudTheme.GoldText : IconColorNormal), (pageBtn.RadiusY * 0.62f) / pageLineH);
 
             // Target lock button (d91 at 2638,1119 on 2778x1284): NO dark disc behind crosshair icon.
             // Subtle drop shadow keeps it crisp over bright terrain; active state shows a glowing ring only.

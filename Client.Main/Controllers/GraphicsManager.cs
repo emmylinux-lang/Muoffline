@@ -41,6 +41,7 @@ namespace Client.Main.Controllers
         public Effect MonsterMaterialEffect { get; private set; }
         public Effect DynamicLightingEffect { get; private set; }
         public Effect SceneBloomEffect { get; private set; }
+        public Effect HudOrbEffect { get; private set; }
         public Effect GrassShadowEffect { get; private set; }
         public Effect SceneWaterEffect { get; private set; }
         public ShadowMapRenderer ShadowMapRenderer { get; private set; }
@@ -80,6 +81,7 @@ namespace Client.Main.Controllers
             DynamicLightingEffect = LoadEffect("DynamicLighting");
             BindWorldNoise(DynamicLightingEffect);
             SceneBloomEffect = LoadEffect("SceneBloom");
+            HudOrbEffect = LoadEffect("HudOrb");
             GrassShadowEffect = LoadEffect("GrassShadow");
             SceneWaterEffect = LoadEffect("SceneWater");
             ShadowMapRenderer = new ShadowMapRenderer(_graphicsDevice);

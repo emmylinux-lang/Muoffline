@@ -743,20 +743,26 @@ namespace Client.Main.Objects
 
         protected virtual void DrawMeshItemOverlay(int meshIndex, ItemOverlayMode mode, Vector3 tint, Texture2D overlayTexture = null, Vector2? uvOffset = null)
         {
-            if (overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture))
-            {
-                try
-                {
-                    DrawMesh(meshIndex);
-                }
-                finally
-                {
-                    ClearMeshTextureOverride(meshIndex);
-                }
+            var gd = GraphicsDevice;
+            if (gd == null)
                 return;
-            }
 
-            DrawMesh(meshIndex);
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            bool swappedTexture = overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture);
+            try
+            {
+                gd.BlendState = Blendings.OneOneAdditive;
+                gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                DrawMesh(meshIndex);
+            }
+            finally
+            {
+                if (swappedTexture)
+                    ClearMeshTextureOverride(meshIndex);
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+            }
         }
 
         /// <summary>

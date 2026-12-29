@@ -1893,8 +1893,14 @@ namespace Client.Main.Controls.UI.Mobile
 
             // 1. Classic MU carved stone/metal window shell with thick raised silver border,
             // fixed-scale ornate 4 corner clasps, sculpted header ribbon, and small centered white title.
+            bool modernHud = OrnateHudSkin.IsModernEnabled;
+            if (modernHud)
+                OrnateHudSkin.Preload();
+
             string title = _extendedPage ? "Túi đồ (Mở rộng)" : "Túi đồ";
             MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pPanel, l.Header, title, scale, drawHeaderRibbon: true, drawShadow: true);
+            if (modernHud)
+                OrnateHudSkin.DrawOrnateFrameOverlay(sb, pPanel, scale);
 
             // 2. 3-row equipment slots (double-bordered raised metal frame + deeply recessed dark cavity)
             for (int i = 0; i < AllEquipSlots.Length; i++)
@@ -1914,6 +1920,10 @@ namespace Client.Main.Controls.UI.Mobile
                 Vector2 sPos = new(MathF.Round(l.StatusRect.X + (l.StatusRect.Width - sSize.X) * 0.5f), MathF.Round(l.StatusRect.Y + (l.StatusRect.Height - sSize.Y) * 0.5f));
                 sb.DrawString(font, _statusMessage, sPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
                 sb.DrawString(font, _statusMessage, sPos, _statusIsError ? StatusErrColor : StatusOkColor, 0f, Vector2.Zero, sScale, SpriteEffects.None, 0f);
+            }
+            else if (modernHud)
+            {
+                OrnateHudSkin.DrawOrnateDivider(sb, l.GridRect.X, l.StatusRect.Center.Y, l.GridRect.Width);
             }
             else
             {

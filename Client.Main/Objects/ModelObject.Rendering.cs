@@ -175,7 +175,7 @@ namespace Client.Main.Objects
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool IsHiddenMesh(int mesh)
+        protected internal bool IsHiddenMesh(int mesh)
         {
             if (_meshHiddenByScript == null || (uint)mesh >= (uint)_meshHiddenByScript.Length)
                 return false;

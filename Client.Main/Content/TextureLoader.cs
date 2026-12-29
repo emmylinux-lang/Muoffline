@@ -67,6 +67,19 @@ namespace Client.Main.Content
             return sizes.ToDictionary(pair => NormalizePathKey(pair.Key), pair => pair.Value);
         });
 
+        private static readonly Lazy<Dictionary<string, string>> _bundledUiResources = new(() =>
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in typeof(TextureLoader).Assembly.GetManifestResourceNames())
+            {
+                string normalizedName = name.Replace('\\', '/');
+                if (!normalizedName.StartsWith("BundledUi/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                dict[NormalizePathKey(normalizedName["BundledUi/".Length..])] = name;
+            }
+            return dict;
+        });
+
         /// <summary>Size a texture is laid out at: the original's for a remastered texture, else its own.</summary>
         public static Point LogicalSize(Texture2D texture) =>
             texture?.Tag is Point size ? size : new Point(texture?.Width ?? 0, texture?.Height ?? 0);
@@ -295,9 +308,23 @@ namespace Client.Main.Content
                 else
                 {
                     fullPath = FindTexturePath(dataPath, ext);
-                    if (fullPath == null) return null;
+                    if (fullPath != null)
+                    {
+                        data = await reader.Load(fullPath).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        string resourcePath = Path.ChangeExtension(path, reader.GetType().Name.Replace("Reader", ""));
+                        if (!_bundledUiResources.Value.TryGetValue(NormalizePathKey(path), out string resourceName) &&
+                            !_bundledUiResources.Value.TryGetValue(NormalizePathKey(resourcePath), out resourceName))
+                        {
+                            return null;
+                        }
 
-                    data = await reader.Load(fullPath).ConfigureAwait(false);
+                        using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(resourceName);
+                        data = stream != null ? await reader.Load(stream).ConfigureAwait(false) : null;
+                        fullPath = resourceName;
+                    }
                 }
 
                 if (data == null)

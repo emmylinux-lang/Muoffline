@@ -1,4 +1,5 @@
 using Client.Data.BMD;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
 using Client.Main.Models;
@@ -227,6 +228,7 @@ namespace Client.Main.Objects
         public override void DrawAfter(GameTime gameTime)
         {
             base.DrawAfter(gameTime);
+            DrawBrightOverlayPasses();
             DrawNameplate();
         }
 
@@ -501,6 +503,44 @@ namespace Client.Main.Objects
             BrightOverlayTint = new Vector3(1f, 0.5f, 0f);
             BrightOverlayTexturePath2 = metalOnly ? null : "Effect/Chrome01.jpg";
             BrightOverlayTint2 = BrightOverlayTint;
+        }
+
+        private Texture2D _brightOverlayTexture;
+        private Texture2D _brightOverlayTexture2;
+        private bool _brightOverlayLoadStarted;
+
+        private void DrawBrightOverlayPasses()
+        {
+            if (BrightOverlay <= 0.001f || Model?.Meshes == null || Status != GameControlStatus.Ready || Hidden)
+                return;
+
+            if (!_brightOverlayLoadStarted)
+            {
+                _brightOverlayLoadStarted = true;
+                if (!string.IsNullOrEmpty(BrightOverlayTexturePath))
+                    _ = TextureLoader.Instance.Prepare(BrightOverlayTexturePath);
+                if (!string.IsNullOrEmpty(BrightOverlayTexturePath2))
+                    _ = TextureLoader.Instance.Prepare(BrightOverlayTexturePath2);
+            }
+
+            if (!string.IsNullOrEmpty(BrightOverlayTexturePath) && (_brightOverlayTexture == null || _brightOverlayTexture.IsDisposed))
+                _brightOverlayTexture = TextureLoader.Instance.GetTexture2D(BrightOverlayTexturePath);
+            if (!string.IsNullOrEmpty(BrightOverlayTexturePath2) && (_brightOverlayTexture2 == null || _brightOverlayTexture2.IsDisposed))
+                _brightOverlayTexture2 = TextureLoader.Instance.GetTexture2D(BrightOverlayTexturePath2);
+
+            if (_brightOverlayTexture == null && _brightOverlayTexture2 == null)
+                return;
+
+            for (int meshIndex = 0; meshIndex < Model.Meshes.Length; meshIndex++)
+            {
+                if (IsHiddenMesh(meshIndex))
+                    continue;
+
+                if (_brightOverlayTexture != null)
+                    DrawMeshItemOverlay(meshIndex, ItemOverlayMode.Metal, BrightOverlayTint * BrightOverlay, _brightOverlayTexture);
+                if (_brightOverlayTexture2 != null)
+                    DrawMeshItemOverlay(meshIndex, ItemOverlayMode.Chrome, BrightOverlayTint2 * BrightOverlay, _brightOverlayTexture2);
+            }
         }
 
         /// <summary>

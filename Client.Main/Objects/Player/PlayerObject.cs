@@ -205,6 +205,8 @@ namespace Client.Main.Objects.Player
         public event EventHandler PlayerMoved;
         public event EventHandler PlayerTookDamage;
 
+        private readonly PlayerWeaponBlur _weaponBlur;
+
         // ───────────────────────────────── CONSTRUCTOR ─────────────────────────────────
         public PlayerObject(AppearanceData appearance = default)
         {
@@ -217,6 +219,7 @@ namespace Client.Main.Objects.Player
             Boots = new PlayerBootObject { LinkParentAnimation = true };
             Weapon1 = new WeaponObject { };
             Weapon2 = new WeaponObject { };
+            _weaponBlur = new PlayerWeaponBlur(this);
             EquippedWings = new WingObject { LinkParentAnimation = true, Hidden = true };
             Vehicle = new VehicleObject { Hidden = true };
 
@@ -1561,6 +1564,10 @@ namespace Client.Main.Objects.Player
                 UpdateRemotePlayer(world, gameTime);
 
             UpdateWingAnimationSpeed();
+
+            if (GraphicsDevice != null)
+                _weaponBlur.Initialize(GraphicsDevice);
+            _weaponBlur.Update();
         }
 
         public override void Draw(GameTime gameTime)
@@ -3724,7 +3731,15 @@ namespace Client.Main.Objects.Player
         public override void DrawAfter(GameTime gameTime)
         {
             base.DrawAfter(gameTime);
+            if (Visible)
+                _weaponBlur.Draw();
             DrawNameplate();
+        }
+
+        public override void Dispose()
+        {
+            _weaponBlur.Dispose();
+            base.Dispose();
         }
 
         public override void DrawHoverName()
