@@ -419,7 +419,7 @@ namespace Client.Main.Controls.UI.Mobile
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 null,
-                Matrix.Identity))
+                UiScaler.GetNativeUiTransform(GraphicsDevice)))
             {
                 sb.Draw(_cachedBaseTexture, baseRect, Color.White);
                 sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.96f));

@@ -462,7 +462,7 @@ namespace Client.Main.Controls.UI.Mobile
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 null,
-                Matrix.Identity);
+                UiScaler.GetNativeUiTransform(gd));
 
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             Texture2D pixel = GraphicsManager.Instance.Pixel;

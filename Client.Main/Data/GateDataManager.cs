@@ -39,6 +39,18 @@ namespace Client.Main.Data
             _gatesByMap = gatesByMap;
         }
 
+        public bool TryGetGateByIndex(int gateIndex, out BMDGate gate)
+        {
+            var gates = _gates;
+            if (gates == null || gateIndex < 0 || gateIndex >= gates.Length)
+            {
+                gate = default;
+                return false;
+            }
+            gate = gates[gateIndex];
+            return true;
+        }
+
         public GateTeleport GetTeleport(byte mapId, byte x, byte y)
         {
             var gates = _gates;

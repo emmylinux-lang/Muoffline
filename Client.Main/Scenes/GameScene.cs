@@ -2322,12 +2322,29 @@ namespace Client.Main.Scenes
 
             try
             {
-                await ChangeMap(worldType);
+                bool sameWorld = World != null && World.GetType() == worldType && World.Status == GameControlStatus.Ready;
+                if (!sameWorld)
+                {
+                    await ChangeMap(worldType);
+                }
+
+                if (World is WalkableWorldControl targetWorld && Hero != null)
+                {
+                    PlaceHeroAtOfflineWarpSpawn(info, targetWorld);
+                }
+
                 // Deduct Zen ONLY after map load succeeded.
                 uint newZen = state.InventoryZen >= (uint)info.RequiredZen
                     ? state.InventoryZen - (uint)info.RequiredZen
                     : 0u;
                 state.UpdateInventoryZen(newZen);
+                if (Hero != null && World != null)
+                {
+                    byte sx = (byte)Math.Clamp((int)MathF.Round(Hero.Location.X), 0, Constants.TERRAIN_SIZE - 1);
+                    byte sy = (byte)Math.Clamp((int)MathF.Round(Hero.Location.Y), 0, Constants.TERRAIN_SIZE - 1);
+                    state.PositionX = sx;
+                    state.PositionY = sy;
+                }
                 MuGame.OfflineSaveService?.RequestAutoSave(state);
             }
             catch (Exception ex)
@@ -2335,6 +2352,234 @@ namespace Client.Main.Scenes
                 _logger?.LogError(ex, "Offline warp to {Map} failed.", info.DisplayName);
                 ShowMobileNotice($"Dịch chuyển thất bại tới {info.DisplayName} (chưa trừ Zen).", new Color(255, 134, 120), logToChat: false);
             }
+        }
+
+        // Canonical Season 6 Gate.bmd spawn rectangles (used when Gate.bmd is unavailable or mismatched).
+        private static readonly Dictionary<int, (byte MapId, byte X1, byte Y1, byte X2, byte Y2)> s_fallbackWarpGates = new()
+        {
+            [2] = (1, 107, 247, 110, 248),     // Dungeon 1 entrance
+            [6] = (1, 231, 126, 234, 127),     // Dungeon 2
+            [10] = (1, 3, 83, 4, 86),          // Dungeon 3
+            [17] = (0, 133, 118, 151, 135),    // Lorencia town (SafeZone)
+            [22] = (2, 197, 35, 218, 50),      // Devias town (SafeZone)
+            [27] = (3, 171, 108, 177, 117),    // Noria town (SafeZone)
+            [31] = (4, 241, 237, 244, 238),    // Lost Tower 2
+            [33] = (4, 86, 166, 87, 168),      // Lost Tower 3
+            [35] = (4, 87, 86, 88, 89),        // Lost Tower 4
+            [37] = (4, 128, 53, 131, 54),      // Lost Tower 5
+            [39] = (4, 52, 53, 55, 54),        // Lost Tower 6
+            [41] = (4, 8, 85, 9, 87),          // Lost Tower 7
+            [42] = (4, 203, 70, 213, 81),      // Lost Tower 1 (SafeZone)
+            [49] = (7, 14, 12, 27, 26),        // Atlans town (SafeZone)
+            [50] = (6, 62, 115, 65, 118),      // Arena / Stadium
+            [57] = (8, 187, 54, 203, 69),      // Tarkan town (SafeZone)
+            [63] = (10, 14, 13, 16, 16),       // Icarus entrance
+            [72] = (2, 23, 27, 27, 29),        // Devias 2
+            [73] = (2, 224, 231, 227, 234),    // Devias 3
+            [74] = (2, 69, 181, 72, 184),      // Devias 4
+            [75] = (7, 225, 53, 228, 56),      // Atlans 2
+            [76] = (7, 62, 163, 68, 168),      // Atlans 3
+            [77] = (8, 96, 143, 100, 146),     // Tarkan 2
+            [114] = (34, 225, 41, 231, 46),    // Crywolf (SafeZone)
+            [119] = (33, 81, 8, 88, 14),       // Aida 1 (SafeZone)
+            [138] = (37, 20, 217, 24, 222),    // Kanturu Ruins 1
+            [139] = (38, 65, 103, 70, 108),    // Kanturu Relics
+            [140] = (33, 180, 174, 185, 179),  // Aida 2
+            [141] = (37, 96, 19, 101, 24),     // Kanturu Ruins 2
+            [267] = (51, 51, 216, 57, 222),    // Elbeland town (SafeZone)
+            [268] = (51, 168, 28, 174, 34),    // Elbeland 2
+            [269] = (51, 225, 180, 231, 186),  // Elbeland 3
+            [273] = (56, 135, 105, 140, 110),  // Swamp of Calmness
+            [287] = (57, 222, 210, 226, 214),  // Raklion town (SafeZone)
+            [294] = (63, 120, 128, 126, 134),  // Vulcanus town (SafeZone)
+            [334] = (37, 70, 102, 75, 107),    // Kanturu Ruins 3
+            [335] = (80, 124, 123, 128, 127),  // Karutan 1 town (SafeZone)
+            [344] = (80, 164, 14, 168, 18),    // Karutan 2
+            [401] = (34, 225, 41, 231, 46),    // Crywolf fortress (SafeZone)
+            [402] = (41, 27, 74, 31, 78),      // Barracks of Balgass
+            [403] = (42, 95, 168, 99, 172),    // Balgass Refuge
+            [404] = (36, 15, 76, 20, 81),      // Kalima 7
+            [405] = (31, 60, 10, 66, 16),      // Land of Trials
+            [406] = (57, 222, 210, 226, 214),  // Raklion (SafeZone)
+            [407] = (79, 122, 128, 128, 134),  // Loren Market (SafeZone)
+        };
+
+        private static bool IsTileWalkable(Client.Main.Controls.TerrainControl terrain, int x, int y)
+        {
+            if (terrain == null || x < 0 || y < 0 || x >= Constants.TERRAIN_SIZE || y >= Constants.TERRAIN_SIZE)
+                return false;
+
+            var flags = terrain.RequestTerrainFlag(x, y);
+            return !flags.HasFlag(Client.Data.ATT.TWFlags.NoMove) &&
+                   !flags.HasFlag(Client.Data.ATT.TWFlags.NoGround);
+        }
+
+        private void PlaceHeroAtOfflineWarpSpawn(MoveCommandInfo info, WalkableWorldControl world)
+        {
+            var terrain = world.Terrain;
+            int tx = (int)Math.Clamp(Hero.Location.X, 0, Constants.TERRAIN_SIZE - 1);
+            int ty = (int)Math.Clamp(Hero.Location.Y, 0, Constants.TERRAIN_SIZE - 1);
+            bool found = false;
+
+            // 1. Exact Gate.bmd destination rectangle for this movereq entry.
+            if (Client.Main.Data.GateDataManager.Instance.TryGetGateByIndex(info.Gate, out var bmdGate) &&
+                bmdGate.Map == world.MapId)
+            {
+                found = TryPickGateSpawnTile(terrain, bmdGate.X1, bmdGate.Y1, bmdGate.X2, bmdGate.Y2, out tx, out ty);
+            }
+
+            // 2. Canonical Season 6 fallback table when Gate.bmd is unavailable or points to a different map id.
+            if (!found && s_fallbackWarpGates.TryGetValue(info.Gate, out var fg) && fg.MapId == world.MapId)
+            {
+                found = TryPickGateSpawnTile(terrain, fg.X1, fg.Y1, fg.X2, fg.Y2, out tx, out ty);
+            }
+
+            // 3. Fallback by map id (prefer SafeZone town center if the map has one).
+            if (!found && terrain != null)
+            {
+                found = TryFindSafeZoneSpawn(terrain, out tx, out ty);
+            }
+
+            if (!found && terrain != null)
+            {
+                tx = Math.Clamp(tx, 1, Constants.TERRAIN_SIZE - 2);
+                ty = Math.Clamp(ty, 1, Constants.TERRAIN_SIZE - 2);
+                TryExpandWalkableSearch(terrain, tx, ty, maxRadius: 24, preferSafeZone: false, out tx, out ty);
+            }
+
+            float wx = (tx + 0.5f) * Constants.TERRAIN_SCALE;
+            float wy = (ty + 0.5f) * Constants.TERRAIN_SCALE;
+            float wz = terrain?.RequestTerrainHeight(wx, wy) ?? 0f;
+
+            Hero.StopMovement();
+            Hero.Location = new Vector2(tx, ty);
+            Hero.Position = new Vector3(wx, wy, wz);
+            Hero.MoveTargetPosition = Vector3.Zero;
+            Camera.Instance.Target = Hero.Position + new Vector3(0f, 0f, 100f);
+        }
+
+        private static bool TryPickGateSpawnTile(
+            Client.Main.Controls.TerrainControl terrain,
+            int x1, int y1, int x2, int y2,
+            out int outX, out int outY)
+        {
+            int minX = Math.Clamp(Math.Min(x1, x2), 0, Constants.TERRAIN_SIZE - 1);
+            int maxX = Math.Clamp(Math.Max(x1, x2), 0, Constants.TERRAIN_SIZE - 1);
+            int minY = Math.Clamp(Math.Min(y1, y2), 0, Constants.TERRAIN_SIZE - 1);
+            int maxY = Math.Clamp(Math.Max(y1, y2), 0, Constants.TERRAIN_SIZE - 1);
+            int cx = (minX + maxX) / 2;
+            int cy = (minY + maxY) / 2;
+
+            if (terrain == null)
+            {
+                outX = cx;
+                outY = cy;
+                return true;
+            }
+
+            if (IsTileWalkable(terrain, cx, cy))
+            {
+                outX = cx;
+                outY = cy;
+                return true;
+            }
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                for (int x = minX; x <= maxX; x++)
+                {
+                    if (IsTileWalkable(terrain, x, y))
+                    {
+                        outX = x;
+                        outY = y;
+                        return true;
+                    }
+                }
+            }
+
+            return TryExpandWalkableSearch(terrain, cx, cy, maxRadius: 16, preferSafeZone: false, out outX, out outY);
+        }
+
+        private static bool TryFindSafeZoneSpawn(Client.Main.Controls.TerrainControl terrain, out int outX, out int outY)
+        {
+            long sumX = 0, sumY = 0, count = 0;
+            int firstX = -1, firstY = -1;
+            for (int y = 0; y < Constants.TERRAIN_SIZE; y++)
+            {
+                for (int x = 0; x < Constants.TERRAIN_SIZE; x++)
+                {
+                    var flags = terrain.RequestTerrainFlag(x, y);
+                    if (!flags.HasFlag(Client.Data.ATT.TWFlags.SafeZone))
+                        continue;
+                    if (!IsTileWalkable(terrain, x, y))
+                        continue;
+
+                    if (firstX < 0)
+                    {
+                        firstX = x;
+                        firstY = y;
+                    }
+                    sumX += x;
+                    sumY += y;
+                    count++;
+                }
+            }
+
+            if (count == 0)
+            {
+                outX = 0;
+                outY = 0;
+                return false;
+            }
+
+            int cx = (int)(sumX / count);
+            int cy = (int)(sumY / count);
+            if (terrain.RequestTerrainFlag(cx, cy).HasFlag(Client.Data.ATT.TWFlags.SafeZone) && IsTileWalkable(terrain, cx, cy))
+            {
+                outX = cx;
+                outY = cy;
+                return true;
+            }
+
+            if (TryExpandWalkableSearch(terrain, cx, cy, maxRadius: 20, preferSafeZone: true, out outX, out outY))
+                return true;
+
+            outX = firstX;
+            outY = firstY;
+            return true;
+        }
+
+        private static bool TryExpandWalkableSearch(
+            Client.Main.Controls.TerrainControl terrain,
+            int centerX, int centerY,
+            int maxRadius,
+            bool preferSafeZone,
+            out int outX, out int outY)
+        {
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    int y = centerY + dy;
+                    if (y < 0 || y >= Constants.TERRAIN_SIZE) continue;
+                    for (int dx = -r; dx <= r; dx++)
+                    {
+                        if (Math.Abs(dx) != r && Math.Abs(dy) != r) continue;
+                        int x = centerX + dx;
+                        if (x < 0 || x >= Constants.TERRAIN_SIZE) continue;
+                        if (!IsTileWalkable(terrain, x, y)) continue;
+                        if (preferSafeZone && !terrain.RequestTerrainFlag(x, y).HasFlag(Client.Data.ATT.TWFlags.SafeZone))
+                            continue;
+                        outX = x;
+                        outY = y;
+                        return true;
+                    }
+                }
+            }
+
+            outX = centerX;
+            outY = centerY;
+            return false;
         }
 
         private static Type ResolveOfflineWorldType(MoveCommandInfo info)

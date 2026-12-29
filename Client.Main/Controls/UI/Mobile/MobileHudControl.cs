@@ -1738,7 +1738,7 @@ using Client.Main.Helpers;
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 null,
-                Matrix.Identity);
+                UiScaler.GetNativeUiTransform(device));
             SpriteBatch sb = GraphicsManager.Instance.Sprite;
             SpriteFont font = GraphicsManager.Instance.Font;
             Texture2D pixel = GraphicsManager.Instance.Pixel;

@@ -2006,6 +2006,7 @@ namespace Client.Main.Controls.UI.Mobile
             // Always open a dedicated LinearClamp native-pixel batch so we never inherit BaseScene's PointClamp
             // or Stretch-mode non-uniform scaling on borders, rounded corners, and text.
             // Never switch RenderTarget inside Draw so DiscardContents MainRenderTarget stays intact on iOS.
+            Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
             using var scope = new SpriteBatchScope(
                 sb,
                 SpriteSortMode.Deferred,
@@ -2014,10 +2015,10 @@ namespace Client.Main.Controls.UI.Mobile
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 effect: null,
-                transform: Matrix.Identity);
+                transform: uiTransform);
 
             // Soft dim so game world remains clearly visible behind window (identical for both tabs)
-            Rectangle pScreen = new(0, 0, Math.Max(1, gd.Viewport.Width), Math.Max(1, gd.Viewport.Height));
+            Rectangle pScreen = new(0, 0, Math.Max(1, UiScaler.ActualSize.X), Math.Max(1, UiScaler.ActualSize.Y));
             sb.Draw(pixel, pScreen, Theme.BackdropDim * Alpha);
 
             // Soft outer drop shadow under rounded window
@@ -2655,7 +2656,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (_jewelShineScratch.Count > 0)
             {
-                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, Alpha, Matrix.Identity);
+                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, Alpha, UiScaler.GetNativeUiTransform(GraphicsManager.Instance?.GraphicsDevice));
             }
 
             // Dim locked rows on MỞ RỘNG tab based on InventoryExpansionState

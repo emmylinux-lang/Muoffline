@@ -11,5 +11,6 @@ namespace Client.Main.Models
         public bool IsSelected;
         public bool IsStrifeMap;
         public bool IsEventMap;
+        public int Gate;
     }
 }

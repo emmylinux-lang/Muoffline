@@ -538,7 +538,8 @@ namespace Client.Main.Controls.UI.Mobile
             Rectangle prevScissor = gd.ScissorRectangle;
             try
             {
-                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
+                Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
+                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, uiTransform);
 
                 // Outer panel background + crisp flat rounded border
                 int panelR = Math.Clamp((int)MathF.Round(pPanel.Width * 0.012f), 4, 10);
@@ -562,11 +563,11 @@ namespace Client.Main.Controls.UI.Mobile
 
                 // Clipped scrollable rows
                 Rectangle vpBounds = gd.Viewport.Bounds;
-                Rectangle clippedScissor = Rectangle.Intersect(pList, vpBounds);
+                Rectangle clippedScissor = Rectangle.Intersect(UiScaler.ScaleToRenderTarget(pList, gd), vpBounds);
                 if (clippedScissor.Width > 0 && clippedScissor.Height > 0)
                 {
                     gd.ScissorRectangle = clippedScissor;
-                    sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, Matrix.Identity);
+                    sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, uiTransform);
 
                     int rowBorderThick = 1;
                     int rowR = Math.Clamp((int)MathF.Round(pList.Width * 0.010f), 3, 6);

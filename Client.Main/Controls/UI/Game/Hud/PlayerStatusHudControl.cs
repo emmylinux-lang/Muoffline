@@ -472,7 +472,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     DepthStencilState.None,
                     RasterizerState.CullNone,
                     null,
-                    Matrix.Identity))
+                    UiScaler.GetNativeUiTransform(GraphicsDevice)))
                 {
                     DrawMobileFrame(sb, pixel, frameActual, scaleRef);
                     DrawMobileAvatarBox(sb, pixel, avatarActual);

@@ -2899,7 +2899,8 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            UpdateWeaponHolsterState(isInSafeZone || (mode == MovementMode.Swim && !IsAttackOrSkillAnimationPlaying()));
+            bool isActivelySwimming = mode == MovementMode.Swim && isAboutToMove && !IsAttackOrSkillAnimationPlaying();
+            UpdateWeaponHolsterState(isInSafeZone || isActivelySwimming);
 
             bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 
@@ -2988,7 +2989,8 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            UpdateWeaponHolsterState(isInSafeZone || (mode == MovementMode.Swim && !IsAttackOrSkillAnimationPlaying()));
+            bool isActivelySwimming = mode == MovementMode.Swim && isAboutToMove && !IsAttackOrSkillAnimationPlaying();
+            UpdateWeaponHolsterState(isInSafeZone || isActivelySwimming);
 
             bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 

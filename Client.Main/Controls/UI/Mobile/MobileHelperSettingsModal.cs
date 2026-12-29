@@ -1282,10 +1282,11 @@ namespace Client.Main.Controls.UI.Mobile
             if (wasInBatch)
                 sb.End();
 
+            Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
             Rectangle prevScissor = gd.ScissorRectangle;
             try
             {
-                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
+                sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, uiTransform);
 
                 int borderT = Math.Max(1, (int)MathF.Round(MathF.Min(sRef * 1.4f, 2f)));
                 int panelR = Math.Clamp((int)MathF.Round(8f * sRef), 3, 8);
@@ -1368,12 +1369,12 @@ namespace Client.Main.Controls.UI.Mobile
             _tabScrollY[tabIdx] = Math.Clamp(_tabScrollY[tabIdx], 0f, _tabMaxScrollY);
             float scrollY = _tabScrollY[tabIdx];
 
-            Rectangle clipRect = Rectangle.Intersect(_pContent, gd.Viewport.Bounds);
+            Rectangle clipRect = Rectangle.Intersect(UiScaler.ScaleToRenderTarget(_pContent, gd), gd.Viewport.Bounds);
             if (clipRect.Width <= 0 || clipRect.Height <= 0)
                 return;
 
             gd.ScissorRectangle = clipRect;
-            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, Matrix.Identity);
+            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, UiScaler.GetNativeUiTransform(gd));
 
             float y = _pContent.Y - scrollY;
             int rightCtrlReserve = _tabMaxScrollY > 1f ? Math.Max(6, (int)MathF.Round(12f * sRef)) : 0;
@@ -1628,7 +1629,8 @@ namespace Client.Main.Controls.UI.Mobile
         {
             _overlayHits.Clear();
 
-            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
+            Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
+            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, uiTransform);
             sb.Draw(pixel, _pPanel, OverlayBackdrop);
             MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pOverlayPanel, panelR, borderT, OverlayPanelBg, ModalOuterBorder);
 
@@ -1664,12 +1666,12 @@ namespace Client.Main.Controls.UI.Mobile
             sb.End();
 
             // Clipped overlay list
-            Rectangle clipRect = Rectangle.Intersect(_pOverlayList, gd.Viewport.Bounds);
+            Rectangle clipRect = Rectangle.Intersect(UiScaler.ScaleToRenderTarget(_pOverlayList, gd), gd.Viewport.Bounds);
             if (clipRect.Width <= 0 || clipRect.Height <= 0)
                 return;
 
             gd.ScissorRectangle = clipRect;
-            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, Matrix.Identity);
+            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, ScissorRasterizer, null, uiTransform);
 
             if (_subOverlay == SubOverlay.SkillPicker)
             {

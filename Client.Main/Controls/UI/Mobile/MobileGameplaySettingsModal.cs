@@ -1007,6 +1007,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             try
             {
+                Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
                 sb.Begin(
                     SpriteSortMode.Deferred,
                     BlendState.AlphaBlend,
@@ -1014,7 +1015,7 @@ namespace Client.Main.Controls.UI.Mobile
                     DepthStencilState.None,
                     RasterizerState.CullNone,
                     null,
-                    Matrix.Identity);
+                    uiTransform);
 
                 Rectangle fullScreen = new(0, 0, Math.Max(1, UiScaler.ActualSize.X), Math.Max(1, UiScaler.ActualSize.Y));
                 sb.Draw(pixel, fullScreen, MobileHudTheme.WindowBackdropDim);
@@ -1050,7 +1051,7 @@ namespace Client.Main.Controls.UI.Mobile
 
                 sb.End();
 
-                Rectangle clipRect = Rectangle.Intersect(_pBodyViewport, gd.Viewport.Bounds);
+                Rectangle clipRect = Rectangle.Intersect(UiScaler.ScaleToRenderTarget(_pBodyViewport, gd), gd.Viewport.Bounds);
                 if (clipRect.Width > 0 && clipRect.Height > 0)
                 {
                     gd.ScissorRectangle = clipRect;
@@ -1061,7 +1062,7 @@ namespace Client.Main.Controls.UI.Mobile
                         DepthStencilState.None,
                         ScissorRasterizer,
                         null,
-                        Matrix.Identity);
+                        uiTransform);
 
                     int padX = Math.Max(12, (int)MathF.Round(16 * scale));
                     int rowRadius = Math.Max(8, (int)MathF.Round(10 * scale));

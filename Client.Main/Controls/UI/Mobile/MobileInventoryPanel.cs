@@ -1879,6 +1879,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             // Use SpriteBatchScope so nested JewelShineOverlay.DrawBatch safely pauses & restores this batch
             // instead of throwing InvalidOperationException and hiding the Zen bar & footer buttons!
+            Matrix uiTransform = UiScaler.GetNativeUiTransform(gd);
             using var scope = new SpriteBatchScope(
                 sb,
                 SpriteSortMode.Deferred,
@@ -1887,7 +1888,7 @@ namespace Client.Main.Controls.UI.Mobile
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 effect: null,
-                transform: Matrix.Identity);
+                transform: uiTransform);
 
             // 1. Classic MU carved stone/metal window shell with thick raised silver border,
             // fixed-scale ornate 4 corner clasps, sculpted header ribbon, and small centered white title.
@@ -1996,7 +1997,7 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (_jewelShineScratch.Count > 0)
             {
-                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, 1f, Matrix.Identity);
+                JewelShineOverlay.DrawBatch(sb, _jewelShineScratch, _lastGameTime, 1f, uiTransform);
             }
 
             // Locked rows overlay on extended bag page

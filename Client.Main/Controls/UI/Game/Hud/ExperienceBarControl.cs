@@ -393,7 +393,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                     DepthStencilState.None,
                     RasterizerState.CullNone,
                     null,
-                    Matrix.Identity))
+                    UiScaler.GetNativeUiTransform(GraphicsDevice)))
                 {
                     // 1. Thick dark 10-segment EXP bar drawn in exact native back-buffer pixels.
                     int topBorderH = Math.Max(1, (int)MathF.Round(2f * scaleRef));
