@@ -90,6 +90,7 @@ namespace Client.Main.Controls.Terrain
                 }
             }
 
+            _terrainData.TexturePaths = textureMapFiles;
             _terrainData.Textures = new Microsoft.Xna.Framework.Graphics.Texture2D[textureMapFiles.Length];
             for (int t = 0; t < textureMapFiles.Length; t++)
             {

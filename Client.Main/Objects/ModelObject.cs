@@ -666,6 +666,9 @@ namespace Client.Main.Objects
             return false;
         }
 
+        private float ResolveRimStrength() =>
+            Constants.RIM_LIGHT_STRENGTH > 0f && HasWalkerAncestor() ? Constants.RIM_LIGHT_STRENGTH : 0f;
+
         /// <summary>
         /// Indicates whether the active shader/backend supports GPU bone-palette skinning.
         /// Currently false on Muoffline (vs_3_0/ps_3_0 shaders lack BonePaletteTexture / Texture2D.Load),

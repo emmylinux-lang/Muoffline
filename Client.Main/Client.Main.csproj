@@ -44,6 +44,9 @@
     <EmbeddedResource Include="Data\S6\JewelOfHarmonyOption_eng.bmd" />
     <EmbeddedResource Include="Data\S6\ItemAddOption.bmd" />
     <EmbeddedResource Include="Data\S6\socketitem_eng.bmd" />
+    <EmbeddedResource Include="Assets\Remaster\**\*">
+      <LogicalName>Remaster/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>

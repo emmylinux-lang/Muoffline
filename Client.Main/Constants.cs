@@ -127,6 +127,11 @@ namespace Client.Main
         public static bool ENABLE_SSAO_FRAME_REUSE = true;
         public static float SSAO_STRENGTH = 1.0f;
 
+        // Remastered HD textures, terrain anti-tiling, and character rim lighting
+        public static bool REMASTERED_TEXTURES = true;
+        public static bool TERRAIN_ANTI_TILING = true;
+        public static float RIM_LIGHT_STRENGTH = 0.5f;
+
         // Lighting
         public static bool SUN_ENABLED = true;
         public static Vector3 SUN_DIRECTION = new Vector3(-1f, 0f, -1f);

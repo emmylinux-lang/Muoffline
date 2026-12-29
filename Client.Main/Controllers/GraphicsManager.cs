@@ -44,6 +44,7 @@ namespace Client.Main.Controllers
         public Effect GrassShadowEffect { get; private set; }
         public Effect SceneWaterEffect { get; private set; }
         public ShadowMapRenderer ShadowMapRenderer { get; private set; }
+        private Texture2D _worldNoise;
         
         // RasterizerState cache to avoid per-mesh allocations
         private static readonly Dictionary<(float bias, CullMode cull), RasterizerState> _rasterizerCache = new();
@@ -77,6 +78,7 @@ namespace Client.Main.Controllers
             ItemMaterialEffect = LoadEffect("ItemMaterial");
             MonsterMaterialEffect = LoadEffect("MonsterMaterial");
             DynamicLightingEffect = LoadEffect("DynamicLighting");
+            BindWorldNoise(DynamicLightingEffect);
             SceneBloomEffect = LoadEffect("SceneBloom");
             GrassShadowEffect = LoadEffect("GrassShadow");
             SceneWaterEffect = LoadEffect("SceneWater");
@@ -184,6 +186,19 @@ namespace Client.Main.Controllers
             return SamplerState.LinearClamp;
         }
 
+        /// <summary>
+        /// Gets the appropriate wrap SamplerState for terrain and repeating world textures.
+        /// Uses LinearWrap on mobile (safe with POT mipmaps on GLES/Metal) and AnisotropicWrap on desktop.
+        /// </summary>
+        public static SamplerState GetQualityLinearWrapSamplerState()
+        {
+            if (Constants.HIGH_QUALITY_TEXTURES && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+            {
+                return SamplerState.AnisotropicWrap;
+            }
+            return SamplerState.LinearWrap;
+        }
+
         public int ActualMsaaSamples { get; private set; }
 
         private void InitializeRenderTargets()
@@ -256,6 +271,33 @@ namespace Client.Main.Controllers
                 SurfaceFormat.Color, DepthFormat.None);
         }
 
+        private void BindWorldNoise(Effect effect)
+        {
+            var parameter = effect?.Parameters["WorldNoiseTexture"] ?? effect?.Parameters["WorldNoiseSampler"];
+            if (parameter == null)
+                return;
+
+            if (_worldNoise == null || _worldNoise.IsDisposed || _worldNoise.GraphicsDevice != _graphicsDevice)
+            {
+                _worldNoise?.Dispose();
+                const int size = 512;
+                var data = new Color[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        float hash = MathF.Sin(x * 127.1f + y * 311.7f) * 43758.5453f;
+                        int packed = (int)MathF.Round((hash - MathF.Floor(hash)) * 65025f);
+                        data[y * size + x] = new Color(packed / 255, packed % 255, 0, 255);
+                    }
+                }
+                _worldNoise = new Texture2D(_graphicsDevice, size, size, false, SurfaceFormat.Color);
+                _worldNoise.SetData(data);
+            }
+
+            parameter.SetValue(_worldNoise);
+        }
+
         private Effect LoadEffect(string effectName)
         {
             try
@@ -293,6 +335,8 @@ namespace Client.Main.Controllers
             TempTarget2?.Dispose();
             EffectRenderTarget?.Dispose();
             Pixel?.Dispose();
+            _worldNoise?.Dispose();
+            _worldNoise = null;
             ShadowMapRenderer?.Dispose();
 
             AlphaRGBEffect?.Dispose();

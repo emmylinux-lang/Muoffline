@@ -122,6 +122,7 @@ namespace Client.Main.Controls.Terrain
         // Precomputed UV scales to avoid divisions per tile
         private readonly Vector2[] _tileUvScale = new Vector2[256];
         private readonly Vector2[] _tileUvScaleWorld = new Vector2[256];
+        private readonly bool[] _tileTextureOpaque = new bool[256];
 
         private readonly int _blocksPerSide;
         private readonly sbyte[] _visibleBlockLod;
@@ -162,14 +163,41 @@ namespace Client.Main.Controls.Terrain
             PrecomputeUVScales();
         }
 
+        private void ApplyAntiTiling(Effect effect, int textureIndex)
+        {
+            var antiTileParam = effect.Parameters["TerrainAntiTiling"];
+            if (antiTileParam == null)
+                return;
+
+            bool hasNoise = effect.Parameters["WorldNoiseTexture"] != null || effect.Parameters["WorldNoiseSampler"] != null;
+            // Ornamental floors, water and planks rely on the original UV pattern.
+            float mode = !hasNoise || !Constants.TERRAIN_ANTI_TILING || textureIndex is 4 or 5 or 6
+                ? 0f
+                : _tileTextureOpaque[textureIndex] ? 2f : 1f;
+            antiTileParam.SetValue(mode);
+        }
+
+        private void ApplyTerrainTextureSampler()
+        {
+            SamplerState sampler = GraphicsManager.GetQualityLinearWrapSamplerState();
+            if (!ReferenceEquals(_graphicsDevice.SamplerStates[0], sampler))
+                _graphicsDevice.SamplerStates[0] = sampler;
+        }
+
         private void PrecomputeUVScales()
         {
+            var paths = _data.TexturePaths;
             for (int t = 0; t < _data.Textures.Length; t++)
             {
                 if (_data.Textures[t] != null)
                 {
-                    float invW = 64f / _data.Textures[t].Width;
-                    float invH = 64f / _data.Textures[t].Height;
+                    _tileTextureOpaque[t] = paths != null && t < paths.Length &&
+                        Client.Main.Content.TextureLoader.Instance.Get(paths[t]) is { Components: 3, IsCompressed: false };
+
+                    // Tiling follows the original texture size (a remastered texture is larger, not a bigger area).
+                    Point size = Client.Main.Content.TextureLoader.LogicalSize(_data.Textures[t]);
+                    float invW = 64f / size.X;
+                    float invH = 64f / size.Y;
                     _tileUvScale[t] = new Vector2(invW, invH);
                     _tileUvScaleWorld[t] = new Vector2(invW / Constants.TERRAIN_SCALE, invH / Constants.TERRAIN_SCALE);
                 }
@@ -591,6 +619,8 @@ namespace Client.Main.Controls.Terrain
             effect.Parameters["UseProceduralTerrainUV"]?.SetValue(_useTerrainIndexBatching ? 1.0f : 0.0f);
             effect.Parameters["IsWaterTexture"]?.SetValue(0.0f);
             effect.Parameters["TerrainUvScale"]?.SetValue(Vector2.Zero);
+            effect.Parameters["TerrainAntiTiling"]?.SetValue(0.0f);
+            ApplyTerrainTextureSampler();
             effect.Parameters["WaterFlowDirection"]?.SetValue(_waterFlowDir);
             effect.Parameters["WaterTotal"]?.SetValue(_waterTotal);
             effect.Parameters["DistortionAmplitude"]?.SetValue(DistortionAmplitude);
@@ -1146,6 +1176,7 @@ namespace Client.Main.Controls.Terrain
                     if (effect == null) return;
 
                     effect.Parameters["DiffuseTexture"]?.SetValue(texture);
+                    ApplyAntiTiling(effect, textureIndex);
                     foreach (var pass in effect.CurrentTechnique.Passes)
                     {
                         pass.Apply();
@@ -1519,6 +1550,7 @@ namespace Client.Main.Controls.Terrain
             bool noFlow = WaterSpeed == 0f && DistortionAmplitude == 0f;
             float isWater = (texIndex == 5 && !noFlow) ? 1.0f : 0.0f;
             effect.Parameters["IsWaterTexture"]?.SetValue(isWater);
+            ApplyAntiTiling(effect, texIndex);
 
             var vb = alphaLayer ? _terrainVertexBufferAlpha : _terrainVertexBufferBase;
             if (vb == null || vb.IsDisposed)
@@ -1676,6 +1708,7 @@ namespace Client.Main.Controls.Terrain
                     effect.Parameters["DiffuseTexture"]?.SetValue(texture);
                     _lastBoundTexture = texture;
                 }
+                ApplyAntiTiling(effect, texIndex);
 
                 if (_lastBlendState != blendState)
                 {

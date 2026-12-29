@@ -74,6 +74,26 @@ float GlobalLightMultiplier = 1.0; // Day-night cycle multiplier for vertex colo
 // Terrain static lighting
 float3 TerrainLight = float3(1.0, 1.0, 1.0);
 
+// Shared mipless 512x512 lattice noise for terrain anti-tiling
+texture WorldNoiseTexture;
+sampler2D WorldNoiseSampler = sampler_state
+{
+    Texture = <WorldNoiseTexture>;
+    AddressU = Wrap;
+    AddressV = Wrap;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = Point;
+};
+
+// Terrain anti-tiling: 0 = regular, 1 = vary RGB keeping alpha, 2 = vary opaque texture
+float TerrainAntiTiling = 0.0;
+
+// Rim light for characters (RimStrength 0 for everything else): view-grazing edges pick up RimColor.
+float RimStrength = 0.0;
+float3 RimColor = float3(0.6, 0.7, 0.85);
+float3 RimEyePosition = float3(0.0, 0.0, 0.0);
+
 // Terrain UV generation (CPU-friendly: compute UV from world position in shader)
 float2 TerrainUvScale = float2(0.0, 0.0);      // UV per world unit (already includes 1/TERRAIN_SCALE)
 float UseProceduralTerrainUV = 0.0;            // 0 = use vertex TexCoord (objects), 1 = procedural (terrain)
@@ -100,6 +120,7 @@ struct PixelInput
     float3 Normal       : TEXCOORD2;
     float4 Color        : COLOR0;
     float3 DynamicLight : TEXCOORD3; // Pre-computed dynamic lighting for terrain (vertex-based)
+    float4 NoiseUv      : TEXCOORD4; // Pre-scaled in highp VS for fp16-safe PS anti-tiling
 };
 
 // Terrain lighting: process ALL uploaded lights so no selection boundary
@@ -236,6 +257,10 @@ PixelInput VS_Terrain(VertexInput input)
     output.Color = input.Color;
     // Calculate dynamic lighting per-vertex for terrain (8 lights max, faster)
     output.DynamicLight = CalculateTerrainLighting(output.WorldPos, output.Normal);
+    // Pre-scale world noise UVs in highp VS so PS stays in [0, 1] with full fp16 precision on iOS.
+    output.NoiseUv = float4(
+        worldPos.xy * (0.0042 / 512.0),
+        worldPos.xy * (0.011 / 512.0) + (7.3 / 512.0));
     return output;
 }
 
@@ -250,6 +275,7 @@ PixelInput VS_Objects(VertexInput input)
     output.TexCoord = input.TexCoord;
     output.Color = input.Color;
     output.DynamicLight = float3(0, 0, 0); // Not used, PS calculates per-pixel
+    output.NoiseUv = float4(0.0, 0.0, 0.0, 0.0);
     return output;
 }
 
@@ -302,12 +328,46 @@ float3 PrepareNormal(float3 rawNormal)
     return normalize(rawNormal * (1.0 - useFallback) + float3(0.0, 0.0, 1.0) * useFallback);
 }
 
+// Consecutive pairs of sin(float2(3, 7) * i), i = 0..8.
+// Constant comparisons work on ps_3_0 without dynamic table indexing.
+float4 TerrainOffsetPair(float index)
+{
+    float4 offsets = float4(0.000000000, 0.000000000, 0.141120008, 0.656986599);
+    if (index >= 1.0) offsets = float4(0.141120008, 0.656986599, -0.279415498, 0.990607356);
+    if (index >= 2.0) offsets = float4(-0.279415498, 0.990607356, 0.412118485, 0.836655639);
+    if (index >= 3.0) offsets = float4(0.412118485, 0.836655639, -0.536572918, 0.270905788);
+    if (index >= 4.0) offsets = float4(-0.536572918, 0.270905788, 0.650287840, -0.428182669);
+    if (index >= 5.0) offsets = float4(0.650287840, -0.428182669, -0.750987247, -0.916521548);
+    if (index >= 6.0) offsets = float4(-0.750987247, -0.916521548, 0.836655639, -0.953752653);
+    if (index >= 7.0) offsets = float4(0.836655639, -0.953752653, -0.905578362, -0.521551002);
+    return offsets;
+}
+
 // Pixel Shader for TERRAIN - uses vertex color lighting + vertex dynamic light
 float4 PS_Terrain(PixelInput input) : SV_Target
 {
     float4 texColor = tex2D(SamplerState0, input.TexCoord);
     float finalAlpha = texColor.a * Alpha * input.Color.a;
     clip(finalAlpha - 0.01);
+
+    // fp16-safe anti-tiling: NoiseUv is pre-scaled in highp VS so all samples/math stay in [0, 8].
+    // Uses plain tex2D (mipless WorldNoiseTexture) with no tex2Dgrad/ddx/ddy for GLES 2/3 & Metal safety.
+    if (TerrainAntiTiling > 0.5)
+    {
+        float n1 = tex2D(WorldNoiseSampler, input.NoiseUv.xy).r;
+        float n2 = tex2D(WorldNoiseSampler, input.NoiseUv.zw).r;
+        float k = n1 * 0.7 + n2 * 0.3;
+        float l = k * 8.0;
+        float index = min(floor(l), 7.0);
+        float4 offsets = TerrainOffsetPair(index);
+        float3 a = tex2D(SamplerState0, input.TexCoord + offsets.xy).rgb;
+        float3 b = tex2D(SamplerState0, input.TexCoord + offsets.zw).rgb;
+        float3 d = a - b;
+        float blend = smoothstep(0.2, 0.8, (l - index) - 0.1 * (d.x + d.y + d.z));
+        float2 uvTone = input.NoiseUv.xy * 0.2143 + 0.0807;
+        float tone = tex2D(WorldNoiseSampler, uvTone).r;
+        texColor.rgb = lerp(a, b, blend) * (0.9 + tone * 0.18);
+    }
 
     float3 normal = PrepareNormal(input.Normal);
 
@@ -366,7 +426,20 @@ float4 PS_Objects(PixelInput input) : SV_Target
     float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
     finalLight *= lerp(1.0, shadowMix, ShadowsEnabled);
 
-    float3 finalColor = texColor.rgb * finalLight;
+    // Character rim light: scale delta to kilounits before dot/rsqrt to avoid fp16 overflow on iOS.
+    float3 rimAdd = float3(0.0, 0.0, 0.0);
+    if (RimStrength > 0.001)
+    {
+        float3 toEyeK = RimEyePosition * 0.001 - input.WorldPos * 0.001;
+        float lenSqK = dot(toEyeK, toEyeK);
+        float3 toEye = toEyeK * rsqrt(max(lenSqK, 0.0001));
+        float rim = 1.0 - saturate(dot(normal, toEye));
+        float3 rimLight = RimColor * (rim * rim * RimStrength);
+        finalLight += rimLight;
+        rimAdd = rimLight * 0.3; // dark armour textures still get a visible edge
+    }
+
+    float3 finalColor = texColor.rgb * finalLight + rimAdd;
     finalColor = lerp(finalColor, float3(0, 0, 0), isDebugPixel);
     finalColor = ApplyWorldFog(finalColor, input.WorldPos);
 

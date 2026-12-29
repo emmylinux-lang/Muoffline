@@ -102,6 +102,8 @@ namespace Client.Main.Objects
                     return;
 
                 int primitiveCount = indexBuffer.IndexCount / 3;
+                if (TryQueueMergedActorShadow(mesh, vertexBuffer, indexBuffer, _boneTextures?[mesh], shadowWorld, shadowOpacity, primitiveCount))
+                    return;
 
                 var prevBlendState = GraphicsDevice.BlendState;
                 var prevDepthState = GraphicsDevice.DepthStencilState;

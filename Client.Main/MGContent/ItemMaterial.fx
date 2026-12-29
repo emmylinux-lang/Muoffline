@@ -58,6 +58,8 @@ float ShadowBias = 0.0015;
 float ShadowNormalBias = 0.0025;
 float ShadowsEnabled = 0.0; // OpenGL compatible: use 0.0/1.0 instead of bool
 float ShadowStrength = 0.5;
+float RimStrength = 0.0;
+float3 RimColor = float3(0.6, 0.7, 0.85);
 
 struct VertexShaderInput
 {
@@ -454,6 +456,13 @@ float4 MainPS(VertexShaderOutput input) : COLOR
         float shadowTerm = SampleShadow(input.WorldPosition, normal);
         float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
         color.rgb *= shadowMix;
+
+        if (RimStrength > 0.001)
+        {
+            float rim = 1.0 - saturate(dot(normal, viewDir));
+            float3 rimLight = RimColor * (rim * rim * RimStrength);
+            color.rgb += color.rgb * rimLight + rimLight * 0.3;
+        }
 
         color.rgb = ApplyWorldFog(color.rgb, input.WorldPosition);
         return color;

@@ -22,6 +22,55 @@ namespace Client.Main.Content
         private readonly ConcurrentDictionary<string, Lazy<Task<TextureData>>> _textureTasks = new();
         private readonly ConcurrentDictionary<string, ClientTexture> _textures = new();
 
+        // Remastered world textures (Assets/Remaster/<folder>/<name>.webp), used instead of the Data file of the same name.
+        private static readonly Lazy<Dictionary<string, string>> _remasterResources = new(() =>
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in typeof(TextureLoader).Assembly.GetManifestResourceNames())
+            {
+                string normalizedName = name.Replace('\\', '/');
+                if (!normalizedName.StartsWith("Remaster/", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string key = RemasterKey(normalizedName["Remaster/".Length..]);
+                if (!string.IsNullOrEmpty(key))
+                    dict[key] = name;
+            }
+            return dict;
+        });
+
+        private static string RemasterKey(string path)
+        {
+            path = path.Replace('\\', '/');
+            string name = Path.GetFileNameWithoutExtension(path);
+            string folder = Path.GetFileName(Path.GetDirectoryName(path)?.Replace('\\', '/') ?? string.Empty);
+            return NormalizePathKey(string.IsNullOrEmpty(folder) ? name : folder + "/" + name);
+        }
+
+        private static readonly StraightWebPReader _remasterReader = new();
+
+        private static readonly Lazy<Dictionary<string, int[]>> _remasterSizes = new(() =>
+        {
+            string resourceName = typeof(TextureLoader).Assembly.GetManifestResourceNames()
+                .FirstOrDefault(n => string.Equals(n.Replace('\\', '/'), "Remaster/sizes.json", StringComparison.OrdinalIgnoreCase));
+            if (resourceName == null)
+                return new Dictionary<string, int[]>();
+
+            using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(resourceName);
+            if (stream == null)
+                return new Dictionary<string, int[]>();
+
+            var sizes = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int[]>>(stream) ?? new();
+            return sizes.ToDictionary(pair => NormalizePathKey(pair.Key), pair => pair.Value);
+        });
+
+        /// <summary>Size a texture is laid out at: the original's for a remastered texture, else its own.</summary>
+        public static Point LogicalSize(Texture2D texture) =>
+            texture?.Tag is Point size ? size : new Point(texture?.Width ?? 0, texture?.Height ?? 0);
+
         // Cache: Key -> Resolved Full Path (or empty if not found)
         private readonly ConcurrentDictionary<string, string> _pathResolutionCache = new();
 
@@ -61,6 +110,7 @@ namespace Client.Main.Content
             { ".jpg", new OZJReader() },
             { ".ozp", new OZPReader() },
             { ".png", new OZPReader() },
+            { ".webp", new WebPReader() },
             { ".ozd", new OZDReader() },
             { ".dds", new OZDReader() }
         };
@@ -213,6 +263,7 @@ namespace Client.Main.Content
             try
             {
                 // Note: path is relative here (e.g. "Interface/GF_logo.ozj")
+                path = path.Replace('\\', '/');
                 var dataPath = Path.Combine(Constants.DataPath, path);
                 string ext = Path.GetExtension(path)?.ToLowerInvariant();
 
@@ -222,15 +273,41 @@ namespace Client.Main.Content
                     return null;
                 }
 
-                string fullPath = FindTexturePath(dataPath, ext);
-                if (fullPath == null) return null;
+                TextureData data;
+                string fullPath = null;
+                bool isRemastered = false;
+                string remasterKey = RemasterKey(path);
+                if (Constants.REMASTERED_TEXTURES &&
+                    _remasterResources.Value.TryGetValue(remasterKey, out string remasterResource))
+                {
+                    using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(remasterResource);
+                    data = stream != null ? await _remasterReader.Load(stream).ConfigureAwait(false) : null;
+                    if (data != null &&
+                        _remasterSizes.Value.TryGetValue(remasterKey, out int[] logical) &&
+                        logical.Length == 2)
+                    {
+                        data.LogicalWidth = logical[0];
+                        data.LogicalHeight = logical[1];
+                    }
+                    fullPath = remasterResource;
+                    isRemastered = data != null;
+                }
+                else
+                {
+                    fullPath = FindTexturePath(dataPath, ext);
+                    if (fullPath == null) return null;
 
-                var data = await reader.Load(fullPath).ConfigureAwait(false);
+                    data = await reader.Load(fullPath).ConfigureAwait(false);
+                }
+
                 if (data == null)
                 {
                     if (_logger != null && _logger.IsEnabled(LogLevel.Debug)) _logFailedLoadData(_logger, fullPath, null);
                     return null;
                 }
+
+                BleedTransparentColor(data, path);
+                PrepareMipData(data, path, isRemastered);
 
                 var clientTexture = new ClientTexture
                 {
@@ -554,40 +631,22 @@ namespace Client.Main.Content
                 }
                 else
                 {
-                    int components = textureInfo.Components;
-                    if (components != 3 && components != 4)
+                    texture = CreateColorTexture(textureInfo, path);
+                    if (texture == null)
                     {
                         clientTexture.LoadFailed = true;
                         clientTexture.CompleteUpload(null);
-                        _logger?.LogDebug("Unsupported texture components: {Components} for texture {Path}", components, path);
                         return null;
                     }
+                }
 
-                    texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height);
-                    int pixelCount = texture.Width * texture.Height;
+                if (textureInfo.LogicalWidth > 0 && textureInfo.LogicalHeight > 0)
+                    texture.Tag = new Point(textureInfo.LogicalWidth, textureInfo.LogicalHeight);
 
-                    var pool = System.Buffers.ArrayPool<Color>.Shared;
-                    Color[] pixelData = pool.Rent(pixelCount);
-                    try
-                    {
-                        byte[] data = textureInfo.Data;
-                        for (int i = 0; i < pixelCount; i++)
-                        {
-                            int dataIndex = i * components;
-                            if (dataIndex + (components - 1) >= data.Length) break;
-
-                            byte r = data[dataIndex];
-                            byte g = data[dataIndex + 1];
-                            byte b = data[dataIndex + 2];
-                            byte a = components == 4 ? data[dataIndex + 3] : (byte)255;
-                            pixelData[i] = new Color(r, g, b, a);
-                        }
-                        texture.SetData(pixelData, 0, pixelCount);
-                    }
-                    finally
-                    {
-                        pool.Return(pixelData);
-                    }
+                if (textureInfo.MipDataGenerated)
+                {
+                    textureInfo.MipData = Array.Empty<byte[]>();
+                    textureInfo.MipDataGenerated = false;
                 }
 
                 if (countAgainstBudget)
@@ -756,6 +815,343 @@ namespace Client.Main.Content
                 throw new InvalidOperationException($"CPU decompression returned empty data for {textureInfo.Format} ({textureInfo.Width}x{textureInfo.Height}).");
 
             return decompressedData;
+        }
+
+        private Texture2D CreateColorTexture(TextureData textureInfo, string path)
+        {
+            int components = textureInfo.Components;
+            if (components != 3 && components != 4)
+            {
+                _logger?.LogDebug("Unsupported texture components: {Components} for texture {Path}", components, path);
+                return null;
+            }
+
+            byte[][] levels = textureInfo.MipData is { Length: > 0 } ? textureInfo.MipData : new[] { textureInfo.Data };
+            bool useMipMaps = IsPowerOfTwo(textureInfo.Width) &&
+                              IsPowerOfTwo(textureInfo.Height) &&
+                              HasCompleteMipChain(textureInfo.Width, textureInfo.Height, levels.Length);
+
+            if (useMipMaps)
+            {
+                Texture2D mipTexture = TryUploadColorLevels(textureInfo.Width, textureInfo.Height, components, levels, useMipMaps: true, path);
+                if (mipTexture != null)
+                    return mipTexture;
+            }
+
+            return TryUploadColorLevels(textureInfo.Width, textureInfo.Height, components, levels, useMipMaps: false, path);
+        }
+
+        private Texture2D TryUploadColorLevels(int width, int height, int components, byte[][] levels, bool useMipMaps, string path)
+        {
+            Texture2D texture = null;
+            try
+            {
+                texture = new Texture2D(_graphicsDevice, width, height, useMipMaps, SurfaceFormat.Color);
+                int levelWidth = width;
+                int levelHeight = height;
+                int uploadLevels = useMipMaps ? levels.Length : 1;
+
+                for (int level = 0; level < uploadLevels; level++)
+                {
+                    byte[] levelData = levels[level];
+                    int pixelCount = checked(levelWidth * levelHeight);
+                    int requiredBytes = checked(pixelCount * components);
+                    if (levelData == null || levelData.Length < requiredBytes)
+                    {
+                        texture.Dispose();
+                        return null;
+                    }
+
+                    if (components == 4)
+                        texture.SetData(level, null, levelData, 0, requiredBytes);
+                    else
+                        UploadRgbLevel(texture, level, levelData, pixelCount);
+
+                    levelWidth = Math.Max(1, levelWidth / 2);
+                    levelHeight = Math.Max(1, levelHeight / 2);
+                }
+
+                return texture;
+            }
+            catch (Exception ex)
+            {
+                texture?.Dispose();
+                if (useMipMaps)
+                {
+                    _logger?.LogDebug(ex, "Mipmapped upload failed for {Path}; falling back to single mip level.", path);
+                    return null;
+                }
+                throw;
+            }
+        }
+
+        private static void UploadRgbLevel(Texture2D texture, int level, byte[] data, int pixelCount)
+        {
+            var pool = System.Buffers.ArrayPool<Color>.Shared;
+            Color[] pixels = pool.Rent(pixelCount);
+            try
+            {
+                for (int i = 0; i < pixelCount; i++)
+                {
+                    int src = i * 3;
+                    pixels[i] = new Color(data[src], data[src + 1], data[src + 2], (byte)255);
+                }
+                texture.SetData(level, null, pixels, 0, pixelCount);
+            }
+            finally
+            {
+                pool.Return(pixels);
+            }
+        }
+
+        private static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
+
+        private static bool HasCompleteMipChain(int width, int height, int mipCount) =>
+            mipCount > 1 && mipCount == GetExpectedMipCount(width, height);
+
+        private static int GetExpectedMipCount(int width, int height)
+        {
+            int count = 1;
+            while (width > 1 || height > 1)
+            {
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                count++;
+            }
+            return count;
+        }
+
+        private static bool ContainsPathSegment(string normalizedPath, string segment) =>
+            normalizedPath.StartsWith(segment + "/", StringComparison.Ordinal) ||
+            normalizedPath.Contains("/" + segment + "/", StringComparison.Ordinal);
+
+        private static void BleedTransparentColor(TextureData textureInfo, string path)
+        {
+            if (textureInfo == null || textureInfo.IsCompressed || textureInfo.Components != 4 ||
+                textureInfo.Data == null || textureInfo.Width < 2 || textureInfo.Height < 2)
+            {
+                return;
+            }
+
+            string normalized = NormalizePathKey(path);
+            if (string.IsNullOrEmpty(normalized) || ContainsPathSegment(normalized, "interface"))
+                return;
+
+            byte[] px = textureInfo.Data;
+            int w = textureInfo.Width, h = textureInfo.Height, count = w * h;
+            if (px.Length < count * 4)
+                return;
+
+            const byte VisibleAlpha = 32;
+            var known = new bool[count];
+            int unknown = 0;
+            for (int i = 0; i < count; i++)
+            {
+                known[i] = px[i * 4 + 3] >= VisibleAlpha;
+                if (!known[i])
+                    unknown++;
+            }
+
+            if (unknown == 0 || unknown == count)
+                return;
+
+            var frontier = new List<int>();
+            var colors = new List<int>();
+            for (int ring = 0; ring < 16 && unknown > 0; ring++)
+            {
+                frontier.Clear();
+                colors.Clear();
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = y * w + x;
+                        if (known[i])
+                            continue;
+
+                        int r = 0, g = 0, b = 0, n = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                        {
+                            int ny = y + dy;
+                            if ((uint)ny >= (uint)h)
+                                continue;
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int nx = x + dx;
+                                if ((uint)nx >= (uint)w)
+                                    continue;
+                                int j = ny * w + nx;
+                                if (!known[j])
+                                    continue;
+                                r += px[j * 4];
+                                g += px[j * 4 + 1];
+                                b += px[j * 4 + 2];
+                                n++;
+                            }
+                        }
+
+                        if (n == 0)
+                            continue;
+                        frontier.Add(i);
+                        colors.Add(((r / n) << 16) | ((g / n) << 8) | (b / n));
+                    }
+                }
+
+                if (frontier.Count == 0)
+                    break;
+
+                for (int k = 0; k < frontier.Count; k++)
+                {
+                    int i = frontier[k], c = colors[k];
+                    px[i * 4] = (byte)(c >> 16);
+                    px[i * 4 + 1] = (byte)(c >> 8);
+                    px[i * 4 + 2] = (byte)c;
+                    known[i] = true;
+                }
+                unknown -= frontier.Count;
+            }
+        }
+
+        private static void PrepareMipData(TextureData textureInfo, string path, bool isRemastered)
+        {
+            if (textureInfo == null || textureInfo.IsCompressed ||
+                textureInfo.MipData is { Length: > 0 } ||
+                !ShouldGenerateMipMaps(path, textureInfo, isRemastered))
+            {
+                return;
+            }
+
+            textureInfo.MipData = GenerateMipChain(
+                textureInfo.Data,
+                textureInfo.Width,
+                textureInfo.Height,
+                textureInfo.Components);
+            textureInfo.MipDataGenerated = textureInfo.MipData.Length > 1;
+        }
+
+        private static bool ShouldGenerateMipMaps(string path, TextureData textureInfo, bool isRemastered)
+        {
+            if (textureInfo == null || textureInfo.IsCompressed ||
+                (textureInfo.Width <= 1 && textureInfo.Height <= 1) ||
+                textureInfo.Components is not (3 or 4) ||
+                textureInfo.Data == null)
+            {
+                return false;
+            }
+
+            // Restrict runtime mip chains to power-of-two textures for full OpenGL ES / Metal safety.
+            if (!IsPowerOfTwo(textureInfo.Width) || !IsPowerOfTwo(textureInfo.Height))
+                return false;
+
+            if (!Constants.HIGH_QUALITY_TEXTURES && !isRemastered)
+                return false;
+
+            string normalized = NormalizePathKey(path);
+            if (string.IsNullOrEmpty(normalized))
+                return false;
+
+            return !ContainsPathSegment(normalized, "interface") &&
+                   !ContainsPathSegment(normalized, "ui") &&
+                   !ContainsPathSegment(normalized, "font") &&
+                   !ContainsPathSegment(normalized, "fonts") &&
+                   !ContainsPathSegment(normalized, "cursor");
+        }
+
+        private static byte[][] GenerateMipChain(byte[] baseData, int width, int height, int components)
+        {
+            int baseBytes = checked(width * height * components);
+            if (baseData == null || baseData.Length < baseBytes)
+                return Array.Empty<byte[]>();
+
+            int expectedLevels = GetExpectedMipCount(width, height);
+            var levels = new byte[expectedLevels][];
+            levels[0] = baseData;
+
+            byte[] source = baseData;
+            int sourceWidth = width;
+            int sourceHeight = height;
+
+            for (int level = 1; level < expectedLevels; level++)
+            {
+                int targetWidth = Math.Max(1, sourceWidth / 2);
+                int targetHeight = Math.Max(1, sourceHeight / 2);
+                byte[] target = new byte[checked(targetWidth * targetHeight * components)];
+
+                DownsampleMip(source, sourceWidth, sourceHeight, target, targetWidth, targetHeight, components);
+
+                levels[level] = target;
+                source = target;
+                sourceWidth = targetWidth;
+                sourceHeight = targetHeight;
+            }
+
+            return levels;
+        }
+
+        private static void DownsampleMip(
+            byte[] source,
+            int sourceWidth,
+            int sourceHeight,
+            byte[] target,
+            int targetWidth,
+            int targetHeight,
+            int components)
+        {
+            for (int y = 0; y < targetHeight; y++)
+            {
+                int y0 = Math.Min(sourceHeight - 1, y * 2);
+                int y1 = Math.Min(sourceHeight - 1, y0 + 1);
+
+                for (int x = 0; x < targetWidth; x++)
+                {
+                    int x0 = Math.Min(sourceWidth - 1, x * 2);
+                    int x1 = Math.Min(sourceWidth - 1, x0 + 1);
+
+                    int i00 = (y0 * sourceWidth + x0) * components;
+                    int i10 = (y0 * sourceWidth + x1) * components;
+                    int i01 = (y1 * sourceWidth + x0) * components;
+                    int i11 = (y1 * sourceWidth + x1) * components;
+                    int dst = (y * targetWidth + x) * components;
+
+                    if (components == 3)
+                    {
+                        for (int channel = 0; channel < 3; channel++)
+                        {
+                            int sum = source[i00 + channel] + source[i10 + channel] +
+                                      source[i01 + channel] + source[i11 + channel];
+                            target[dst + channel] = (byte)((sum + 2) / 4);
+                        }
+                        continue;
+                    }
+
+                    int a00 = source[i00 + 3];
+                    int a10 = source[i10 + 3];
+                    int a01 = source[i01 + 3];
+                    int a11 = source[i11 + 3];
+                    int alphaSum = a00 + a10 + a01 + a11;
+
+                    target[dst + 3] = (byte)((alphaSum + 2) / 4);
+                    if (alphaSum == 0)
+                    {
+                        for (int channel = 0; channel < 3; channel++)
+                        {
+                            int sum = source[i00 + channel] + source[i10 + channel] +
+                                      source[i01 + channel] + source[i11 + channel];
+                            target[dst + channel] = (byte)((sum + 2) / 4);
+                        }
+                        continue;
+                    }
+
+                    for (int channel = 0; channel < 3; channel++)
+                    {
+                        int weighted = source[i00 + channel] * a00 +
+                                       source[i10 + channel] * a10 +
+                                       source[i01 + channel] * a01 +
+                                       source[i11 + channel] * a11;
+                        target[dst + channel] = (byte)((weighted + alphaSum / 2) / alphaSum);
+                    }
+                }
+            }
         }
 
         private ClientTexture TouchAndReturn(ClientTexture texture)

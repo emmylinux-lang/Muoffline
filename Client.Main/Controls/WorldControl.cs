@@ -856,9 +856,17 @@ namespace Client.Main.Controls
             // Draws
             ModelObject.ResetDeferredMeshFrameMetrics();
             Graphics.GroundShadowMask.BeginFrame();
-            DrawListWithSpriteBatchGrouping(_solidBehind, DepthStateDefault, time);
-            DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
-            DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
+            ModelObject.BeginActorShadowBatch();
+            try
+            {
+                DrawListWithSpriteBatchGrouping(_solidBehind, DepthStateDefault, time);
+                DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
+                DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
+            }
+            finally
+            {
+                ModelObject.FlushActorShadowBatch(GraphicsDevice);
+            }
             if (Camera.Instance != null)
                 Graphics.GroundShadowMask.Render(GraphicsDevice, Camera.Instance.Target);
 

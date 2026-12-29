@@ -743,6 +743,7 @@ namespace Client.Main.Objects
                     effect.Parameters["EyePosition"]?.SetValue(Camera.Instance.Position);
                     effect.Parameters["LightDirection"]?.SetValue(sunDir);
                     effect.Parameters["ShadowStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
+                    effect.Parameters["RimStrength"]?.SetValue(ResolveRimStrength());
 
                     // Set texture
                     effect.Parameters["DiffuseTexture"]?.SetValue(texture);

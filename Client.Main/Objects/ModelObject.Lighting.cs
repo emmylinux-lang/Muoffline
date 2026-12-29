@@ -44,6 +44,8 @@ namespace Client.Main.Objects
             effect.Parameters["TerrainDynamicIntensityScale"]?.SetValue(1.5f);
             effect.Parameters["AmbientLight"]?.SetValue(_ambientLightVector * SunCycleManager.AmbientMultiplier);
             effect.Parameters["DebugLightingAreas"]?.SetValue(Constants.DEBUG_LIGHTING_AREAS ? 1.0f : 0.0f);
+            effect.Parameters["RimStrength"]?.SetValue(ResolveRimStrength());
+            effect.Parameters["RimEyePosition"]?.SetValue(camera.Position);
 
             // Set terrain lighting (cached per draw pass)
             Vector3 worldTranslation = WorldPosition.Translation;
