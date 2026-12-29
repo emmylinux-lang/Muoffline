@@ -132,6 +132,8 @@ namespace Client.Main.Controls.UI.Game
         private Vector2 _mapTextureSize = Vector2.Zero; // Actual size of the loaded map texture
         private Rectangle _lastMapSourceRect;
         private bool _hasLastMapSourceRect;
+        private Vector4 _mapViewRectF; // (x, y, width, height) in texels for sub-pixel smooth zoom & pan
+        private bool _hasMapViewRect;
         private short _loadedWorldIndex = -1;
         private short _generatedWorldIndex = -1;
         private bool _isLoadingWorld;
@@ -139,11 +141,24 @@ namespace Client.Main.Controls.UI.Game
         // --- Mobile Docked State (cached strings avoid per-frame allocations) ---
         private bool _mobileDockedMode;
         private bool _isExpanded;
-        private bool _wasZoomInPressed;
-        private bool _wasZoomOutPressed;
         private bool _wasMapBodyPressed;
         private int? _mapBodyTouchId;
         private Vector2 _mapBodyPressVirtual;
+        private Vector2 _panLastVirtual;
+        private Vector2 _panOffsetTexels;
+        private Vector2 _panVelocityTexels;
+        private float _targetZoom = DEFAULT_MOBILE_ZOOM;
+        private bool _isPanning;
+        private bool _isPinching;
+        private bool _panMovedBeyondSlop;
+        private bool _gestureConsumedTap;
+        private int? _pinchTouchId0;
+        private int? _pinchTouchId1;
+        private float _pinchPrevDist;
+        private Vector2 _pinchPrevMid;
+        private bool _mouseDraggingMap;
+        private int _mousePrevScroll;
+        private bool _hasMousePrevScroll;
         private Vector2? _moveTargetTile;
         private float _targetPulseTime;
         private int _lastTileX = int.MinValue;
@@ -192,7 +207,6 @@ namespace Client.Main.Controls.UI.Game
         public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize, bool expanded)
         {
             Vector2 viewSize = virtualSize.ToVector2();
-            float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
 
             Rectangle headerRect = Mobile.MobileHudMetrics.RefRect(
                 viewSize,
@@ -213,14 +227,9 @@ namespace Client.Main.Controls.UI.Game
             int mapY = headerRect.Bottom + gapY;
             var mapRect = new Rectangle(mapX, mapY, mapW, mapH);
 
-            int zoomH = Math.Max(20, (int)MathF.Round(viewSize.Y * (Mobile.MobileHudMetrics.MiniMapZoomBtnRefSize / Mobile.MobileHudMetrics.HudReferenceHeight)));
-            int zoomW = Math.Max(20, (int)MathF.Round(zoomH * y2x));
-            int insetY = Math.Max(2, (int)MathF.Round(viewSize.Y * (Mobile.MobileHudMetrics.MiniMapZoomBtnRefInset / Mobile.MobileHudMetrics.HudReferenceHeight)));
-            int insetX = Math.Max(2, (int)MathF.Round(insetY * y2x));
-
-            // Tuck - and + buttons cleanly along the upper corners beside the circle rim.
-            var zoomOutRect = new Rectangle(mapRect.X + insetX, mapRect.Y + insetY, zoomW, zoomH);
-            var zoomInRect = new Rectangle(mapRect.Right - insetX - zoomW, mapRect.Y + insetY, zoomW, zoomH);
+            // Zoom buttons hidden; pinch-to-zoom is handled directly inside the map circle.
+            var zoomOutRect = Rectangle.Empty;
+            var zoomInRect = Rectangle.Empty;
 
             Rectangle bounds = Rectangle.Union(headerRect, mapRect);
             return new MobileDockedLayout(bounds, headerRect, mapRect, zoomOutRect, zoomInRect, frameBorder: 1, headerRect.Height);
@@ -241,6 +250,9 @@ namespace Client.Main.Controls.UI.Game
         {
             _mobileDockedMode = true;
             _currentZoom = DEFAULT_MOBILE_ZOOM;
+            _targetZoom = DEFAULT_MOBILE_ZOOM;
+            _panOffsetTexels = Vector2.Zero;
+            _panVelocityTexels = Vector2.Zero;
             Align = ControlAlign.None;
             Margin = Margin.Empty;
             AutoViewSize = false;
@@ -284,9 +296,6 @@ namespace Client.Main.Controls.UI.Game
                     return true;
                 if (!IsWarpDropdownOpen)
                 {
-                    if (layout.ZoomInRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)) ||
-                        layout.ZoomOutRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
-                        return true;
                     Vector2 c = new(layout.MapRect.X + layout.MapRect.Width * 0.5f, layout.MapRect.Y + layout.MapRect.Height * 0.5f);
                     return Mobile.MobileHudMetrics.ContainsEllipse(vPos, c, layout.MapRect.Width * 0.5f, layout.MapRect.Height * 0.5f);
                 }
@@ -359,6 +368,9 @@ namespace Client.Main.Controls.UI.Game
             _texMap = null;
             _mapTextureSize = Vector2.Zero;
             _hasLastMapSourceRect = false;
+            _hasMapViewRect = false;
+            _panOffsetTexels = Vector2.Zero;
+            _panVelocityTexels = Vector2.Zero;
         }
 
         private bool TryGenerateTerrainMiniMap()
@@ -615,12 +627,15 @@ namespace Client.Main.Controls.UI.Game
             if (_gameScene?.World != null && _gameScene.World.WorldIndex != _loadedWorldIndex && !_isLoadingWorld)
             {
                 _moveTargetTile = null;
+                _panOffsetTexels = Vector2.Zero;
+                _panVelocityTexels = Vector2.Zero;
                 _ = LoadContentForWorld(_gameScene.World.WorldIndex);
             }
 
             if (_mobileDockedMode)
             {
-                _targetPulseTime += (float)gameTime.ElapsedGameTime.TotalSeconds;
+                float dt = Math.Clamp((float)gameTime.ElapsedGameTime.TotalSeconds, 0.001f, 0.05f);
+                _targetPulseTime += dt;
                 if (_moveTargetTile.HasValue && _gameScene?.World is WalkableWorldControl wCheck && wCheck.Walker != null)
                 {
                     float curX = wCheck.Walker.Position.X / Constants.TERRAIN_SCALE;
@@ -640,7 +655,8 @@ namespace Client.Main.Controls.UI.Game
                     TryGenerateTerrainMiniMap();
                 }
 
-                HandleMobileZoomInput();
+                HandleMobileZoomInput(dt);
+                UpdateMobileMapPhysics(dt);
                 return;
             }
 
@@ -719,31 +735,227 @@ namespace Client.Main.Controls.UI.Game
             return Mobile.MobileHudMetrics.ContainsEllipse(vPos, center, mapRect.Width * 0.5f, mapRect.Height * 0.5f);
         }
 
-        private void HandleMobileZoomInput()
+        private static float ToPhysicalPinchDistance(Vector2 a, Vector2 b)
+        {
+            float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
+            float dx = (a.X - b.X) / y2x;
+            float dy = a.Y - b.Y;
+            return MathF.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static float ApplyRubberBandDelta(float current, float delta, float minVal, float maxVal, float viewSpan)
+        {
+            float next = current + delta;
+            if (minVal > maxVal)
+            {
+                float mid = (minVal + maxVal) * 0.5f;
+                float over = next - mid;
+                float limit = MathF.Max(30f, viewSpan * 0.28f);
+                return current + delta / (1f + MathF.Abs(over) / limit);
+            }
+
+            if (next < minVal && delta < 0f)
+            {
+                float over = minVal - current;
+                float limit = MathF.Max(30f, viewSpan * 0.30f);
+                float resist = 1f / (1f + MathF.Max(0f, over) / limit);
+                return current + delta * resist;
+            }
+
+            if (next > maxVal && delta > 0f)
+            {
+                float over = current - maxVal;
+                float limit = MathF.Max(30f, viewSpan * 0.30f);
+                float resist = 1f / (1f + MathF.Max(0f, over) / limit);
+                return current + delta * resist;
+            }
+
+            return next;
+        }
+
+        private static float ApplyElasticZoom(float rawZoom)
+        {
+            if (rawZoom < MIN_ZOOM)
+            {
+                float over = MIN_ZOOM - rawZoom;
+                float elastic = over / (1f + over / (MIN_ZOOM * 0.35f));
+                return MathF.Max(MIN_ZOOM * 0.72f, MIN_ZOOM - elastic);
+            }
+
+            if (rawZoom > MAX_ZOOM)
+            {
+                float over = rawZoom - MAX_ZOOM;
+                float elastic = over / (1f + over / (MAX_ZOOM * 0.35f));
+                return MathF.Min(MAX_ZOOM * 1.24f, MAX_ZOOM + elastic);
+            }
+
+            return rawZoom;
+        }
+
+        private bool TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out float viewW, out float viewH)
+        {
+            minPanX = maxPanX = minPanY = maxPanY = 0f;
+            viewW = viewH = 0f;
+
+            if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 ||
+                _gameScene?.World is not WalkableWorldControl walkable || walkable.Walker == null)
+            {
+                return false;
+            }
+
+            float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
+            float playerRelX = Math.Clamp(walkable.Walker.Position.X / mapWorldSize, 0f, 1f);
+            float playerRelY = Math.Clamp(walkable.Walker.Position.Y / mapWorldSize, 0f, 1f);
+            float playerTexX = playerRelY * _mapTextureSize.X;
+            float playerTexY = playerRelX * _mapTextureSize.Y;
+
+            float zoomSpan = _isExpanded ? _currentZoom * 1.15f : _currentZoom;
+            viewW = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.X, 1f, _texMap.Width);
+            viewH = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.Y, 1f, _texMap.Height);
+
+            float halfW = viewW * 0.5f;
+            float halfH = viewH * 0.5f;
+            float minCenterX = MathF.Min(halfW, _texMap.Width - halfW);
+            float maxCenterX = MathF.Max(halfW, _texMap.Width - halfW);
+            float minCenterY = MathF.Min(halfH, _texMap.Height - halfH);
+            float maxCenterY = MathF.Max(halfH, _texMap.Height - halfH);
+
+            minPanX = minCenterX - playerTexX;
+            maxPanX = maxCenterX - playerTexX;
+            minPanY = minCenterY - playerTexY;
+            maxPanY = maxCenterY - playerTexY;
+            return true;
+        }
+
+        private void ApplyPanDeltaWithBounce(Vector2 virtualDelta, Rectangle mapRect, float dt)
+        {
+            if (!TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out float viewW, out float viewH))
+                return;
+
+            float texPerVX = viewW / MathF.Max(1f, mapRect.Width);
+            float texPerVY = viewH / MathF.Max(1f, mapRect.Height);
+            float dx = -virtualDelta.X * texPerVX;
+            float dy = -virtualDelta.Y * texPerVY;
+
+            float prevX = _panOffsetTexels.X;
+            float prevY = _panOffsetTexels.Y;
+            _panOffsetTexels.X = ApplyRubberBandDelta(_panOffsetTexels.X, dx, minPanX, maxPanX, viewW);
+            _panOffsetTexels.Y = ApplyRubberBandDelta(_panOffsetTexels.Y, dy, minPanY, maxPanY, viewH);
+
+            if (dt > 0.0005f)
+            {
+                Vector2 instVel = new((_panOffsetTexels.X - prevX) / dt, (_panOffsetTexels.Y - prevY) / dt);
+                const float maxVel = 1800f;
+                float velLen = instVel.Length();
+                if (velLen > maxVel)
+                    instVel *= maxVel / velLen;
+                _panVelocityTexels = Vector2.Lerp(_panVelocityTexels, instVel, Math.Clamp(18f * dt, 0f, 1f));
+            }
+        }
+
+        private void UpdateMobileMapPhysics(float dt)
+        {
+            // Spring zoom cleanly back into [MIN_ZOOM, MAX_ZOOM] when not pinching.
+            if (!_isPinching)
+            {
+                float clampedTarget = Math.Clamp(_targetZoom, MIN_ZOOM, MAX_ZOOM);
+                _targetZoom = clampedTarget;
+                float zLerp = 1f - MathF.Exp(-14f * dt);
+                _currentZoom = MathHelper.Lerp(_currentZoom, clampedTarget, zLerp);
+                if (MathF.Abs(_currentZoom - clampedTarget) < 1f)
+                    _currentZoom = clampedTarget;
+            }
+
+            if (_isPanning || _isPinching)
+                return;
+
+            if (!TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out _, out _))
+            {
+                _panOffsetTexels = Vector2.Zero;
+                _panVelocityTexels = Vector2.Zero;
+                return;
+            }
+
+            if (!_isExpanded)
+            {
+                // Smoothly re-center on the player when the minimap is collapsed.
+                float centerLerp = 1f - MathF.Exp(-11f * dt);
+                _panOffsetTexels = Vector2.Lerp(_panOffsetTexels, Vector2.Zero, centerLerp);
+                _panVelocityTexels = Vector2.Zero;
+                if (_panOffsetTexels.LengthSquared() < 0.01f)
+                    _panOffsetTexels = Vector2.Zero;
+                return;
+            }
+
+            // Integrate inertial momentum (iOS UIScrollView-like exponential deceleration).
+            _panOffsetTexels += _panVelocityTexels * dt;
+            float decel = MathF.Exp(-4.6f * dt);
+            _panVelocityTexels *= decel;
+
+            // Rubber-band spring bounce back to valid map edges on both axes.
+            float clampedX = Math.Clamp(_panOffsetTexels.X, minPanX, maxPanX);
+            float clampedY = Math.Clamp(_panOffsetTexels.Y, minPanY, maxPanY);
+            float springLerp = 1f - MathF.Exp(-14f * dt);
+
+            if (MathF.Abs(_panOffsetTexels.X - clampedX) > 0.001f)
+            {
+                _panOffsetTexels.X = MathHelper.Lerp(_panOffsetTexels.X, clampedX, springLerp);
+                _panVelocityTexels.X *= MathF.Exp(-12f * dt);
+                if (MathF.Abs(_panOffsetTexels.X - clampedX) < 0.05f)
+                {
+                    _panOffsetTexels.X = clampedX;
+                    _panVelocityTexels.X = 0f;
+                }
+            }
+
+            if (MathF.Abs(_panOffsetTexels.Y - clampedY) > 0.001f)
+            {
+                _panOffsetTexels.Y = MathHelper.Lerp(_panOffsetTexels.Y, clampedY, springLerp);
+                _panVelocityTexels.Y *= MathF.Exp(-12f * dt);
+                if (MathF.Abs(_panOffsetTexels.Y - clampedY) < 0.05f)
+                {
+                    _panOffsetTexels.Y = clampedY;
+                    _panVelocityTexels.Y = 0f;
+                }
+            }
+
+            if (_panVelocityTexels.LengthSquared() < 0.25f)
+                _panVelocityTexels = Vector2.Zero;
+        }
+
+        private void HandleMobileZoomInput(float dt)
         {
             if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true || Mobile.MobileInputGuard.IsFrameConsumed)
             {
-                _wasZoomInPressed = false;
-                _wasZoomOutPressed = false;
                 _wasHeaderPressed = false;
                 _wasMapBodyPressed = false;
                 _mapBodyTouchId = null;
+                _isPanning = false;
+                _isPinching = false;
+                _pinchTouchId0 = null;
+                _pinchTouchId1 = null;
+                _mouseDraggingMap = false;
                 return;
             }
 
             MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded);
-            bool hitZoomIn = false;
-            bool hitZoomOut = false;
+            float tapSlop = MathF.Max(6f, UiScaler.VirtualSize.Y * (14f / Mobile.MobileHudMetrics.HudReferenceHeight));
+            float tapSlopSq = tapSlop * tapSlop;
+
             bool hitHeader = false;
-            bool hitMapBody = false;
             bool anyFreshOutside = false;
             int? headerTouchId = null;
-            int? bodyTouchId = null;
-            Vector2 bodyPressPos = _mapBodyPressVirtual;
+
+            int bodyTouchCount = 0;
+            int t0Id = -1, t1Id = -1;
+            Vector2 t0Pos = Vector2.Zero, t1Pos = Vector2.Zero;
+            bool trackedPanStillDown = false;
+            Vector2 trackedPanPos = _panLastVirtual;
 
             TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
             if (touches.Count > 0)
             {
+                _mouseDraggingMap = false;
                 for (int t = 0; t < touches.Count; t++)
                 {
                     TouchLocation touch = touches[t];
@@ -755,110 +967,296 @@ namespace Client.Main.Controls.UI.Game
                     Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
                     int px = (int)MathF.Round(vPos.X);
                     int py = (int)MathF.Round(vPos.Y);
-                    bool onZoomIn = !IsWarpDropdownOpen && layout.ZoomInRect.Contains(px, py);
-                    bool onZoomOut = !IsWarpDropdownOpen && layout.ZoomOutRect.Contains(px, py);
                     bool onHeader = layout.HeaderRect.Contains(px, py);
-                    bool onBody = !IsWarpDropdownOpen && !onZoomIn && !onZoomOut && IsInsideMapCircle(vPos, layout.MapRect);
+                    bool onBody = !IsWarpDropdownOpen && IsInsideMapCircle(vPos, layout.MapRect);
 
-                    if (onZoomIn) hitZoomIn = true;
-                    if (onZoomOut) hitZoomOut = true;
                     if (onHeader) { hitHeader = true; headerTouchId = touch.Id; }
-                    if (onBody)
+
+                    if (_isPinching && (_pinchTouchId0 == touch.Id || _pinchTouchId1 == touch.Id))
                     {
-                        hitMapBody = true;
-                        bodyTouchId = touch.Id;
-                        bodyPressPos = vPos;
+                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
+                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
+                        bodyTouchCount++;
                     }
-                    else if (_isExpanded && !onZoomIn && !onZoomOut && !onHeader && touch.State == TouchLocationState.Pressed)
+                    else if (_mapBodyTouchId == touch.Id)
+                    {
+                        trackedPanStillDown = true;
+                        trackedPanPos = vPos;
+                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
+                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
+                        bodyTouchCount++;
+                    }
+                    else if (onBody)
+                    {
+                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
+                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
+                        bodyTouchCount++;
+                    }
+                    else if (_isExpanded && !onHeader && touch.State == TouchLocationState.Pressed && !_isPinching && !_isPanning)
                     {
                         anyFreshOutside = true;
+                    }
+                }
+
+                // Multi-touch pinch-to-zoom + midpoint pan inside the circular map (works compact or expanded).
+                if (bodyTouchCount >= 2 && !IsWarpDropdownOpen)
+                {
+                    float pinchDist = MathF.Max(8f, ToPhysicalPinchDistance(t0Pos, t1Pos));
+                    Vector2 pinchMid = (t0Pos + t1Pos) * 0.5f;
+
+                    if (!_isPinching || _pinchTouchId0 != t0Id || _pinchTouchId1 != t1Id)
+                    {
+                        _isPinching = true;
+                        _isPanning = false;
+                        _gestureConsumedTap = true;
+                        _panMovedBeyondSlop = true;
+                        _panVelocityTexels = Vector2.Zero;
+                        _pinchTouchId0 = t0Id;
+                        _pinchTouchId1 = t1Id;
+                        _pinchPrevDist = pinchDist;
+                        _pinchPrevMid = pinchMid;
+                    }
+                    else
+                    {
+                        float ratio = _pinchPrevDist / pinchDist;
+                        float desiredZoom = ApplyElasticZoom(_currentZoom * ratio);
+                        _currentZoom = desiredZoom;
+                        _targetZoom = Math.Clamp(desiredZoom, MIN_ZOOM, MAX_ZOOM);
+
+                        Vector2 midDelta = pinchMid - _pinchPrevMid;
+                        if (midDelta.LengthSquared() > 0.01f && _isExpanded)
+                            ApplyPanDeltaWithBounce(midDelta, layout.MapRect, dt);
+
+                        _pinchPrevDist = pinchDist;
+                        _pinchPrevMid = pinchMid;
+                    }
+
+                    _wasMapBodyPressed = true;
+                    _mapBodyTouchId = t0Id;
+                    _panLastVirtual = t0Pos;
+                }
+                else
+                {
+                    if (_isPinching)
+                    {
+                        _isPinching = false;
+                        _pinchTouchId0 = null;
+                        _pinchTouchId1 = null;
+                        _panVelocityTexels = Vector2.Zero;
+                        _targetZoom = Math.Clamp(_currentZoom, MIN_ZOOM, MAX_ZOOM);
+                    }
+
+                    bool hitMapBody = bodyTouchCount == 1;
+                    if (hitMapBody)
+                    {
+                        Vector2 curPos = trackedPanStillDown ? trackedPanPos : t0Pos;
+                        int curId = trackedPanStillDown ? _mapBodyTouchId.Value : t0Id;
+
+                        if (!_wasMapBodyPressed)
+                        {
+                            _wasMapBodyPressed = true;
+                            _mapBodyTouchId = curId;
+                            _mapBodyPressVirtual = curPos;
+                            _panLastVirtual = curPos;
+                            _panMovedBeyondSlop = false;
+                            _gestureConsumedTap = false;
+                            _isPanning = false;
+                            // Stop active inertia immediately on finger touch (like iOS).
+                            _panVelocityTexels = Vector2.Zero;
+                        }
+                        else if (curId == _mapBodyTouchId)
+                        {
+                            Vector2 totalDelta = curPos - _mapBodyPressVirtual;
+                            if (!_panMovedBeyondSlop && totalDelta.LengthSquared() > tapSlopSq)
+                            {
+                                _panMovedBeyondSlop = true;
+                                _gestureConsumedTap = true;
+                                _isPanning = _isExpanded;
+                            }
+
+                            Vector2 stepDelta = curPos - _panLastVirtual;
+                            if (_isPanning && stepDelta.LengthSquared() > 0.001f)
+                            {
+                                ApplyPanDeltaWithBounce(stepDelta, layout.MapRect, dt);
+                            }
+                            _panLastVirtual = curPos;
+                        }
+                    }
+                    else if (_wasMapBodyPressed)
+                    {
+                        if (_mapBodyTouchId.HasValue)
+                            Mobile.MobileInputGuard.ConsumeTouchUntilRelease(_mapBodyTouchId.Value, Scene);
+                        else
+                            Mobile.MobileInputGuard.ConsumeFrame(Scene);
+
+                        if (!_gestureConsumedTap)
+                        {
+                            if (!_isExpanded)
+                            {
+                                _isExpanded = true;
+                            }
+                            else
+                            {
+                                TryAutoMoveFromMapTap(_mapBodyPressVirtual, layout.MapRect);
+                            }
+                        }
+
+                        _wasMapBodyPressed = false;
+                        _mapBodyTouchId = null;
+                        _isPanning = false;
+                        _gestureConsumedTap = false;
+                        _panMovedBeyondSlop = false;
                     }
                 }
             }
             else if (!Mobile.MobileInputGuard.IsMouseBlocked)
             {
                 MouseState mouse = Mouse.GetState();
+                Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
+                int px = (int)MathF.Round(vPos.X);
+                int py = (int)MathF.Round(vPos.Y);
+                bool onHeader = layout.HeaderRect.Contains(px, py);
+                bool onBody = !IsWarpDropdownOpen && IsInsideMapCircle(vPos, layout.MapRect);
+
+                // Desktop mouse-wheel zoom when hovering the circular map.
+                if (_hasMousePrevScroll && onBody)
+                {
+                    int scrollDelta = mouse.ScrollWheelValue - _mousePrevScroll;
+                    if (scrollDelta != 0)
+                    {
+                        float factor = MathF.Pow(1.12f, -scrollDelta / 120f);
+                        _targetZoom = Math.Clamp(_targetZoom * factor, MIN_ZOOM, MAX_ZOOM);
+                    }
+                }
+                _mousePrevScroll = mouse.ScrollWheelValue;
+                _hasMousePrevScroll = true;
+
                 if (mouse.LeftButton == ButtonState.Pressed)
                 {
-                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                    int px = (int)MathF.Round(vPos.X);
-                    int py = (int)MathF.Round(vPos.Y);
-                    bool onZoomIn = !IsWarpDropdownOpen && layout.ZoomInRect.Contains(px, py);
-                    bool onZoomOut = !IsWarpDropdownOpen && layout.ZoomOutRect.Contains(px, py);
-                    bool onHeader = layout.HeaderRect.Contains(px, py);
-                    bool onBody = !IsWarpDropdownOpen && !onZoomIn && !onZoomOut && IsInsideMapCircle(vPos, layout.MapRect);
-
-                    if (onZoomIn) hitZoomIn = true;
-                    if (onZoomOut) hitZoomOut = true;
-                    if (onHeader) hitHeader = true;
-                    if (onBody)
+                    if (onHeader && !_mouseDraggingMap)
                     {
-                        hitMapBody = true;
-                        bodyPressPos = vPos;
+                        hitHeader = true;
                     }
-                    else if (_isExpanded && !onZoomIn && !onZoomOut && !onHeader && !_wasMapBodyPressed && !_wasZoomInPressed && !_wasZoomOutPressed && !_wasHeaderPressed)
+                    else if (onBody || _mouseDraggingMap)
+                    {
+                        if (!_wasMapBodyPressed)
+                        {
+                            _wasMapBodyPressed = true;
+                            _mouseDraggingMap = true;
+                            _mapBodyPressVirtual = vPos;
+                            _panLastVirtual = vPos;
+                            _panMovedBeyondSlop = false;
+                            _gestureConsumedTap = false;
+                            _isPanning = false;
+                            _panVelocityTexels = Vector2.Zero;
+                        }
+                        else
+                        {
+                            Vector2 totalDelta = vPos - _mapBodyPressVirtual;
+                            if (!_panMovedBeyondSlop && totalDelta.LengthSquared() > tapSlopSq)
+                            {
+                                _panMovedBeyondSlop = true;
+                                _gestureConsumedTap = true;
+                                _isPanning = _isExpanded;
+                            }
+
+                            Vector2 stepDelta = vPos - _panLastVirtual;
+                            if (_isPanning && stepDelta.LengthSquared() > 0.001f)
+                            {
+                                ApplyPanDeltaWithBounce(stepDelta, layout.MapRect, dt);
+                            }
+                            _panLastVirtual = vPos;
+                        }
+                    }
+                    else if (_isExpanded && !_wasMapBodyPressed && !_wasHeaderPressed)
                     {
                         anyFreshOutside = true;
                     }
                 }
+                else if (_wasMapBodyPressed)
+                {
+                    Mobile.MobileInputGuard.ConsumeFrame(Scene);
+                    if (!_gestureConsumedTap)
+                    {
+                        if (!_isExpanded)
+                        {
+                            _isExpanded = true;
+                        }
+                        else
+                        {
+                            TryAutoMoveFromMapTap(_mapBodyPressVirtual, layout.MapRect);
+                        }
+                    }
+                    _wasMapBodyPressed = false;
+                    _mouseDraggingMap = false;
+                    _isPanning = false;
+                    _gestureConsumedTap = false;
+                    _panMovedBeyondSlop = false;
+                }
             }
 
-            if (anyFreshOutside && !hitMapBody && !hitZoomIn && !hitZoomOut && !hitHeader)
+            if (anyFreshOutside && !_wasMapBodyPressed && !hitHeader)
             {
                 _isExpanded = false;
+                _panVelocityTexels = Vector2.Zero;
             }
 
-            if (!hitZoomIn && _wasZoomInPressed)
-            {
-                _currentZoom = Math.Clamp(_currentZoom / ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
-                Mobile.MobileInputGuard.ConsumeFrame(Scene);
-            }
-            if (!hitZoomOut && _wasZoomOutPressed)
-            {
-                _currentZoom = Math.Clamp(_currentZoom * ZOOM_STEP_FACTOR, MIN_ZOOM, MAX_ZOOM);
-                Mobile.MobileInputGuard.ConsumeFrame(Scene);
-            }
             if (!hitHeader && _wasHeaderPressed)
             {
                 _isExpanded = false;
+                _panVelocityTexels = Vector2.Zero;
                 if (headerTouchId.HasValue)
                     Mobile.MobileInputGuard.ConsumeTouchUntilRelease(headerTouchId.Value, Scene);
                 else
                     Mobile.MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
                 HeaderPressed?.Invoke();
             }
-            if (!hitMapBody && _wasMapBodyPressed)
-            {
-                if (_mapBodyTouchId.HasValue)
-                    Mobile.MobileInputGuard.ConsumeTouchUntilRelease(_mapBodyTouchId.Value, Scene);
-                else
-                    Mobile.MobileInputGuard.ConsumeFrame(Scene);
 
-                if (!_isExpanded)
+            _wasHeaderPressed = hitHeader;
+        }
+
+        private static Vector2? FindNearestWalkableTile(WalkableWorldControl world, int startX, int startY, int maxRadius = 8)
+        {
+            var candidate = new Vector2(startX, startY);
+            if (world.IsWalkable(candidate))
+                return candidate;
+
+            float bestDistSq = float.MaxValue;
+            Vector2? best = null;
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                for (int dy = -r; dy <= r; dy++)
                 {
-                    // 1st tap inside the circular minimap: enlarge for easier tile selection.
-                    _isExpanded = true;
+                    for (int dx = -r; dx <= r; dx++)
+                    {
+                        if (Math.Abs(dx) != r && Math.Abs(dy) != r)
+                            continue;
+                        int nx = startX + dx;
+                        int ny = startY + dy;
+                        if (nx < 0 || ny < 0 || nx >= Constants.TERRAIN_SIZE || ny >= Constants.TERRAIN_SIZE)
+                            continue;
+                        var pt = new Vector2(nx, ny);
+                        if (!world.IsWalkable(pt))
+                            continue;
+                        float dSq = dx * dx + dy * dy;
+                        if (dSq < bestDistSq)
+                        {
+                            bestDistSq = dSq;
+                            best = pt;
+                        }
+                    }
                 }
-                else
-                {
-                    // 2nd tap inside the expanded minimap: auto-walk to the selected tile & mark it.
-                    TryAutoMoveFromMapTap(_mapBodyPressVirtual, layout.MapRect);
-                }
+                if (best.HasValue)
+                    return best;
             }
 
-            _wasZoomInPressed = hitZoomIn;
-            _wasZoomOutPressed = hitZoomOut;
-            _wasHeaderPressed = hitHeader;
-            _wasMapBodyPressed = hitMapBody;
-            _mapBodyTouchId = hitMapBody ? bodyTouchId : null;
-            if (hitMapBody)
-                _mapBodyPressVirtual = bodyPressPos;
+            return null;
         }
 
         private void TryAutoMoveFromMapTap(Vector2 virtualTapPos, Rectangle mapRect)
         {
-            if (!_hasLastMapSourceRect || _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f ||
-                _lastMapSourceRect.Width <= 0 || _lastMapSourceRect.Height <= 0 ||
+            if ((!_hasMapViewRect && !_hasLastMapSourceRect) ||
+                _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f ||
                 mapRect.Width <= 0 || mapRect.Height <= 0)
             {
                 return;
@@ -867,16 +1265,29 @@ namespace Client.Main.Controls.UI.Game
             if (_gameScene?.World is not WalkableWorldControl walkable || walkable.Walker == null)
                 return;
 
+            float vx = _hasMapViewRect ? _mapViewRectF.X : _lastMapSourceRect.X;
+            float vy = _hasMapViewRect ? _mapViewRectF.Y : _lastMapSourceRect.Y;
+            float vw = _hasMapViewRect ? _mapViewRectF.Z : _lastMapSourceRect.Width;
+            float vh = _hasMapViewRect ? _mapViewRectF.W : _lastMapSourceRect.Height;
+            if (vw <= 0f || vh <= 0f)
+                return;
+
             float rx = Math.Clamp((virtualTapPos.X - mapRect.X) / mapRect.Width, 0f, 1f);
             float ry = Math.Clamp((virtualTapPos.Y - mapRect.Y) / mapRect.Height, 0f, 1f);
-            float texU = _lastMapSourceRect.X + rx * _lastMapSourceRect.Width;
-            float texV = _lastMapSourceRect.Y + ry * _lastMapSourceRect.Height;
+            float texU = vx + rx * vw;
+            float texV = vy + ry * vh;
 
-            // Exact inverse of DrawMap: World Y -> Texture U, World X -> Texture V.
-            float tileX = Math.Clamp((texV / _mapTextureSize.Y) * Constants.TERRAIN_SIZE, 0f, Constants.TERRAIN_SIZE - 1);
-            float tileY = Math.Clamp((texU / _mapTextureSize.X) * Constants.TERRAIN_SIZE, 0f, Constants.TERRAIN_SIZE - 1);
+            // Exact inverse of DrawCircularMap: World Y -> Texture U, World X -> Texture V.
+            // MUST be integer tile coordinates because Pathfinding.FindPath compares exact Vector2 equality
+            // while stepping integer offsets from (int)Location.
+            int rawTileX = Math.Clamp((int)MathF.Round((texV / _mapTextureSize.Y) * Constants.TERRAIN_SIZE), 0, Constants.TERRAIN_SIZE - 1);
+            int rawTileY = Math.Clamp((int)MathF.Round((texU / _mapTextureSize.X) * Constants.TERRAIN_SIZE), 0, Constants.TERRAIN_SIZE - 1);
 
-            var target = new Vector2(tileX, tileY);
+            Vector2? walkableTarget = FindNearestWalkableTile(walkable, rawTileX, rawTileY, maxRadius: 8);
+            if (!walkableTarget.HasValue)
+                return;
+
+            Vector2 target = walkableTarget.Value;
             _moveTargetTile = target;
             walkable.Walker.MoveTo(target, sendToServer: true, usePathfinding: true);
         }
@@ -989,7 +1400,7 @@ namespace Client.Main.Controls.UI.Game
                     }
                 }
 
-                // Draw header text/arrow and +/- zoom buttons in native actual pixels for crisp Retina rendering.
+                // Draw header text/arrow in native actual pixels for crisp Retina rendering.
                 using (new SpriteBatchScope(
                     spriteBatch,
                     SpriteSortMode.Deferred,
@@ -1001,10 +1412,6 @@ namespace Client.Main.Controls.UI.Game
                     Matrix.Identity))
                 {
                     DrawMobileHeader(spriteBatch, in layout);
-                    if (!IsWarpDropdownOpen)
-                    {
-                        DrawMobileZoomButtons(spriteBatch, in layout);
-                    }
                 }
             }
             else
@@ -1085,7 +1492,7 @@ namespace Client.Main.Controls.UI.Game
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float outerR = half - 1.5f;
-            float thickness = size * 0.032f;
+            float thickness = size * 0.022f;
             float innerR = outerR - thickness;
 
             for (int y = 0; y < size; y++)
@@ -1262,10 +1669,10 @@ namespace Client.Main.Controls.UI.Game
             if (_cachedCircleRingTexture == null || _cachedCircleRingTexture.IsDisposed)
                 return;
 
-            // Highlight rim subtly when expanded (signals 2nd tap will auto-walk to target).
+            // Soft, balanced white rim matching potion slots and skill buttons.
             Color rimColor = _isExpanded
-                ? new Color(255, 224, 128, 240)
-                : new Color(205, 186, 138, 215);
+                ? new Color(242, 245, 250, 205)
+                : new Color(235, 238, 244, 155);
             spriteBatch.Draw(_cachedCircleRingTexture, mapRect, rimColor);
         }
 
@@ -1284,6 +1691,7 @@ namespace Client.Main.Controls.UI.Game
             if (!hasWorld)
             {
                 _hasLastMapSourceRect = false;
+                _hasMapViewRect = false;
                 tex = GraphicsManager.Instance?.Pixel;
                 if (tex == null)
                     return;
@@ -1296,18 +1704,25 @@ namespace Client.Main.Controls.UI.Game
                 float playerRelY = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f);
 
                 // World Y -> Texture U (horizontal), World X -> Texture V (vertical).
-                float sourceCenterX = playerRelY * _mapTextureSize.X;
-                float sourceCenterY = playerRelX * _mapTextureSize.Y;
+                float sourceCenterX = playerRelY * _mapTextureSize.X + _panOffsetTexels.X;
+                float sourceCenterY = playerRelX * _mapTextureSize.Y + _panOffsetTexels.Y;
 
-                // Keep square texel sampling for a true undistorted circular map.
+                // Keep square texel sampling for a true undistorted circular map (sub-pixel float precision).
                 float zoomSpan = _isExpanded ? _currentZoom * 1.15f : _currentZoom;
-                int sourceWidth = Math.Clamp((int)MathF.Round((zoomSpan / mapWorldSize) * _mapTextureSize.X), 1, tex.Width);
-                int sourceHeight = Math.Clamp((int)MathF.Round((zoomSpan / mapWorldSize) * _mapTextureSize.Y), 1, tex.Height);
+                float viewW = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.X, 1f, tex.Width);
+                float viewH = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.Y, 1f, tex.Height);
 
-                int srcX = Math.Clamp((int)MathF.Round(sourceCenterX - sourceWidth * 0.5f), 0, Math.Max(0, tex.Width - sourceWidth));
-                int srcY = Math.Clamp((int)MathF.Round(sourceCenterY - sourceHeight * 0.5f), 0, Math.Max(0, tex.Height - sourceHeight));
+                float srcXF = sourceCenterX - viewW * 0.5f;
+                float srcYF = sourceCenterY - viewH * 0.5f;
 
-                _lastMapSourceRect = new Rectangle(srcX, srcY, sourceWidth, sourceHeight);
+                _mapViewRectF = new Vector4(srcXF, srcYF, viewW, viewH);
+                _hasMapViewRect = true;
+
+                int intW = Math.Clamp((int)MathF.Round(viewW), 1, tex.Width);
+                int intH = Math.Clamp((int)MathF.Round(viewH), 1, tex.Height);
+                int intX = Math.Clamp((int)MathF.Round(srcXF), 0, Math.Max(0, tex.Width - intW));
+                int intY = Math.Clamp((int)MathF.Round(srcYF), 0, Math.Max(0, tex.Height - intH));
+                _lastMapSourceRect = new Rectangle(intX, intY, intW, intH);
                 _hasLastMapSourceRect = true;
             }
 
@@ -1335,10 +1750,10 @@ namespace Client.Main.Controls.UI.Game
             float u0 = 0f, v0 = 0f, u1 = 1f, v1 = 1f;
             if (hasWorld)
             {
-                u0 = _lastMapSourceRect.X / (float)tex.Width;
-                v0 = _lastMapSourceRect.Y / (float)tex.Height;
-                u1 = _lastMapSourceRect.Right / (float)tex.Width;
-                v1 = _lastMapSourceRect.Bottom / (float)tex.Height;
+                u0 = _mapViewRectF.X / tex.Width;
+                v0 = _mapViewRectF.Y / tex.Height;
+                u1 = (_mapViewRectF.X + _mapViewRectF.Z) / tex.Width;
+                v1 = (_mapViewRectF.Y + _mapViewRectF.W) / tex.Height;
             }
 
             float uMid = (u0 + u1) * 0.5f;
@@ -1390,16 +1805,22 @@ namespace Client.Main.Controls.UI.Game
         private bool TryProjectTileToMap(Vector2 tile, Rectangle destRect, out Vector2 screenPos)
         {
             screenPos = Vector2.Zero;
-            if (!_hasLastMapSourceRect || _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f ||
-                _lastMapSourceRect.Width <= 0 || _lastMapSourceRect.Height <= 0)
+            if ((!_hasMapViewRect && !_hasLastMapSourceRect) || _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f)
             {
                 return false;
             }
 
+            float vx = _hasMapViewRect ? _mapViewRectF.X : _lastMapSourceRect.X;
+            float vy = _hasMapViewRect ? _mapViewRectF.Y : _lastMapSourceRect.Y;
+            float vw = _hasMapViewRect ? _mapViewRectF.Z : _lastMapSourceRect.Width;
+            float vh = _hasMapViewRect ? _mapViewRectF.W : _lastMapSourceRect.Height;
+            if (vw <= 0f || vh <= 0f)
+                return false;
+
             float u = Math.Clamp(tile.Y / Constants.TERRAIN_SIZE, 0f, 1f) * _mapTextureSize.X;
             float v = Math.Clamp(tile.X / Constants.TERRAIN_SIZE, 0f, 1f) * _mapTextureSize.Y;
-            float rx = (u - _lastMapSourceRect.X) / _lastMapSourceRect.Width;
-            float ry = (v - _lastMapSourceRect.Y) / _lastMapSourceRect.Height;
+            float rx = (u - vx) / vw;
+            float ry = (v - vy) / vh;
             screenPos = new Vector2(destRect.X + rx * destRect.Width, destRect.Y + ry * destRect.Height);
 
             Vector2 c = new(destRect.X + destRect.Width * 0.5f, destRect.Y + destRect.Height * 0.5f);
@@ -1493,51 +1914,6 @@ namespace Client.Main.Controls.UI.Game
                     spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(targetPos.X - core * 0.5f), (int)MathF.Round(targetPos.Y - core * 0.5f), core, core), new Color(255, 235, 95));
                     spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(targetPos.X - 1.5f), (int)MathF.Round(targetPos.Y - 1.5f), 3, 3), new Color(255, 80, 80));
                 }
-            }
-        }
-
-        private void DrawMobileZoomButtons(SpriteBatch spriteBatch, in MobileDockedLayout layout)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null)
-                return;
-
-            DrawZoomButton(spriteBatch, pixel, UiScaler.ToActual(layout.ZoomOutRect), isPlus: false, _wasZoomOutPressed);
-            DrawZoomButton(spriteBatch, pixel, UiScaler.ToActual(layout.ZoomInRect), isPlus: true, _wasZoomInPressed);
-        }
-
-        private static void DrawZoomButton(SpriteBatch sb, Texture2D pixel, Rectangle rect, bool isPlus, bool pressed)
-        {
-            // Make zoom buttons physically square even on Stretch scaling.
-            int side = Math.Max(14, Math.Min(rect.Width, rect.Height));
-            var sq = new Rectangle(
-                rect.X + (rect.Width - side) / 2,
-                rect.Y + (rect.Height - side) / 2,
-                side,
-                side);
-
-            Color bg = pressed ? MobileTheme.ZoomBtnBgPressed : MobileTheme.ZoomBtnBg;
-            if (_cachedZoomBtnRoundedTexture != null)
-                sb.Draw(_cachedZoomBtnRoundedTexture, sq, bg);
-            else
-                sb.Draw(pixel, sq, bg);
-
-            if (_cachedZoomBtnBorderTexture != null)
-                sb.Draw(_cachedZoomBtnBorderTexture, sq, Mobile.MobileHudTheme.MinimapZoomBorder);
-
-            Color glyphColor = MobileTheme.ZoomBtnGlyph;
-            int barLen = Math.Max(8, (int)MathF.Round(side * 0.50f));
-            int barThick = Math.Max(2, (int)MathF.Round(side * 0.115f));
-            int cx = sq.X + sq.Width / 2;
-            int cy = sq.Y + sq.Height / 2;
-
-            // Horizontal bar (both - and +)
-            sb.Draw(pixel, new Rectangle(cx - barLen / 2, cy - barThick / 2, barLen, barThick), glyphColor);
-
-            // Vertical bar (+ only)
-            if (isPlus)
-            {
-                sb.Draw(pixel, new Rectangle(cx - barThick / 2, cy - barLen / 2, barThick, barLen), glyphColor);
             }
         }
 
@@ -1705,18 +2081,37 @@ namespace Client.Main.Controls.UI.Game
             var player = walkableWorld.Walker;
             Vector2 markerPos = new Vector2(destRect.Center.X, destRect.Center.Y);
 
-            // Project exact player position inside the clamped source rectangle (accurate near edges & full-map zoom).
-            if (_hasLastMapSourceRect && _texMap != null && _mapTextureSize.X > 0f && _mapTextureSize.Y > 0f &&
-                _lastMapSourceRect.Width > 0 && _lastMapSourceRect.Height > 0)
+            // Project exact player position inside the viewport (accurate during smooth pinch-zoom & pan).
+            if ((_hasMapViewRect || _hasLastMapSourceRect) && _texMap != null && _mapTextureSize.X > 0f && _mapTextureSize.Y > 0f)
             {
-                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-                float u = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f) * _mapTextureSize.X;
-                float v = Math.Clamp(player.Position.X / mapWorldSize, 0f, 1f) * _mapTextureSize.Y;
-                float rx = (u - _lastMapSourceRect.X) / _lastMapSourceRect.Width;
-                float ry = (v - _lastMapSourceRect.Y) / _lastMapSourceRect.Height;
-                markerPos = new Vector2(
-                    destRect.X + Math.Clamp(rx, 0f, 1f) * destRect.Width,
-                    destRect.Y + Math.Clamp(ry, 0f, 1f) * destRect.Height);
+                float vx = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.X : _lastMapSourceRect.X;
+                float vy = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.Y : _lastMapSourceRect.Y;
+                float vw = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.Z : _lastMapSourceRect.Width;
+                float vh = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.W : _lastMapSourceRect.Height;
+                if (vw > 0f && vh > 0f)
+                {
+                    float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
+                    float u = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f) * _mapTextureSize.X;
+                    float v = Math.Clamp(player.Position.X / mapWorldSize, 0f, 1f) * _mapTextureSize.Y;
+                    float rx = (u - vx) / vw;
+                    float ry = (v - vy) / vh;
+                    markerPos = new Vector2(
+                        destRect.X + rx * destRect.Width,
+                        destRect.Y + ry * destRect.Height);
+
+                    if (_mobileDockedMode)
+                    {
+                        Vector2 circleCenter = new(destRect.X + destRect.Width * 0.5f, destRect.Y + destRect.Height * 0.5f);
+                        if (!Mobile.MobileHudMetrics.ContainsEllipse(markerPos, circleCenter, destRect.Width * 0.46f, destRect.Height * 0.46f))
+                            return;
+                    }
+                    else
+                    {
+                        markerPos = new Vector2(
+                            destRect.X + Math.Clamp(rx, 0f, 1f) * destRect.Width,
+                            destRect.Y + Math.Clamp(ry, 0f, 1f) * destRect.Height);
+                    }
+                }
             }
 
             float mapRotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);

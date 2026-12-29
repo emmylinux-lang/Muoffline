@@ -416,10 +416,10 @@ namespace Client.Main.Controls.UI.Mobile
                 Math.Max(1, (int)MathF.Round(knobDiameter)),
                 Math.Max(1, (int)MathF.Round(knobDiameter)));
 
-            // Nearly transparent when idle so the world shows through; bright & glowing on all 4 sides when used.
+            // Subtle translucency when idle; gentle soft glow when actively used.
             float g = _activeGlowBlend;
-            float baseAlpha = MathHelper.Lerp(0.32f, 1.0f, g);
-            float knobAlpha = MathHelper.Lerp(0.36f, 1.0f, g);
+            float baseAlpha = MathHelper.Lerp(0.45f, 0.92f, g);
+            float knobAlpha = MathHelper.Lerp(0.50f, 0.96f, g);
 
             // Always draw joystick with LinearClamp + mipmaps in native actual pixels so rings and chevrons stay razor-sharp.
             using (new SpriteBatchScope(
@@ -434,9 +434,9 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 if (g > 0.01f && _cachedActiveGlowTexture != null)
                 {
-                    int pad = Math.Max(4, (int)MathF.Round(baseDiameter * 0.04f));
+                    int pad = Math.Max(3, (int)MathF.Round(baseDiameter * 0.025f));
                     var glowRect = new Rectangle(baseRect.X - pad, baseRect.Y - pad, baseRect.Width + pad * 2, baseRect.Height + pad * 2);
-                    sb.Draw(_cachedActiveGlowTexture, glowRect, Color.White * g);
+                    sb.Draw(_cachedActiveGlowTexture, glowRect, Color.White * (g * 0.48f));
                 }
 
                 sb.Draw(_cachedBaseTexture, baseRect, Color.White * baseAlpha);
@@ -469,10 +469,10 @@ namespace Client.Main.Controls.UI.Mobile
             var pixels = new Color[size * size];
             float half = (size - 1) * 0.5f;
             float ringR = half * 0.92f;
-            float haloSpan = size * 0.075f;
-            const float glowR = 255f;
-            const float glowG = 236f;
-            const float glowB = 165f;
+            float haloSpan = size * 0.055f;
+            const float glowR = 245f;
+            const float glowG = 238f;
+            const float glowB = 215f;
 
             for (int y = 0; y < size; y++)
             {
@@ -487,19 +487,19 @@ namespace Client.Main.Controls.UI.Mobile
                         continue;
                     }
 
-                    // Soft bright halo around all 4 sides of the circular border
+                    // Gentle soft halo around the circular border
                     float dRing = MathF.Abs(dist - ringR);
                     float ringHalo = Math.Clamp(1f - dRing / haloSpan, 0f, 1f);
                     ringHalo *= ringHalo;
 
-                    // Crisp glowing 4-way chevrons
+                    // Subtle glowing 4-way chevrons
                     float normX = dx / ringR;
                     float normY = dy / ringR;
                     float dChev = GetChevronDistance(normX, normY);
-                    float chevHalo = Math.Clamp(1f - dChev / 0.095f, 0f, 1f);
-                    chevHalo = chevHalo * chevHalo * 0.95f;
+                    float chevHalo = Math.Clamp(1f - dChev / 0.08f, 0f, 1f);
+                    chevHalo = chevHalo * chevHalo * 0.55f;
 
-                    float a = Math.Clamp(MathF.Max(ringHalo * 0.85f, chevHalo), 0f, 1f);
+                    float a = Math.Clamp(MathF.Max(ringHalo * 0.55f, chevHalo), 0f, 1f);
                     if (a <= 0.002f)
                     {
                         pixels[y * size + x] = Color.Transparent;

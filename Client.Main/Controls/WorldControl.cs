@@ -424,7 +424,7 @@ namespace Client.Main.Controls
             if (cam == null)
                 return;
 
-            Graphics.WorldFog.DistanceFogEnabled = Constants.DISTANCE_FOG_ENABLED;
+            Graphics.WorldFog.DistanceFogEnabled = Constants.DISTANCE_FOG_ENABLED && this is WalkableWorldControl;
             Graphics.WorldFog.DistanceColor = FogClearColor.ToVector3();
             Graphics.WorldFog.Height = HeightFog;
             Graphics.WorldFog.HeightBase = cam.Target.Z - 40f;

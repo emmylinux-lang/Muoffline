@@ -1743,10 +1743,9 @@ using Client.Main.Helpers;
             SpriteFont font = GraphicsManager.Instance.Font;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
 
-            bool joystickActive = _joystick?.IsActive == true;
             float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
 
-            // Left quick-slot bar (translucent when idle; brightens & glows when pressed or while using joystick)
+            // Left quick-slot bar
             for (int i = 0; i < 4; i++)
             {
                 Rectangle vSlotRect = layout.GetQuickSlot(i);
@@ -1761,9 +1760,6 @@ using Client.Main.Helpers;
                     side,
                     side);
                 bool quickPressed = _activeQuickTouchIds[i] != null;
-                bool lit = quickPressed || joystickActive || HighlightQuickSlotIndex == i;
-                float frameAlpha = lit ? 1.0f : 0.34f;
-                float contentAlpha = lit ? 1.0f : 0.56f;
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
                 bool isRealItemSlot = iconType == QuickSlotIconType.HealthPotion || iconType == QuickSlotIconType.ManaPotion;
@@ -1771,16 +1767,8 @@ using Client.Main.Helpers;
                 int count = _quickSlotCounts[i];
                 Color borderColor = HighlightQuickSlotIndex == i
                     ? new Color(110, 240, 145)
-                    : (lit && joystickActive && !quickPressed ? new Color(255, 236, 170) : GetQuickSlotBorderColor(iconType, count));
+                    : GetQuickSlotBorderColor(iconType, count);
                 Color fillTint = quickPressed ? new Color(220, 220, 220) : Color.White;
-
-                if (lit && pixel != null)
-                {
-                    // Soft glow around all 4 edges when active / joystick engaged
-                    var outerGlow = rect;
-                    outerGlow.Inflate(Math.Max(2, (int)MathF.Round(3f * scaleRef)), Math.Max(2, (int)MathF.Round(3f * scaleRef)));
-                    UiDrawHelper.DrawBorder(sb, outerGlow, new Color(255, 236, 165) * 0.55f, Math.Max(2, (int)MathF.Round(2f * scaleRef)));
-                }
 
                 bool modern = OrnateHudSkin.IsModernEnabled;
                 if (modern)
@@ -1792,13 +1780,13 @@ using Client.Main.Helpers;
                 }
                 else if (_cachedSlotFillTexture != null && _cachedSlotBorderTexture != null)
                 {
-                    sb.Draw(_cachedSlotFillTexture, rect, fillTint * frameAlpha);
-                    sb.Draw(_cachedSlotBorderTexture, rect, borderColor * frameAlpha);
+                    sb.Draw(_cachedSlotFillTexture, rect, fillTint);
+                    sb.Draw(_cachedSlotBorderTexture, rect, borderColor);
                 }
                 else if (pixel != null)
                 {
-                    sb.Draw(pixel, rect, (quickPressed ? BtnFillPressed : Color.Black * (140f / 255f)) * frameAlpha);
-                    UiDrawHelper.DrawBorder(sb, rect, borderColor * frameAlpha, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
+                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
+                    UiDrawHelper.DrawBorder(sb, rect, borderColor, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
                 }
 
                 if (count > 0 && (itemIcon != null || isRealItemSlot))
@@ -1821,11 +1809,11 @@ using Client.Main.Helpers;
                                 iconRect.Y + (iconRect.Height - dh) / 2,
                                 dw,
                                 dh);
-                            sb.Draw(itemIcon, fittedRect, Color.White * contentAlpha);
+                            sb.Draw(itemIcon, fittedRect, Color.White);
                         }
                         else
                         {
-                            sb.Draw(itemIcon, iconRect, Color.White * contentAlpha);
+                            sb.Draw(itemIcon, iconRect, Color.White);
                         }
                     }
 
@@ -1839,8 +1827,8 @@ using Client.Main.Helpers;
                         Vector2 countPos = new Vector2(
                             MathF.Round(rect.Right - countSize.X - padX),
                             MathF.Round(rect.Bottom - countSize.Y - padY));
-                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * (0.95f * contentAlpha), 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
-                        sb.DrawString(font, countText, countPos, IconColorPressed * contentAlpha, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                     }
                 }
                 else if (font != null)
@@ -1854,7 +1842,7 @@ using Client.Main.Helpers;
                         Vector2 textPos = new Vector2(
                             MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
                             MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f * scaleRef));
-                        sb.DrawString(font, plusLabel, textPos, PlusLabelColor * contentAlpha, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, plusLabel, textPos, PlusLabelColor, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
                     }
                     else
                     {
@@ -1869,7 +1857,7 @@ using Client.Main.Helpers;
                         Vector2 textPos = new Vector2(
                             MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
                             MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f));
-                        sb.DrawString(font, qLabel, textPos, IconColorNormal * contentAlpha, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, qLabel, textPos, IconColorNormal, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
                     }
                 }
             }
