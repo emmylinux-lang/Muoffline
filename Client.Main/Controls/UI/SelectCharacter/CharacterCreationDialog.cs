@@ -68,12 +68,12 @@ namespace Client.Main.Controls.UI.SelectCharacter
             Align = ControlAlign.None;
             X = 0;
             Y = 0;
+            CharCreateArt.Preload();
+            InitializeNameInput();
             ViewSize = UiScaler.VirtualSize;
             ControlSize = ViewSize;
             Interactive = true;
 
-            CharCreateArt.Preload();
-            InitializeNameInput();
             LayoutRects();
             BringToFront();
         }
@@ -192,11 +192,14 @@ namespace Client.Main.Controls.UI.SelectCharacter
                 Math.Max(S(70), _descFrameRect.Bottom - _nameInputRect.Bottom - S(30)));
 
             // Position TextBoxControl precisely inside _nameInputRect
-            _nameInput.X = _nameInputRect.X + S(10);
-            _nameInput.Y = _nameInputRect.Y + S(4);
-            _nameInput.ViewSize = new Point(Math.Max(80, _nameInputRect.Width - S(20)), Math.Max(26, _nameInputRect.Height - S(8)));
-            _nameInput.ControlSize = _nameInput.ViewSize;
-            _nameInput.FontSize = Math.Clamp(12f * _scale, 10f, 15f);
+            if (_nameInput != null)
+            {
+                _nameInput.X = _nameInputRect.X + S(10);
+                _nameInput.Y = _nameInputRect.Y + S(4);
+                _nameInput.ViewSize = new Point(Math.Max(80, _nameInputRect.Width - S(20)), Math.Max(26, _nameInputRect.Height - S(8)));
+                _nameInput.ControlSize = _nameInput.ViewSize;
+                _nameInput.FontSize = Math.Clamp(12f * _scale, 10f, 15f);
+            }
         }
 
         public override void Update(GameTime gameTime)
