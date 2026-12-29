@@ -43,6 +43,7 @@ namespace Client.Main.Objects.Player
         {
             RenderShadow = true;
             LinkParentAnimation = true;
+            AddItemEffect(new Objects.Effects.ItemLinkEffect());
 
             if (Constants.ENABLE_WEAPON_TRAIL)
             {

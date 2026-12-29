@@ -35,12 +35,16 @@ namespace Client.Main.Objects.Player
         Swim
     }
 
-    public class PlayerObject : WalkerObject
+    public class PlayerObject : WalkerObject, IEquippedCharacter
     {
         protected override bool RequiresPerFrameAnimation => IsMainWalker;
         private CharacterClassNumber _characterClass;
         // Cached gender flag – avoids evaluating gender every frame
         private bool _isFemale;
+        private float _extendStateTime;
+
+        public Objects.Effects.FullSetAuraEffect FullSetAura { get; private set; }
+        public bool AncientSetCompleteFromEquipment { get; internal set; }
 
         public PlayerMaskHelmObject HelmMask { get; private set; }
         public PlayerHelmObject Helm { get; private set; }
@@ -222,6 +226,16 @@ namespace Client.Main.Objects.Player
             _weaponBlur = new PlayerWeaponBlur(this);
             EquippedWings = new WingObject { LinkParentAnimation = true, Hidden = true };
             Vehicle = new VehicleObject { Hidden = true };
+
+            FullSetAura = new Objects.Effects.FullSetAuraEffect();
+            var nextGradeEffect = new Objects.Effects.ItemLinkEffect();
+            nextGradeEffect.CustomEmitter = effect =>
+            {
+                Objects.Effects.ItemLinkEffectEmitter.EmitNextGrade(effect, this);
+                Objects.Effects.ItemLinkEffectEmitter.EmitAncientSet(effect, this, ref _extendStateTime);
+            };
+            AddItemEffect(nextGradeEffect);
+            AddItemEffect(FullSetAura);
 
             Children.Add(HelmMask);
             Children.Add(Helm);
@@ -849,6 +863,8 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Helm.MaterialItemGroup = 7;
+                Helm.MaterialItemIndex = Appearance.HelmItemIndex;
                 Helm.ItemLevel = Appearance.HelmItemLevel;
                 Helm.IsExcellentItem = Appearance.HelmExcellent;
                 Helm.IsAncientItem = Appearance.HelmAncient;
@@ -856,6 +872,8 @@ namespace Client.Main.Objects.Player
             }
             else
             {
+                Helm.MaterialItemGroup = -1;
+                Helm.MaterialItemIndex = -1;
                 _helmItemEquipped = false;
             }
             // Armor
@@ -868,9 +886,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Armor.MaterialItemGroup = 8;
+                Armor.MaterialItemIndex = Appearance.ArmorItemIndex;
                 Armor.ItemLevel = Appearance.ArmorItemLevel;
                 Armor.IsExcellentItem = Appearance.ArmorExcellent;
                 Armor.IsAncientItem = Appearance.ArmorAncient;
+            }
+            else
+            {
+                Armor.MaterialItemGroup = -1;
+                Armor.MaterialItemIndex = -1;
             }
 
             // Pants
@@ -883,9 +908,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Pants.MaterialItemGroup = 9;
+                Pants.MaterialItemIndex = Appearance.PantsItemIndex;
                 Pants.ItemLevel = Appearance.PantsItemLevel;
                 Pants.IsExcellentItem = Appearance.PantsExcellent;
                 Pants.IsAncientItem = Appearance.PantsAncient;
+            }
+            else
+            {
+                Pants.MaterialItemGroup = -1;
+                Pants.MaterialItemIndex = -1;
             }
 
             // Gloves
@@ -904,9 +936,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Gloves.MaterialItemGroup = 10;
+                Gloves.MaterialItemIndex = Appearance.GlovesItemIndex;
                 Gloves.ItemLevel = Appearance.GlovesItemLevel;
                 Gloves.IsExcellentItem = Appearance.GlovesExcellent;
                 Gloves.IsAncientItem = Appearance.GlovesAncient;
+            }
+            else
+            {
+                Gloves.MaterialItemGroup = -1;
+                Gloves.MaterialItemIndex = -1;
             }
 
             // Boots
@@ -925,9 +964,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Boots.MaterialItemGroup = 11;
+                Boots.MaterialItemIndex = Appearance.BootsItemIndex;
                 Boots.ItemLevel = Appearance.BootsItemLevel;
                 Boots.IsExcellentItem = Appearance.BootsExcellent;
                 Boots.IsAncientItem = Appearance.BootsAncient;
+            }
+            else
+            {
+                Boots.MaterialItemGroup = -1;
+                Boots.MaterialItemIndex = -1;
             }
 
             // Wings
@@ -967,6 +1013,8 @@ namespace Client.Main.Objects.Player
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
                     Weapon1.ItemGroup = Appearance.LeftHandItemGroup;
+                    Weapon1.MaterialItemGroup = Appearance.LeftHandItemGroup;
+                    Weapon1.MaterialItemIndex = leftHandNumber;
                     SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
@@ -982,6 +1030,8 @@ namespace Client.Main.Objects.Player
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
                     Weapon1.ItemGroup = 0;
+                    Weapon1.MaterialItemGroup = -1;
+                    Weapon1.MaterialItemIndex = -1;
                     SetCachedPartModelPath(Weapon1, null);
                     ClearItemProperties(Weapon1);
                 }
@@ -991,6 +1041,8 @@ namespace Client.Main.Objects.Player
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
                 Weapon1.ItemGroup = 0;
+                Weapon1.MaterialItemGroup = -1;
+                Weapon1.MaterialItemIndex = -1;
                 SetCachedPartModelPath(Weapon1, null);
                 ClearItemProperties(Weapon1);
             }
@@ -1004,6 +1056,8 @@ namespace Client.Main.Objects.Player
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
                     Weapon2.ItemGroup = Appearance.RightHandItemGroup;
+                    Weapon2.MaterialItemGroup = Appearance.RightHandItemGroup;
+                    Weapon2.MaterialItemIndex = rightHandNumber;
                     SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
@@ -1019,6 +1073,8 @@ namespace Client.Main.Objects.Player
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
                     Weapon2.ItemGroup = 0;
+                    Weapon2.MaterialItemGroup = -1;
+                    Weapon2.MaterialItemIndex = -1;
                     SetCachedPartModelPath(Weapon2, null);
                     ClearItemProperties(Weapon2);
                 }
@@ -1028,6 +1084,8 @@ namespace Client.Main.Objects.Player
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
                 Weapon2.ItemGroup = 0;
+                Weapon2.MaterialItemGroup = -1;
+                Weapon2.MaterialItemIndex = -1;
                 SetCachedPartModelPath(Weapon2, null);
                 ClearItemProperties(Weapon2);
             }
@@ -1053,6 +1111,8 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Helm.MaterialItemGroup = 7;
+                Helm.MaterialItemIndex = (int)appearanceConfig.HelmItemIndex;
                 Helm.ItemLevel = appearanceConfig.HelmItemLevel;
                 Helm.IsExcellentItem = appearanceConfig.HelmExcellent;
                 Helm.IsAncientItem = appearanceConfig.HelmAncient;
@@ -1060,6 +1120,8 @@ namespace Client.Main.Objects.Player
             }
             else
             {
+                Helm.MaterialItemGroup = -1;
+                Helm.MaterialItemIndex = -1;
                 _helmItemEquipped = false;
             }
             // Armor
@@ -1078,9 +1140,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Armor.MaterialItemGroup = 8;
+                Armor.MaterialItemIndex = (int)appearanceConfig.ArmorItemIndex;
                 Armor.ItemLevel = appearanceConfig.ArmorItemLevel;
                 Armor.IsExcellentItem = appearanceConfig.ArmorExcellent;
                 Armor.IsAncientItem = appearanceConfig.ArmorAncient;
+            }
+            else
+            {
+                Armor.MaterialItemGroup = -1;
+                Armor.MaterialItemIndex = -1;
             }
 
             // Pants
@@ -1099,9 +1168,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Pants.MaterialItemGroup = 9;
+                Pants.MaterialItemIndex = (int)appearanceConfig.PantsItemIndex;
                 Pants.ItemLevel = appearanceConfig.PantsItemLevel;
                 Pants.IsExcellentItem = appearanceConfig.PantsExcellent;
                 Pants.IsAncientItem = appearanceConfig.PantsAncient;
+            }
+            else
+            {
+                Pants.MaterialItemGroup = -1;
+                Pants.MaterialItemIndex = -1;
             }
 
             // Gloves
@@ -1125,9 +1201,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Gloves.MaterialItemGroup = 10;
+                Gloves.MaterialItemIndex = (int)appearanceConfig.GlovesItemIndex;
                 Gloves.ItemLevel = appearanceConfig.GlovesItemLevel;
                 Gloves.IsExcellentItem = appearanceConfig.GlovesExcellent;
                 Gloves.IsAncientItem = appearanceConfig.GlovesAncient;
+            }
+            else
+            {
+                Gloves.MaterialItemGroup = -1;
+                Gloves.MaterialItemIndex = -1;
             }
 
             // Boots
@@ -1151,9 +1234,16 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Boots.MaterialItemGroup = 11;
+                Boots.MaterialItemIndex = (int)appearanceConfig.BootsItemIndex;
                 Boots.ItemLevel = appearanceConfig.BootsItemLevel;
                 Boots.IsExcellentItem = appearanceConfig.BootsExcellent;
                 Boots.IsAncientItem = appearanceConfig.BootsAncient;
+            }
+            else
+            {
+                Boots.MaterialItemGroup = -1;
+                Boots.MaterialItemIndex = -1;
             }
 
             // Wings
@@ -1190,6 +1280,8 @@ namespace Client.Main.Objects.Player
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
                     Weapon1.ItemGroup = appearanceConfig.LeftHandItemGroup;
+                    Weapon1.MaterialItemGroup = appearanceConfig.LeftHandItemGroup;
+                    Weapon1.MaterialItemIndex = appearanceConfig.LeftHandItemIndex;
                     SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
@@ -1205,6 +1297,8 @@ namespace Client.Main.Objects.Player
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
                     Weapon1.ItemGroup = 0;
+                    Weapon1.MaterialItemGroup = -1;
+                    Weapon1.MaterialItemIndex = -1;
                     SetCachedPartModelPath(Weapon1, null);
                     ClearItemProperties(Weapon1);
                 }
@@ -1214,6 +1308,8 @@ namespace Client.Main.Objects.Player
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
                 Weapon1.ItemGroup = 0;
+                Weapon1.MaterialItemGroup = -1;
+                Weapon1.MaterialItemIndex = -1;
                 SetCachedPartModelPath(Weapon1, null);
                 ClearItemProperties(Weapon1);
             }
@@ -1226,6 +1322,8 @@ namespace Client.Main.Objects.Player
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
                     Weapon2.ItemGroup = appearanceConfig.RightHandItemGroup;
+                    Weapon2.MaterialItemGroup = appearanceConfig.RightHandItemGroup;
+                    Weapon2.MaterialItemIndex = appearanceConfig.RightHandItemIndex;
                     SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
@@ -1241,6 +1339,8 @@ namespace Client.Main.Objects.Player
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
                     Weapon2.ItemGroup = 0;
+                    Weapon2.MaterialItemGroup = -1;
+                    Weapon2.MaterialItemIndex = -1;
                     SetCachedPartModelPath(Weapon2, null);
                     ClearItemProperties(Weapon2);
                 }
@@ -1250,6 +1350,8 @@ namespace Client.Main.Objects.Player
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
                 Weapon2.ItemGroup = 0;
+                Weapon2.MaterialItemGroup = -1;
+                Weapon2.MaterialItemIndex = -1;
                 SetCachedPartModelPath(Weapon2, null);
                 ClearItemProperties(Weapon2);
             }

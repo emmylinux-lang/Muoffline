@@ -302,8 +302,16 @@ namespace Client.Main.Controls
             }
 
             var objects = _visibleObjects;
-            for (int i = objects.Count - 1; i >= 0; i--)
-                objects[i].Update(time);
+            Client.Main.Objects.Effects.ItemEffectSystem.BeginUpdate();
+            try
+            {
+                for (int i = objects.Count - 1; i >= 0; i--)
+                    objects[i].Update(time);
+            }
+            finally
+            {
+                Client.Main.Objects.Effects.ItemEffectSystem.EndUpdate(time);
+            }
         }
 
         private Graphics.SceneBloom _worldGlow;
@@ -445,10 +453,22 @@ namespace Client.Main.Controls
 
             BeginWorldGlow();
             bool flushNameplates = false;
+            Client.Main.Objects.Effects.ItemEffectSystem.BeginDraw();
             try
             {
                 base.Draw(time);
                 RenderObjects(time);
+                try
+                {
+                    Client.Main.Objects.Effects.ItemEffectSystem.EndDraw();
+                    Client.Main.Objects.Effects.ItemLinkEffect.EndWorldBatch(GraphicsDevice);
+                    Client.Main.Objects.Effects.FullSetAuraEffect.EndWorldBatch(GraphicsDevice);
+                }
+                catch (Exception ex)
+                {
+                    MuGame.DiagnosticException?.Invoke("WorldControl.ItemEffectSystem", ex);
+                    _logger?.LogDebug(ex, "ItemEffectSystem batch draw failed.");
+                }
                 flushNameplates = true;
             }
             finally

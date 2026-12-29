@@ -541,6 +541,13 @@ namespace Client.Main.Objects
 
             base.Update(gameTime);
 
+            var itemEffects = _itemEffects;
+            if (itemEffects != null)
+            {
+                for (int i = 0; i < itemEffects.Count; i++)
+                    Objects.Effects.ItemEffectSystem.Update(itemEffects[i], gameTime);
+            }
+
             if (AllowLightingUpdates && !LinkParentAnimation && _contentLoaded)
             {
                 // Like old code: Check if lighting has changed significantly (for static objects)
@@ -618,6 +625,14 @@ namespace Client.Main.Objects
 
         public override void Dispose()
         {
+            if (_itemEffects != null)
+            {
+                for (int i = 0; i < _itemEffects.Count; i++)
+                    _itemEffects[i].Dispose();
+                _itemEffects.Clear();
+                _itemEffects = null;
+            }
+
             base.Dispose();
 
             Model = null;
@@ -681,6 +696,16 @@ namespace Client.Main.Objects
         public Vector2 TextureCoordinateOffset { get; set; } = Vector2.Zero;
         public virtual int MaterialItemGroup { get; set; } = -1;
         public int MaterialItemIndex { get; set; } = -1;
+
+        private List<Objects.Effects.ItemEffect> _itemEffects;
+        internal void AddItemEffect(Objects.Effects.ItemEffect effect)
+        {
+            if (effect == null)
+                return;
+            effect.Owner = this;
+            _itemEffects ??= new List<Objects.Effects.ItemEffect>(2);
+            _itemEffects.Add(effect);
+        }
 
         protected enum ItemOverlayMode
         {

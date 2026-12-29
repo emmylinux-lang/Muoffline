@@ -78,8 +78,27 @@ namespace Client.Main.Objects.Wings
                 }
 
                 itemIndex = value;
+                MaterialItemGroup = value >= 0 ? 12 : -1;
+                MaterialItemIndex = value;
                 _ = OnChangeIndex();
             }
+        }
+
+        internal void SpawnLightning(Vector3 localPos, float scale)
+        {
+            // Electric blue flare burst for Wing of Storm lightning strikes (MODEL_FENRIR_THUNDER).
+            if (World == null || Hidden || !Visible)
+                return;
+
+            var fx = new Objects.Effects.Flare01Effect
+            {
+                Position = Vector3.Transform(localPos, WorldPosition),
+                Scale = MathF.Max(0.4f, scale * 2.2f),
+                Light = new Vector3(0.45f, 0.65f, 1.0f)
+            };
+            fx.World = World;
+            World.Objects.Add(fx);
+            _ = fx.Load();
         }
 
         public WingObject()
@@ -93,6 +112,7 @@ namespace Client.Main.Objects.Wings
             Alpha = 1f;
             LinkParentAnimation = false;
             ParentBoneLink = DefaultWingBoneLink;
+            AddItemEffect(new Objects.Effects.ItemLinkEffect());
 
             int hash = GetHashCode();
             _flutterSeed1 = ((hash >> 0) & 0xFF) / 255f * TwoPi;

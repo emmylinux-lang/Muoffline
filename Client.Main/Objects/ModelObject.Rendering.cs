@@ -756,8 +756,14 @@ namespace Client.Main.Objects
                     if (IsExcellentItem)
                         itemOptions |= 0x10;
 
+                    // Tone down high-level GlowColor so +11..+15 gear keeps crisp metallic detail
+                    // instead of blowing out to flat white-yellow under ItemMaterial.fx brightness (up to 2.8x).
+                    float glowScale = ItemLevel >= 13 ? 0.42f
+                                    : ItemLevel >= 10 ? 0.54f
+                                    : ItemLevel >= 7 ? 0.72f
+                                    : 1.0f;
                     effect.Parameters["ItemOptions"]?.SetValue(itemOptions);
-                    effect.Parameters["GlowColor"]?.SetValue(GlowColor);
+                    effect.Parameters["GlowColor"]?.SetValue(GlowColor * glowScale);
                     effect.Parameters["Time"]?.SetValue(GetCachedTime());
                     effect.Parameters["IsAncient"]?.SetValue(IsAncientItem);
                     effect.Parameters["IsExcellent"]?.SetValue(IsExcellentItem);
@@ -1051,6 +1057,13 @@ namespace Client.Main.Objects
 
             DrawModel(true);    // RGBA / blend mesh
             base.DrawAfter(gameTime);
+
+            var itemEffects = _itemEffects;
+            if (itemEffects != null)
+            {
+                for (int i = 0; i < itemEffects.Count; i++)
+                    Objects.Effects.ItemEffectSystem.Draw(itemEffects[i]);
+            }
 
             gd.RasterizerState = prevCull;
         }
