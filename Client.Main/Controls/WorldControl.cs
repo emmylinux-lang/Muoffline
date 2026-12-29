@@ -337,8 +337,8 @@ namespace Client.Main.Controls
                 {
                     _worldGlow = new Graphics.SceneBloom
                     {
-                        Threshold = 0.72f,
-                        Knee = 0.30f,
+                        Threshold = 0.78f,
+                        Knee = 0.22f,
                         Sharpen = 0.25f,
                     };
                     ApplyWorldGrade(_worldGlow);
@@ -380,7 +380,7 @@ namespace Client.Main.Controls
                 return;
 
             var glow = WorldGlow;
-            glow.Intensity = Constants.ENABLE_WORLD_BLOOM ? 0.55f : 0f;
+            glow.Intensity = Constants.ENABLE_WORLD_BLOOM ? 0.42f : 0f;
             ApplyWorldGrade(glow);
 
             glow.AmbientOcclusion = null;

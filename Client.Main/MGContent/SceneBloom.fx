@@ -140,13 +140,14 @@ float4 Combine(float2 uv, bool sharpenScene, bool useAo)
         scene *= lerp(1.0, SAMPLE_AO(uv).r, AoStrength);
 
     float3 bloom = SAMPLE_BLOOM(uv).rgb * BloomTint * BloomIntensity;
-    float3 c = scene + bloom * (1.0 - saturate(scene) * 0.45);
+    float3 c = scene + bloom * (1.0 - saturate(scene) * 0.58);
     return float4(saturate(Grade(c) * LensFalloff(uv)), 1.0);
 }
 
-PS_SIG(CombinePS)       { return Combine(uv, true, true); }
-PS_SIG(CombineNoAoPS)   { return Combine(uv, true, false); }
-PS_SIG(CombineSimplePS) { return Combine(uv, false, false); }
+PS_SIG(CombinePS)          { return Combine(uv, true, true); }
+PS_SIG(CombineNoAoPS)      { return Combine(uv, true, false); }
+PS_SIG(CombineNoSharpenPS) { return Combine(uv, false, true); }
+PS_SIG(CombineSimplePS)    { return Combine(uv, false, false); }
 
 float SkyDepth()
 {
@@ -249,6 +250,7 @@ technique ExtractQuarter { pass P0 { PixelShader = compile BLOOM_PS ExtractQuart
 technique Blur { pass P0 { PixelShader = compile BLOOM_PS BlurPS(); } }
 technique Combine { pass P0 { PixelShader = compile BLOOM_PS CombinePS(); } }
 technique CombineNoAo { pass P0 { PixelShader = compile BLOOM_PS CombineNoAoPS(); } }
+technique CombineNoSharpen { pass P0 { PixelShader = compile BLOOM_PS CombineNoSharpenPS(); } }
 technique CombineSimple { pass P0 { PixelShader = compile BLOOM_PS CombineSimplePS(); } }
 technique Ssao { pass P0 { PixelShader = compile BLOOM_PS SsaoPS(); } }
 technique AoFilteredTemporal { pass P0 { PixelShader = compile BLOOM_PS AoFilteredTemporalPS(); } }

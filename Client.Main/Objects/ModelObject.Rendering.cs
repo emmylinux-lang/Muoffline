@@ -271,6 +271,7 @@ namespace Client.Main.Objects
             GraphicsManager.Instance.AlphaTestEffect3D.Projection = Camera.Instance.Projection;
             GraphicsManager.Instance.AlphaTestEffect3D.World = WorldPosition;
 
+            DrawArmorSetChromeUnderlay();
             DrawModel(false);   // solid pass
             base.Draw(gameTime);
 
@@ -503,7 +504,7 @@ namespace Client.Main.Objects
 
             for (int i = 0; i < meshCount; i++)
             {
-                if (IsHiddenMesh(i)) continue;
+                if (IsHiddenMesh(i) || IsSpecialItemOverlayOnlyMesh(i)) continue;
 
                 bool isBlend = IsBlendMesh(i);
                 bool isRGBA = _meshIsRGBA != null && i < _meshIsRGBA.Length && _meshIsRGBA[i];

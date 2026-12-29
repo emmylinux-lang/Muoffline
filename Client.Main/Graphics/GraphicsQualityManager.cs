@@ -217,6 +217,11 @@ namespace Client.Main.Graphics
             {
                 Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
             }
+
+            if (Controllers.GraphicsManager.Instance != null)
+            {
+                Controllers.GraphicsManager.Instance.IsFXAAEnabled = preset == GraphicsQualityPreset.High;
+            }
         }
 
         private static GraphicsAdapterInfo GetAdapterInfo(GraphicsAdapter adapter)
