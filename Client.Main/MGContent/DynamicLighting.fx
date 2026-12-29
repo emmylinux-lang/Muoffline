@@ -134,25 +134,25 @@ float3 CalculateTerrainLighting(float3 worldPos, float3 normal)
         float lightRadius = LightRadii[i];
         float lightIntensity = LightIntensities[i];
 
-        // Vector to light
+        // Vector to light (radius-normalized to avoid fp16 overflow in mediump shaders)
         float3 lightDir = lightPos - worldPos;
-        float distanceSquared = dot(lightDir, lightDir);
-        float radiusSquared = lightRadius * lightRadius;
+        float invRadius = 1.0 / max(lightRadius, 1.0);
+        float3 scaledDir = clamp(lightDir * invRadius, -16.0, 16.0);
+        float normalizedDist = dot(scaledDir, scaledDir);
 
         // Early skip if outside radius (branchless)
-        float inRange = step(distanceSquared, radiusSquared);
+        float inRange = step(normalizedDist, 1.0);
 
         // Smooth quadratic falloff (faster than linear, looks good)
-        float normalizedDist = distanceSquared / radiusSquared;
         float attenuation = saturate(1.0 - normalizedDist) * inRange;
 
         // Hemisphere check for terrain (light from above)
-        float vertical = saturate((lightPos.z - worldPos.z) * (1.0 / lightRadius));
+        float vertical = saturate(scaledDir.z);
         attenuation *= vertical;
 
         // Fast normalize using rsqrt
-        float invDistance = rsqrt(distanceSquared + 0.001);
-        lightDir *= invDistance;
+        float invNormDist = rsqrt(normalizedDist + 0.0001);
+        lightDir = scaledDir * invNormDist;
 
         // Simple diffuse
         float diffuse = saturate(dot(normal, lightDir));
@@ -178,27 +178,23 @@ float3 CalculateDynamicLighting(float3 worldPos, float3 normal)
         float lightRadius = LightRadii[i];
         float lightIntensity = LightIntensities[i];
 
-        // Single vector subtraction
+        // Scale by 1/lightRadius and clamp so dot(scaledDir, scaledDir) stays <= 768
+        // and never overflows fp16 (mediump float max = 65504) on iOS/OpenGL ES.
         float3 lightDir = lightPos - worldPos;
-        float distanceSquared = dot(lightDir, lightDir);
-
-        // Precompute radius squared once
-        float radiusSquared = lightRadius * lightRadius;
-
-        // Use rsqrt for fast inverse square root (GPU optimized)
-        float invDistance = rsqrt(distanceSquared + 0.001);
-        float distance = 1.0 / invDistance;
-
-        // Fast attenuation using inverse distance
-        float attenuation = 1.0 - (distance * (1.0 / lightRadius));
-        attenuation = saturate(attenuation);
+        float invRadius = 1.0 / max(lightRadius, 1.0);
+        float3 scaledDir = clamp(lightDir * invRadius, -16.0, 16.0);
+        float normDistSq = dot(scaledDir, scaledDir);
 
         // Skip light if outside radius using multiplication instead of branches
-        float inRange = step(distanceSquared, radiusSquared);
-        attenuation *= inRange;
+        float inRange = step(normDistSq, 1.0);
+
+        // Fast inverse distance in radius-normalized units
+        float invNormDist = rsqrt(normDistSq + 0.0001);
+        float normDist = min(normDistSq * invNormDist, 1.0);
+        float attenuation = saturate(1.0 - normDist) * inRange;
 
         // Normalize light direction using precomputed inverse distance
-        lightDir *= invDistance;
+        lightDir = scaledDir * invNormDist;
 
         // Simple diffuse with saturate (clamp to 0-1)
         float diffuse = saturate(dot(normal, lightDir));

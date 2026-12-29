@@ -19,13 +19,21 @@ float2 WorldFogFactors(float3 worldPos)
     float2 fog = float2(0.0, 0.0);
     if (FogEnabled > 0.0 || HeightFogDensity > 0.0)
     {
-        float dist = length(worldPos - FogCameraPosition);
-        fog.x = saturate((dist - FogStart) / max(FogEnd - FogStart, 1.0)) * FogEnabled;
+        // Scale to kilounits before length() so dot(delta, delta) never overflows fp16
+        // (mediump float max = 65504) in OpenGL ES pixel shaders on iOS when pixels are
+        // more than ~256 world units from the camera.
+        float3 deltaK = worldPos * 0.001 - FogCameraPosition * 0.001;
+        float distK = length(deltaK);
+        float fogStartK = FogStart * 0.001;
+        float fogEndK = FogEnd * 0.001;
+        fog.x = saturate((distK - fogStartK) / max(fogEndK - fogStartK, 0.001)) * FogEnabled;
         if (HeightFogDensity > 0.0)
         {
             float above = max(worldPos.z - HeightFogBase, 0.0);
+            float heightStartK = HeightFogStart * 0.001;
+            float heightRangeK = HeightFogRange * 0.001;
             fog.y = saturate(HeightFogDensity * exp2(-above * HeightFogFalloff) *
-                             saturate((dist - HeightFogStart) / max(HeightFogRange, 1.0)));
+                             saturate((distK - heightStartK) / max(heightRangeK, 0.001)));
         }
     }
     return fog;

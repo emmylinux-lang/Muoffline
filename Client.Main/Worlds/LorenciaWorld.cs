@@ -1,4 +1,4 @@
-﻿using Client.Main.Configuration;
+using Client.Main.Configuration;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
@@ -198,8 +198,8 @@ namespace Client.Main.Worlds
                 {
                     isInPubArea = true;
                     // Stop the current background music and play the pub music
-                    SoundController.Instance.StopBackgroundMusic();
-                    SoundController.Instance.PlayBackgroundMusic(pubMusicPath);
+                    SoundController.Instance?.StopBackgroundMusic();
+                    SoundController.Instance?.PlayBackgroundMusic(pubMusicPath);
                 }
             }
             else
@@ -209,8 +209,8 @@ namespace Client.Main.Worlds
                 {
                     isInPubArea = false;
                     // Stop the pub music and resume the default background music
-                    SoundController.Instance.StopBackgroundMusic();
-                    SoundController.Instance.PlayBackgroundMusic(BackgroundMusicPath);
+                    SoundController.Instance?.StopBackgroundMusic();
+                    SoundController.Instance?.PlayBackgroundMusic(BackgroundMusicPath);
                 }
             }
         }
