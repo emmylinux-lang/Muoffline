@@ -94,3 +94,9 @@
 /processor:EffectProcessor
 /processorParam:DebugMode=Auto
 /build:GrassShadow.fx
+
+#begin SceneWater.fx
+/importer:EffectImporter
+/processor:EffectProcessor
+/processorParam:DebugMode=Auto
+/build:SceneWater.fx

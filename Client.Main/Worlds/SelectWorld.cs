@@ -62,6 +62,8 @@ namespace Client.Main.Worlds
             Terrain.DistortionAmplitude = 0.2f;
             Terrain.DistortionFrequency = 1.0f;
 
+            Objects.Add(new PoolSurface(new Rectangle(85, 100, 75, 45)) { World = this });
+
             Camera.Instance.Target = new Vector3(14229.295898f, 12340.358398f, 380);
             Camera.Instance.FOV = 29 * Constants.FOV_SCALE;
         }

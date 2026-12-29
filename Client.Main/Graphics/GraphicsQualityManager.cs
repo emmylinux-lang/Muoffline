@@ -142,6 +142,7 @@ namespace Client.Main.Graphics
                     Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
                     Constants.ENABLE_HEIGHT_FOG = false;
                     Constants.DISTANCE_FOG_ENABLED = false;
+                    Constants.ENABLE_SSAO = false;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 15;
                     break;
@@ -162,6 +163,7 @@ namespace Client.Main.Graphics
                     Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
                     Constants.ENABLE_HEIGHT_FOG = false;
                     Constants.DISTANCE_FOG_ENABLED = true;
+                    Constants.ENABLE_SSAO = false;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 20;
                     break;
@@ -182,6 +184,7 @@ namespace Client.Main.Graphics
                     Constants.WORLD_BLOOM_BLUR_ITERATIONS = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? 1 : 2;
                     Constants.ENABLE_HEIGHT_FOG = true;
                     Constants.DISTANCE_FOG_ENABLED = true;
+                    Constants.ENABLE_SSAO = false;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;
@@ -203,6 +206,7 @@ namespace Client.Main.Graphics
                     Constants.WORLD_BLOOM_BLUR_ITERATIONS = 2;
                     Constants.ENABLE_HEIGHT_FOG = true;
                     Constants.DISTANCE_FOG_ENABLED = true;
+                    Constants.ENABLE_SSAO = true;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;

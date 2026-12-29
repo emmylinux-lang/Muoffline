@@ -122,6 +122,11 @@ namespace Client.Main
         public static float DISTANCE_FOG_START = 2600f;
         public static float DISTANCE_FOG_END = 3400f;
 
+        // Phase D screen-space ambient occlusion (enabled on High preset)
+        public static bool ENABLE_SSAO = false;
+        public static bool ENABLE_SSAO_FRAME_REUSE = true;
+        public static float SSAO_STRENGTH = 1.0f;
+
         // Lighting
         public static bool SUN_ENABLED = true;
         public static Vector3 SUN_DIRECTION = new Vector3(-1f, 0f, -1f);

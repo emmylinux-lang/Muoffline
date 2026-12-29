@@ -38,6 +38,10 @@ namespace Client.Main.Graphics
         /// <summary>Unsharp-mask strength applied to the scene in the combine pass (0 = off).</summary>
         public float Sharpen { get; set; }
 
+        /// <summary>Half-res SSAO texture multiplied into the scene this frame (null = disabled).</summary>
+        public Texture2D AmbientOcclusion { get; set; }
+        public float AmbientOcclusionStrength { get; set; }
+
         /// <summary>Redirects drawing into the private target (cleared to <paramref name="clearColor"/>).</summary>
         public bool Begin(GraphicsDevice device, Color clearColor, int? geometrySamples = null)
         {
@@ -149,8 +153,10 @@ namespace Client.Main.Graphics
 
                 RestoreTargets(device, prevTargets, prevViewport);
 
-                string combine = Sharpen <= 0f ? "CombineSimple" : "CombineNoAo";
-                effect.CurrentTechnique = effect.Techniques[combine] ?? effect.Techniques["CombineSimple"];
+                bool ao = AmbientOcclusion != null && !AmbientOcclusion.IsDisposed && AmbientOcclusionStrength > 0f &&
+                          effect.Techniques["Combine"] != null;
+                string combine = ao ? "Combine" : (Sharpen <= 0f ? "CombineSimple" : "CombineNoAo");
+                effect.CurrentTechnique = effect.Techniques[combine] ?? effect.Techniques["CombineNoAo"] ?? effect.Techniques["CombineSimple"];
                 effect.Parameters["BloomIntensity"]?.SetValue(Intensity);
                 effect.Parameters["BloomTint"]?.SetValue(Tint);
                 effect.Parameters["Saturation"]?.SetValue(Saturation);
@@ -158,12 +164,17 @@ namespace Client.Main.Graphics
                 effect.Parameters["Lift"]?.SetValue(Lift);
                 effect.Parameters["Vignette"]?.SetValue(Vignette);
                 effect.Parameters["Sharpen"]?.SetValue(Sharpen);
+                effect.Parameters["AoStrength"]?.SetValue(ao ? AmbientOcclusionStrength : 0f);
                 effect.Parameters["TexelStep"]?.SetValue(sceneTexel);
 
+                Texture2D aoTexture = ao ? AmbientOcclusion : gm.Pixel;
                 // EffectPass.Apply rebinds sampler slots from effect parameters (DX names textures, OpenGL names samplers).
                 device.SamplerStates[1] = SamplerState.LinearClamp;
+                device.SamplerStates[2] = SamplerState.LinearClamp;
                 SetTexture(effect, "BloomTexture", "BloomSampler", _quarterA);
+                SetTexture(effect, "AoTexture", "AoSampler", aoTexture);
                 device.Textures[1] = _quarterA;
+                device.Textures[2] = aoTexture;
 
                 // Always use LinearClamp for NPOT RenderTarget2D sampling on iOS OpenGL ES / Metal.
                 using (new SpriteBatchScope(sprite, SpriteSortMode.Immediate, BlendState.Opaque, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, effect))
@@ -172,7 +183,9 @@ namespace Client.Main.Graphics
                 }
 
                 device.Textures[1] = null;
+                device.Textures[2] = null;
                 SetTexture(effect, "BloomTexture", "BloomSampler", null);
+                SetTexture(effect, "AoTexture", "AoSampler", null);
             }
             finally
             {

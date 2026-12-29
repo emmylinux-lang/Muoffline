@@ -140,6 +140,7 @@ namespace Client.Main.Controls
         private readonly List<DroppedItemObject> _droppedItems = [];
         private readonly Queue<WorldObject> _objectsToInitialize = [];
         private readonly List<WorldObject> _visibleObjects = [];
+        internal IReadOnlyList<WorldObject> VisibleObjects => _visibleObjects;
         private bool _dirtyVisibleObjects = true;
 
         public Dictionary<ushort, WalkerObject> WalkerObjectsById { get; } = [];
@@ -358,6 +359,8 @@ namespace Client.Main.Controls
                 ConfigureWorldGlow(glow);
         }
 
+        private Graphics.ScreenSpaceAO _ssao;
+
         private void BeginWorldGlow()
         {
             if (_worldGlowActive)
@@ -368,6 +371,21 @@ namespace Client.Main.Controls
 
             var glow = WorldGlow;
             ApplyWorldGrade(glow);
+
+            glow.AmbientOcclusion = null;
+            glow.AmbientOcclusionStrength = 0f;
+            if (Constants.ENABLE_SSAO && Constants.SSAO_STRENGTH > 0.001f && GraphicsDevice != null)
+            {
+                _ssao ??= new Graphics.ScreenSpaceAO();
+                int sceneW = GraphicsManager.Instance?.MainRenderTarget?.Width ?? GraphicsDevice.Viewport.Width;
+                int sceneH = GraphicsManager.Instance?.MainRenderTarget?.Height ?? GraphicsDevice.Viewport.Height;
+                if (_ssao.Render(this, sceneW, sceneH) && _ssao.Texture != null)
+                {
+                    glow.AmbientOcclusion = _ssao.Texture;
+                    glow.AmbientOcclusionStrength = _ssao.EffectiveStrength;
+                }
+            }
+
             _worldGlowActive = glow.Begin(GraphicsDevice, Color.Black);
         }
 
@@ -1030,6 +1048,8 @@ namespace Client.Main.Controls
             _worldGlowActive = false;
             _worldGlow?.Dispose();
             _worldGlow = null;
+            _ssao?.Dispose();
+            _ssao = null;
             Graphics.WorldFog.Height = Graphics.HeightFogPreset.None;
             Graphics.WorldFog.DistanceFogEnabled = false;
             Graphics.WorldFog.SetOnSharedEffects(false);

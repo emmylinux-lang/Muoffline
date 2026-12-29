@@ -420,10 +420,22 @@ ShadowVertexOutput ShadowVS(VertexInput input)
     return output;
 }
 
+float AoDepthScale = 0.0;
+float ShadowOpaqueCaster = 0.0;
+
 float4 ShadowPS(ShadowVertexOutput input) : SV_TARGET
 {
-    float alphaMask = tex2D(SamplerState0, input.TexCoord).a;
-    clip(alphaMask - 0.01);
+    if (ShadowOpaqueCaster < 0.5)
+    {
+        float alphaMask = tex2D(SamplerState0, input.TexCoord).a;
+        clip(alphaMask - 0.01);
+    }
+
+    if (AoDepthScale > 0.0)
+    {
+        float aoDepth = saturate(input.Depth.y * AoDepthScale);
+        return float4(aoDepth, aoDepth, aoDepth, 1.0);
+    }
 
     // Use interpolated depth values (passed from VS since ps_3_0 can't access SV_POSITION.zw)
     float depth = input.Depth.x / input.Depth.y;
