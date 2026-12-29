@@ -50,12 +50,69 @@ namespace Client.Main.Controls
             }
         }
 
-        public float WaterSpeed { get => _renderer.WaterSpeed; set => _renderer.WaterSpeed = value; }
-        public float DistortionAmplitude { get => _renderer.DistortionAmplitude; set => _renderer.DistortionAmplitude = value; }
-        public float DistortionFrequency { get => _renderer.DistortionFrequency; set => _renderer.DistortionFrequency = value; }
-        public float AmbientLight { get => _renderer.AmbientLight; set => _renderer.AmbientLight = value; }
-        public float GrassBrightness { get => _grassRenderer.GrassBrightness; set => _grassRenderer.GrassBrightness = value; }
-        public Vector2 WaterFlowDirection { get => _renderer.WaterFlowDirection; set => _renderer.WaterFlowDirection = value; }
+        private float _waterSpeed = 0f;
+        private float _distortionAmplitude = 0f;
+        private float _distortionFrequency = 0f;
+        private float _ambientLight = 0.25f;
+        private float _grassBrightness = 2f;
+        private Vector2 _waterFlowDirection = Vector2.UnitX;
+
+        public float WaterSpeed
+        {
+            get => _renderer != null ? _renderer.WaterSpeed : _waterSpeed;
+            set
+            {
+                _waterSpeed = value;
+                if (_renderer != null) _renderer.WaterSpeed = value;
+            }
+        }
+        public float DistortionAmplitude
+        {
+            get => _renderer != null ? _renderer.DistortionAmplitude : _distortionAmplitude;
+            set
+            {
+                _distortionAmplitude = value;
+                if (_renderer != null) _renderer.DistortionAmplitude = value;
+            }
+        }
+        public float DistortionFrequency
+        {
+            get => _renderer != null ? _renderer.DistortionFrequency : _distortionFrequency;
+            set
+            {
+                _distortionFrequency = value;
+                if (_renderer != null) _renderer.DistortionFrequency = value;
+            }
+        }
+        public float AmbientLight
+        {
+            get => _renderer != null ? _renderer.AmbientLight : _ambientLight;
+            set
+            {
+                _ambientLight = value;
+                if (_renderer != null) _renderer.AmbientLight = value;
+            }
+        }
+        public float GrassBrightness
+        {
+            get => _grassRenderer != null ? _grassRenderer.GrassBrightness : _grassBrightness;
+            set
+            {
+                _grassBrightness = value;
+                if (_grassRenderer != null) _grassRenderer.GrassBrightness = value;
+            }
+        }
+        public Vector2 WaterFlowDirection
+        {
+            get => _renderer != null ? _renderer.WaterFlowDirection : _waterFlowDirection;
+            set
+            {
+                _waterFlowDirection = value.LengthSquared() < 1e-4f
+                    ? Vector2.UnitX
+                    : Vector2.Normalize(value);
+                if (_renderer != null) _renderer.WaterFlowDirection = _waterFlowDirection;
+            }
+        }
         public HashSet<byte> GrassTextureIndices => _grassRenderer.GrassTextureIndices;
         public bool IsGpuTerrainLighting => _renderer?.IsGpuLightingActive == true;
         public bool IsDynamicLightingShaderAvailable => _renderer?.IsDynamicLightingShaderAvailable == true;
@@ -123,10 +180,18 @@ namespace Client.Main.Controls
             _physics = new TerrainPhysics(_data, _lightManager);
             _wind = new WindSimulator(_data);
             _visibility = new TerrainVisibilityManager(_data);
-            _grassRenderer = new GrassRenderer(GraphicsDevice, _data, _physics, _wind, _lightManager);
+            _grassRenderer = new GrassRenderer(GraphicsDevice, _data, _physics, _wind, _lightManager)
+            {
+                GrassBrightness = _grassBrightness
+            };
             _renderer = new TerrainRenderer(GraphicsDevice, _data, _visibility, _lightManager, _grassRenderer)
             {
-                WorldIndex = this.WorldIndex
+                WorldIndex = this.WorldIndex,
+                WaterSpeed = _waterSpeed,
+                DistortionAmplitude = _distortionAmplitude,
+                DistortionFrequency = _distortionFrequency,
+                AmbientLight = _ambientLight,
+                WaterFlowDirection = _waterFlowDirection
             };
 
             // Post-load processing

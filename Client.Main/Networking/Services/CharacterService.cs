@@ -699,6 +699,11 @@ namespace Client.Main.Networking.Services
 
         public async Task SendClientReadyAfterMapChangeAsync()
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                return;
+            }
+
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send ClientReadyAfterMapChange.");

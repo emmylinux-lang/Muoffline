@@ -309,11 +309,12 @@ namespace Client.Main.Controls.UI.Mobile
                     }
                     else
                     {
+                        int releasedTouchId = _activeTouchId.Value;
                         Vector2 relPos = Vector2.Zero;
                         bool haveRel = false;
                         for (int i = 0; i < touches.Count; i++)
                         {
-                            if (touches[i].Id == _activeTouchId.Value)
+                            if (touches[i].Id == releasedTouchId)
                             {
                                 relPos = VirtualJoystickControl.ScreenToVirtual(touches[i].Position);
                                 haveRel = true;
@@ -335,7 +336,7 @@ namespace Client.Main.Controls.UI.Mobile
                             }
                         }
 
-                        MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                        MobileInputGuard.ConsumeTouchUntilRelease(releasedTouchId, Scene);
                         _activeTouchId = null;
                         _pressedRowIndex = -1;
                         _isDragging = false;
