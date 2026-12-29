@@ -12,6 +12,15 @@ namespace Client.Main.Worlds
     [WorldInfo(3, "Noria")]
     public class NoriaWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.900f, 1.000f, 0.850f);
+            glow.Saturation = 1.10f;
+            glow.Contrast = 1.04f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.015f, 0.005f);
+            glow.Vignette = 0.20f;
+        }
+
         private ButterflyManager _butterflyManager;
         private NoriaLeafAmbientEffect _leafEffect;
 

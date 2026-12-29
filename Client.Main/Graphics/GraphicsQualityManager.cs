@@ -137,6 +137,9 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = false;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
                     Constants.ENABLE_WEAPON_TRAIL = false;
+                    Constants.ENABLE_WORLD_BLOOM = false;
+                    Constants.ENABLE_MAP_COLOR_GRADE = false;
+                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 15;
                     break;
@@ -152,6 +155,9 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = false;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
                     Constants.ENABLE_WEAPON_TRAIL = false;
+                    Constants.ENABLE_WORLD_BLOOM = false;
+                    Constants.ENABLE_MAP_COLOR_GRADE = false;
+                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 20;
                     break;
@@ -167,6 +173,9 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                     Constants.ENABLE_WEAPON_TRAIL = true;
+                    Constants.ENABLE_WORLD_BLOOM = true;
+                    Constants.ENABLE_MAP_COLOR_GRADE = true;
+                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? 1 : 2;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;
@@ -183,6 +192,9 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                     Constants.ENABLE_WEAPON_TRAIL = true;
+                    Constants.ENABLE_WORLD_BLOOM = true;
+                    Constants.ENABLE_MAP_COLOR_GRADE = true;
+                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 2;
                     Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;

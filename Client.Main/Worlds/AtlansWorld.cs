@@ -8,6 +8,15 @@ namespace Client.Main.Worlds
     [WorldInfo(7, "Atlans")]
     public class AtlansWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.700f, 0.950f, 1.000f);
+            glow.Saturation = 1.05f;
+            glow.Contrast = 1.04f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.020f, 0.035f);
+            glow.Vignette = 0.25f;
+        }
+
         private BoidManager _boidManager;
 
         public AtlansWorld() : base(worldIndex: 8)

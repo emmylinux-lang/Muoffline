@@ -110,6 +110,12 @@ namespace Client.Main
         public static bool ENABLE_WALKER_CROWD_INSTANCING = false;
         public static bool ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
 
+        // Phase A world post-processing (SceneBloom: bloom, color grade, vignette)
+        public static bool ENABLE_WORLD_BLOOM;
+        public static bool ENABLE_MAP_COLOR_GRADE;
+        public static bool ENABLE_FUSED_BLOOM_EXTRACT = true;
+        public static int WORLD_BLOOM_BLUR_ITERATIONS = 2;
+
         // Lighting
         public static bool SUN_ENABLED = true;
         public static Vector3 SUN_DIRECTION = new Vector3(-1f, 0f, -1f);
@@ -254,6 +260,10 @@ namespace Client.Main
             ENABLE_DYNAMIC_BUFFER_POOL = true;
             RENDER_SCALE = 1.0f;
             HIGH_QUALITY_TEXTURES = true;
+            ENABLE_WORLD_BLOOM = true;
+            ENABLE_MAP_COLOR_GRADE = true;
+            ENABLE_FUSED_BLOOM_EXTRACT = true;
+            WORLD_BLOOM_BLUR_ITERATIONS = 2;
             DISABLE_VSYNC = true;
             UNLIMITED_FPS = true;
             ENABLE_SHADOW_MAPPING = false;
@@ -279,6 +289,9 @@ namespace Client.Main
                 ENABLE_ITEM_MATERIAL_SHADER = false;
                 ENABLE_MONSTER_MATERIAL_SHADER = false;
                 ENABLE_WEAPON_TRAIL = false;
+                ENABLE_WORLD_BLOOM = false;
+                ENABLE_MAP_COLOR_GRADE = false;
+                WORLD_BLOOM_BLUR_ITERATIONS = 1;
                 OPTIMIZE_FOR_INTEGRATED_GPU = true;
                 HIGH_QUALITY_TEXTURES = false;
                 DYNAMIC_LIGHT_UPDATE_FPS = 20;

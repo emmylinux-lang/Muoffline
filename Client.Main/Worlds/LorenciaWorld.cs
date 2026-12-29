@@ -12,6 +12,15 @@ namespace Client.Main.Worlds
     [WorldInfo(0, "Lorencia")]
     public class LorenciaWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(1.000f, 0.900f, 0.750f);
+            glow.Saturation = 1.08f;
+            glow.Contrast = 1.05f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.020f, 0.012f, 0.000f);
+            glow.Vignette = 0.22f;
+        }
+
         private BirdManager _birdManager;
         private LorenciaLeafAmbientEffect _leafEffect;
 
@@ -21,6 +30,7 @@ namespace Client.Main.Worlds
 
         public LorenciaWorld() : base(worldIndex: 1)
         {
+            Terrain.AmbientLight = 0f;
             BackgroundMusicPath = "Music/MuTheme.mp3";
             AmbientSoundPath = "Sound/aWind.wav"; // Wind ambient for open spaces
             Name = "Lorencia";
@@ -57,7 +67,7 @@ namespace Client.Main.Worlds
             Terrain.DistortionFrequency = 1.0f;
 
             // Configure grass settings for Lorencia - normal brightness
-            Terrain.ConfigureGrass(brightness: 2.0f, textureIndices: new byte[] { 0 });
+            Terrain.ConfigureGrass(brightness: 1.0f, textureIndices: new byte[] { 0 });
 
             SoundController.Instance.PreloadBackgroundMusic(pubMusicPath);
 

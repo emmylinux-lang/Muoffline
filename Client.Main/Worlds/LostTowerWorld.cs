@@ -8,8 +8,18 @@ namespace Client.Main.Worlds
     [WorldInfo(4, "Lost Tower")]
     public class LostTowerWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 0.850f, 1.000f);
+            glow.Saturation = 0.95f;
+            glow.Contrast = 1.08f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.000f, 0.020f);
+            glow.Vignette = 0.30f;
+        }
+
         public LostTowerWorld() : base(worldIndex: 5)
         {
+            Terrain.AmbientLight = 0f;
             BackgroundMusicPath = "Music/lost_tower_b.mp3";
             AmbientSoundPath = "Sound/aTower.wav"; // Tower atmosphere
             Name = "Lost Tower";

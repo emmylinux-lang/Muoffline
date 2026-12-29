@@ -7,6 +7,15 @@ namespace Client.Main.Worlds
     [WorldInfo(50, "Elbeland 2")]
     public class Elbeland2World : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(1.000f, 0.950f, 0.900f);
+            glow.Saturation = 1.10f;
+            glow.Contrast = 1.03f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.010f, 0.010f, 0.005f);
+            glow.Vignette = 0.18f;
+        }
+
         public Elbeland2World() : base(worldIndex: 51)
         {
 

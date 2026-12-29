@@ -10,6 +10,15 @@ namespace Client.Main.Worlds
     [WorldInfo(10, "Icarus")]
     public class IcarusWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 0.900f, 1.000f);
+            glow.Saturation = 1.05f;
+            glow.Contrast = 1.08f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.005f, 0.020f);
+            glow.Vignette = 0.22f;
+        }
+
         private static readonly Color CLEAR_COLOR = new Color(3f / 256f, 25f / 256f, 44f / 256f, 1f);
         // private CloudLightEffect _cloudLight;
         // private JointThunderEffect _jointThunder;
@@ -17,6 +26,7 @@ namespace Client.Main.Worlds
 
         public IcarusWorld() : base(worldIndex: 11)
         {
+            Terrain.AmbientLight = 0f;
             EnableShadows = false;
             // Intentionally load only specified terrain tile textures for Icarus.
             Terrain.TextureMappingFiles = new Dictionary<int, string>

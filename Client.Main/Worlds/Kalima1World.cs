@@ -5,6 +5,15 @@ namespace Client.Main.Worlds
     [WorldInfo(24, "Kalima 1")]
     public class Kalima1World : S6EventWorldBase
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 1.000f, 0.950f);
+            glow.Saturation = 0.95f;
+            glow.Contrast = 1.06f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.010f, 0.010f);
+            glow.Vignette = 0.30f;
+        }
+
         public Kalima1World() : base(worldIndex: 25, name: "Kalima 1")
         {
         }

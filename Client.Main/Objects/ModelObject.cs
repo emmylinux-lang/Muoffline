@@ -188,7 +188,7 @@ namespace Client.Main.Objects
 
         #region Properties
 
-        public float ShadowOpacity { get; set; } = 1f;
+        public float ShadowOpacity { get; set; } = 0.5f;
         public Color Color { get; set; } = Color.White;
         public ItemDefinition ItemDefinition { get; set; }
         protected Matrix[] BoneTransform { get; set; }

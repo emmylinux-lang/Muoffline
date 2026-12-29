@@ -7,6 +7,15 @@ namespace Client.Main.Worlds
     [WorldInfo(33, "Aida")]
     public class AidaWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.900f, 1.000f, 0.850f);
+            glow.Saturation = 1.06f;
+            glow.Contrast = 1.04f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.012f, 0.000f);
+            glow.Vignette = 0.22f;
+        }
+
         public AidaWorld() : base(worldIndex: 34) // AIDA
         {
             Name = "Aida";

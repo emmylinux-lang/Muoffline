@@ -8,8 +8,18 @@ namespace Client.Main.Worlds
     [WorldInfo(1, "Dungeon")]
     public class DungeonWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.900f, 0.850f, 1.000f);
+            glow.Saturation = 0.95f;
+            glow.Contrast = 1.08f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.000f, 0.012f);
+            glow.Vignette = 0.34f;
+        }
+
         public DungeonWorld() : base(worldIndex: 2)
         {
+            Terrain.AmbientLight = 0f;
             BackgroundMusicPath = "Music/Dungeon.mp3";
             AmbientSoundPath = "Sound/aDungeon.wav"; // Dungeon atmosphere
             Name = "Dungeon";

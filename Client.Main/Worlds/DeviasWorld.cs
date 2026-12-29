@@ -10,6 +10,15 @@ namespace Client.Main.Worlds
     [WorldInfo(2, "Devias")]
     public class DeviasWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 0.920f, 1.000f);
+            glow.Saturation = 0.98f;
+            glow.Contrast = 1.06f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.010f, 0.015f, 0.030f);
+            glow.Vignette = 0.22f;
+        }
+
         private DeviasSnowAmbientEffect _snowEffect;
         public DeviasWorld() : base(worldIndex: 3)
         {

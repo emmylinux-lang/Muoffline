@@ -305,6 +305,90 @@ namespace Client.Main.Controls
                 objects[i].Update(time);
         }
 
+        private Graphics.SceneBloom _worldGlow;
+        private bool _worldGlowActive;
+        private bool? _appliedMapGrade;
+
+        /// <summary>False for worlds that opt out of world bloom/grade.</summary>
+        protected virtual bool UsesWorldGlow => true;
+
+        internal bool WorldGlowEnabled =>
+            UsesWorldGlow &&
+            Constants.ENABLE_WORLD_BLOOM &&
+            Graphics.SceneBloom.IsAvailable;
+
+        /// <summary>Glow and color grade used for this world (defaults apply to all 110 worlds).</summary>
+        internal Graphics.SceneBloom WorldGlow
+        {
+            get
+            {
+                if (_worldGlow == null)
+                {
+                    _worldGlow = new Graphics.SceneBloom
+                    {
+                        Threshold = 0.72f,
+                        Knee = 0.30f,
+                        Sharpen = 0.25f,
+                    };
+                    ApplyWorldGrade(_worldGlow);
+                }
+
+                return _worldGlow;
+            }
+        }
+
+        /// <summary>Per-world tuning of the gameplay glow and color grade.</summary>
+        protected virtual void ConfigureWorldGlow(Graphics.SceneBloom glow)
+        {
+        }
+
+        private void ApplyWorldGrade(Graphics.SceneBloom glow)
+        {
+            bool mapGrade = Constants.ENABLE_MAP_COLOR_GRADE;
+            if (_appliedMapGrade == mapGrade)
+                return;
+            _appliedMapGrade = mapGrade;
+
+            glow.Tint = Vector3.One;
+            glow.Saturation = 1.06f;
+            glow.Contrast = 1.04f;
+            glow.Lift = Vector3.Zero;
+            glow.Vignette = 0.22f;
+            if (mapGrade)
+                ConfigureWorldGlow(glow);
+        }
+
+        private void BeginWorldGlow()
+        {
+            if (_worldGlowActive)
+                EndWorldGlow();
+
+            if (!WorldGlowEnabled)
+                return;
+
+            var glow = WorldGlow;
+            ApplyWorldGrade(glow);
+            _worldGlowActive = glow.Begin(GraphicsDevice, Color.Black);
+        }
+
+        private void EndWorldGlow()
+        {
+            if (!_worldGlowActive)
+                return;
+
+            _worldGlowActive = false;
+            try
+            {
+                _worldGlow?.End(GraphicsDevice);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "SceneBloom.End failed; disabling world glow for this world.");
+                _worldGlow?.Dispose();
+                _worldGlow = null;
+            }
+        }
+
         public override void Draw(GameTime time)
         {
             if (Status != GameControlStatus.Ready) return;
@@ -315,8 +399,21 @@ namespace Client.Main.Controls
                 GraphicsManager.Instance.ShadowMapRenderer.RenderShadowMap(this);
             }
 
-            base.Draw(time);
-            RenderObjects(time);
+            BeginWorldGlow();
+            bool flushNameplates = false;
+            try
+            {
+                base.Draw(time);
+                RenderObjects(time);
+                flushNameplates = true;
+            }
+            finally
+            {
+                // Composite bloom/grade before overhead nameplates and UI so text stays crisp.
+                EndWorldGlow();
+                if (flushNameplates)
+                    Helpers.OverheadNameplateRenderer.FlushBatch(GraphicsManager.Instance.Sprite);
+            }
         }
 
         // --- Object Management ---
@@ -719,12 +816,11 @@ namespace Client.Main.Controls
             DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
             DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
 
-            // Draw post-pass (DrawAfter) with batched overhead nameplates (single SpriteBatch flush)
+            // Draw post-pass (DrawAfter) — nameplates are batched here and flushed right after EndWorldGlow in Draw()
             Helpers.OverheadNameplateRenderer.BeginBatch();
             DrawAfterPass(_solidBehind, DepthStateDefault, time);
             DrawAfterPass(_transparentObjects, DepthStateDepthRead, time);
             DrawAfterPass(_solidInFront, DepthStateDefault, time);
-            Helpers.OverheadNameplateRenderer.FlushBatch(GraphicsManager.Instance.Sprite);
         }
 
         private void DrawListWithSpriteBatchGrouping(List<WorldObject> list, DepthStencilState depthState, GameTime time)
@@ -906,6 +1002,10 @@ namespace Client.Main.Controls
             sw.Stop();
             var elapsedObjects = sw.ElapsedMilliseconds;
             sw.Restart();
+
+            _worldGlowActive = false;
+            _worldGlow?.Dispose();
+            _worldGlow = null;
 
             base.Dispose();
 

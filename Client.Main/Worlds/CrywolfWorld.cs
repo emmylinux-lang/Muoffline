@@ -12,6 +12,15 @@ namespace Client.Main.Worlds
     [WorldInfo(34, "Crywolf")]
     internal class CrywolfWorld : WalkableWorldControl
     {
+        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        {
+            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.950f, 0.900f, 1.000f);
+            glow.Saturation = 1.00f;
+            glow.Contrast = 1.06f;
+            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.005f, 0.000f, 0.012f);
+            glow.Vignette = 0.26f;
+        }
+
         public CrywolfWorld() : base(worldIndex: 35) // CRYWOLF
         {
 
