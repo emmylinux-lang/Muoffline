@@ -183,6 +183,7 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                     Constants.ENABLE_WEAPON_TRAIL = true;
+                    Constants.ENABLE_SHADOW_MAPPING = false;
                     Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;
             }

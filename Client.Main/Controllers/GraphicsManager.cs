@@ -159,7 +159,9 @@ namespace Client.Main.Controllers
         {
             if (Constants.HIGH_QUALITY_TEXTURES)
             {
-                return SamplerState.AnisotropicClamp;
+                return (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+                    ? SamplerState.LinearClamp
+                    : SamplerState.AnisotropicClamp;
             }
             return SamplerState.PointClamp;
         }
@@ -169,9 +171,9 @@ namespace Client.Main.Controllers
         /// </summary>
         public static SamplerState GetQualityLinearSamplerState()
         {
-            if (Constants.HIGH_QUALITY_TEXTURES)
+            if (Constants.HIGH_QUALITY_TEXTURES && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
             {
-                return SamplerState.AnisotropicWrap;
+                return SamplerState.AnisotropicClamp;
             }
             return SamplerState.LinearClamp;
         }

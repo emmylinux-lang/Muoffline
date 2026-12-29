@@ -899,13 +899,13 @@ namespace Client.Main
 
             var adapter = GraphicsDevice?.Adapter ?? GraphicsAdapter.DefaultAdapter;
             GraphicsQualityManager.ApplyPreset(settings.QualityPreset, adapter, _logger);
-            if (GraphicsManager.Instance != null)
-                GraphicsManager.Instance.UpdateRenderScale();
-
             if (!GraphicsQualityManager.ProbeHdrSupport(GraphicsDevice, out _))
                 settings.HdrEnabled = false;
 
             ApplyGraphicsOptions();
+
+            if (GraphicsManager.Instance != null)
+                GraphicsManager.Instance.UpdateRenderScale();
 
             if (ActiveScene is GameScene gameScene)
                 gameScene.ApplyLiveGameSettings();
@@ -1150,7 +1150,17 @@ namespace Client.Main
 
         private void DrawSceneToMainRenderTarget(GameTime gameTime)
         {
-            GraphicsDevice.SetRenderTarget(GraphicsManager.Instance.MainRenderTarget);
+            var gm = GraphicsManager.Instance;
+            if (gm == null)
+                return;
+
+            if (gm.MainRenderTarget == null || gm.MainRenderTarget.IsDisposed)
+                gm.UpdateRenderScale();
+
+            if (gm.MainRenderTarget == null || gm.MainRenderTarget.IsDisposed)
+                return;
+
+            GraphicsDevice.SetRenderTarget(gm.MainRenderTarget);
             GraphicsDevice.Clear(Color.Black);
 
             // Ensure correct culling for 3D models
@@ -1168,14 +1178,18 @@ namespace Client.Main
         {
             RenderTarget2D sourceTarget = GraphicsManager.Instance.MainRenderTarget;
             RenderTarget2D destTarget = GraphicsManager.Instance.TempTarget1;
+            if (sourceTarget == null || sourceTarget.IsDisposed)
+                return;
 
-            if (GraphicsManager.Instance.IsAlphaRGBEnabled && GraphicsManager.Instance.AlphaRGBEffect != null)
+            if (destTarget != null && !destTarget.IsDisposed &&
+                GraphicsManager.Instance.IsAlphaRGBEnabled && GraphicsManager.Instance.AlphaRGBEffect != null)
             {
                 ApplyEffect(GraphicsManager.Instance.AlphaRGBEffect, sourceTarget, destTarget);
                 GraphicsManager.Instance.SwapTargets(ref sourceTarget, ref destTarget);
             }
 
-            if (GraphicsManager.Instance.IsFXAAEnabled && GraphicsManager.Instance.FXAAEffect != null)
+            if (destTarget != null && !destTarget.IsDisposed &&
+                GraphicsManager.Instance.IsFXAAEnabled && GraphicsManager.Instance.FXAAEffect != null)
             {
                 ApplyEffect(GraphicsManager.Instance.FXAAEffect, sourceTarget, destTarget);
                 GraphicsManager.Instance.SwapTargets(ref sourceTarget, ref destTarget);
@@ -1201,7 +1215,7 @@ namespace Client.Main
                 effect.Parameters["WorldViewProjection"]?.SetValue(_cachedEffectOrtho);
             }
 
-            GraphicsManager.Instance.Sprite.Begin(SpriteSortMode.Immediate, BlendState.AlphaBlend, GraphicsManager.GetQualityLinearSamplerState(), DepthStencilState.None, RasterizerState.CullNone, effect);
+            GraphicsManager.Instance.Sprite.Begin(SpriteSortMode.Immediate, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, effect);
             GraphicsManager.Instance.Sprite.Draw(source, GraphicsDevice.Viewport.Bounds, Color.White);
             GraphicsManager.Instance.Sprite.End();
 
@@ -1211,19 +1225,28 @@ namespace Client.Main
 
         private void DrawFinalImageToScreen(RenderTarget2D sourceTarget)
         {
+            if (sourceTarget == null || sourceTarget.IsDisposed)
+                return;
+
+            var pp = GraphicsDevice.PresentationParameters;
+            int bbW = Math.Max(1, pp.BackBufferWidth);
+            int bbH = Math.Max(1, pp.BackBufferHeight);
+            GraphicsDevice.Viewport = new Viewport(0, 0, bbW, bbH);
             GraphicsDevice.Clear(Color.Black);
 
             Effect gammaEffect = Constants.MSAA_ENABLED ? GraphicsManager.Instance.GammaCorrectionEffect : null;
 
+            // Always sample offscreen NPOT RenderTarget2D with LinearClamp (never AnisotropicWrap,
+            // which can return pure black on iOS OpenGL ES / Metal when mipMap == false).
             GraphicsManager.Instance.Sprite.Begin(
                 SpriteSortMode.Deferred,
                 BlendState.Opaque,
-                GraphicsManager.GetQualityLinearSamplerState(),
+                SamplerState.LinearClamp,
                 DepthStencilState.None,
                 RasterizerState.CullNone,
                 gammaEffect);
 
-            GraphicsManager.Instance.Sprite.Draw(sourceTarget, GraphicsDevice.Viewport.Bounds, Color.White);
+            GraphicsManager.Instance.Sprite.Draw(sourceTarget, new Rectangle(0, 0, bbW, bbH), Color.White);
             GraphicsManager.Instance.Sprite.End();
         }
 
