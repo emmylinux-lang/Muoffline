@@ -413,7 +413,7 @@ namespace Client.Main.Controls.UI.Mobile
             _selectedItem = null;
             _selectedSlot = 0;
             _selectedIsEquipped = false;
-            _selectedTooltipLines.Clear();
+            _selectedTooltipLines = new List<(string text, Color color)>();
             _selectedActionLabel = string.Empty;
             _selectedCanUse = false;
             _selectedCanEquipToggle = false;
@@ -1668,6 +1668,8 @@ namespace Client.Main.Controls.UI.Mobile
             _selectedSlot = slotIndex;
             _selectedIsEquipped = isEquipped;
             _selectedTooltipLines = ItemUiHelper.BuildSourceTooltipLines(item);
+            if (_selectedTooltipLines == null || _selectedTooltipLines.Count == 0)
+                _selectedTooltipLines = ItemUiHelper.BuildTooltipLines(item);
 
             bool isJewel = item.Definition?.IsJewel() == true;
             bool isConsumable = !isEquipped && item.Definition?.IsConsumable() == true && !isJewel;

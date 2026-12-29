@@ -677,10 +677,10 @@ namespace Client.Main.Objects.Player
             var wingsDef = GetItemDef(InventoryConstants.WingsSlot, out _);
             if (wingsDef != null && !string.IsNullOrEmpty(wingsDef.TexturePath))
             {
+                EquippedWings.LinkParentAnimation = false;
                 EquippedWings.Hidden = false;
                 EquippedWings.Type = 0;
                 EquippedWings.ItemIndex = (short)wingsDef.Id;
-                EquippedWings.LinkParentAnimation = false;
             }
             else
             {
@@ -691,10 +691,10 @@ namespace Client.Main.Objects.Player
                     var mappedIndex = TryMapWingAppearanceToItemIndex(Appearance.WingInfo, CharacterClass);
                     if (mappedIndex.HasValue)
                     {
+                        EquippedWings.LinkParentAnimation = false;
                         EquippedWings.Hidden = false;
                         EquippedWings.Type = 0;
                         EquippedWings.ItemIndex = mappedIndex.Value;
-                        EquippedWings.LinkParentAnimation = false;
                     }
                     else
                     {

@@ -475,8 +475,8 @@ namespace Client.Main.Controls.UI.Game.Common
                     state.InventoryZen);
 
             var key = (item, item.Durability, heroHash);
-            if (t_cachedSourceLines != null && t_cachedSourceKey.Equals(key))
-                return t_cachedSourceLines;
+            if (t_cachedSourceLines != null && t_cachedSourceLines.Count > 0 && t_cachedSourceKey.Equals(key))
+                return new List<(string text, Color color)>(t_cachedSourceLines);
 
             try
             {
@@ -502,7 +502,7 @@ namespace Client.Main.Controls.UI.Game.Common
                     {
                         t_cachedSourceLines = result;
                         t_cachedSourceKey = key;
-                        return result;
+                        return new List<(string text, Color color)>(result);
                     }
                 }
             }
@@ -512,8 +512,12 @@ namespace Client.Main.Controls.UI.Game.Common
             }
 
             var fallback = BuildTooltipLines(item);
-            t_cachedSourceLines = fallback;
-            t_cachedSourceKey = key;
+            if (fallback.Count > 0)
+            {
+                t_cachedSourceLines = fallback;
+                t_cachedSourceKey = key;
+                return new List<(string text, Color color)>(fallback);
+            }
             return fallback;
         }
     }

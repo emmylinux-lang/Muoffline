@@ -778,7 +778,8 @@ namespace Client.Main.Objects
             if (currentTick != _lastTickCount)
             {
                 _lastTickCount = currentTick;
-                _cachedTime = currentTick * 0.001f;
+                // Keep shader Time bounded so fp16 math in OpenGL ES/Metal never overflows on long device uptimes.
+                _cachedTime = (float)((Environment.TickCount64 % 3_600_000L) * 0.001);
             }
             return _cachedTime;
         }

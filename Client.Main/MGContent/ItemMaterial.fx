@@ -140,6 +140,11 @@ float3 GetCustomSpectrum(float phase, float blueScale)
 }
 
 
+float3 SafeNormalize(float3 v)
+{
+    return v * rsqrt(max(dot(v, v), 0.000001));
+}
+
 float SampleShadow(float3 worldPos, float3 normal)
 {
     if (ShadowsEnabled <= 0.5)
@@ -147,7 +152,8 @@ float SampleShadow(float3 worldPos, float3 normal)
 
     // Branchless shadow sampling for OpenGL compatibility
     float4 lightPos = mul(float4(worldPos, 1.0), LightViewProjection);
-    float3 proj = lightPos.xyz / lightPos.w;
+    float safeW = (abs(lightPos.w) > 0.0001) ? lightPos.w : 1.0;
+    float3 proj = lightPos.xyz / safeW;
     float2 uv = proj.xy * 0.5 + 0.5;
     float depth = proj.z * 0.5 + 0.5;
 
@@ -184,9 +190,9 @@ VertexShaderOutput MainVS(in VertexShaderInput input)
     output.Position = mul(viewPosition, Projection);
     
     output.WorldPosition = worldPosition.xyz;
-    output.Normal = normalize(mul(input.Normal, (float3x3)World));
+    output.Normal = SafeNormalize(mul(input.Normal, (float3x3)World));
     output.TextureCoordinate = input.TextureCoordinate;
-    output.ViewDirection = normalize(EyePosition - worldPosition.xyz);
+    output.ViewDirection = SafeNormalize(EyePosition - worldPosition.xyz);
 
     return output;
 }
@@ -198,42 +204,41 @@ float4 MainPS(VertexShaderOutput input) : COLOR
     if (color.a < 0.1)
         discard;
     
-    int itemLevel = ItemOptions % 16;
-    bool isExcellent = (ItemOptions / 16) > 0;
+    float optF = max((float)ItemOptions, 0.0);
+    float isExcOpt = step(16.0, optF);
+    float itemLevel = clamp(optF - isExcOpt * 16.0, 0.0, 15.0);
     
-    float3 normal = normalize(input.Normal);
-    float lightIntensity = max(0.1, dot(normal, -LightDirection));
+    float3 normal = SafeNormalize(input.Normal);
+    float3 viewDir = SafeNormalize(input.ViewDirection);
+    float lightIntensity = max(0.35, dot(normal, -LightDirection));
     color.rgb *= lightIntensity;
-    
-    float waveBase = frac(Time * 0.001) * 10000.0 * 0.0001;
-    float3 view = normalize(input.ViewDirection) + normal + float3(10000.5, 10000.5, 10000.5);
     
     float3 effectColor = GlowColor * GlowIntensityScale;
     float brightness = 1.0;
     float ghostIntensity = 0.0;
     
-    if (itemLevel < 7)
+    if (itemLevel < 7.0)
     {    
-        brightness = 1;
-        ghostIntensity = 0;
+        brightness = 1.0;
+        ghostIntensity = 0.0;
     }
-    else if (itemLevel < 9)
+    else if (itemLevel < 9.0)
     {
         effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.6 + (itemLevel -8) * 0.2;
+        brightness = 1.6 + (itemLevel - 8.0) * 0.2;
         ghostIntensity = 0.30;
     }
-    else if (itemLevel < 10)
+    else if (itemLevel < 10.0)
     {
         effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.8 + (itemLevel - 9) * 0.2;
+        brightness = 1.8 + (itemLevel - 9.0) * 0.2;
         ghostIntensity = 0.8;
     }
     else
     {
         effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.8 + (itemLevel -10 ) * 0.2;
-        ghostIntensity = 0.7 + (itemLevel / 30 );
+        brightness = 1.8 + (itemLevel - 10.0) * 0.2;
+        ghostIntensity = 0.7 + (itemLevel / 30.0);
     }
     
     float subtlePulse = (1.0 + sin(Time * 0.8)) * 0.03 + 0.97;
@@ -271,10 +276,8 @@ float4 MainPS(VertexShaderOutput input) : COLOR
     float4 excellentGhost5 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset5);
     float4 excellentGhost6 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset6);
     
-    float levelMask = step(7.0, itemLevel);
-    
     // Apply effects based on level
-    if (itemLevel >= 7)
+    if (itemLevel >= 7.0)
     {
         float3 metallic = effectColor * 0.8;
         color.rgb = color.rgb * metallic * brightness * subtlePulse;
@@ -298,174 +301,142 @@ float4 MainPS(VertexShaderOutput input) : COLOR
     float ancientEnabled = IsAncient ? 1.0 : 0.0;
     float3 ancientColor = float3(0.3, 0.5, 1.0); // More blue color
 
-    // Cycle with pause: sweep takes 12% of cycle, pause is 88%
-    float cycleSpeed = 0.1; 
-    float cycleDuration = 1.0 / cycleSpeed;
-    float sweepPortion = 0.15; // Sweep happens in first 12% of cycle, very long pause after
+    float cycleSpeed = 0.1;
+    float sweepPortion = 0.15;
 
-    float cycleProgress = frac(Time * cycleSpeed); // 0 to 1 over cycle
-    float sweepProgress = saturate(cycleProgress / sweepPortion); // 0 to 1 during sweep, then stays at 1
+    float cycleProgress = frac(Time * cycleSpeed);
+    float sweepProgress = saturate(cycleProgress / sweepPortion);
 
-    // Fast sweep across mesh using texture coordinate
     float sweepPosition = sweepProgress;
     float meshPosition = input.TextureCoordinate.x;
 
-    // Create sharp beam that sweeps across
     float beamWidth = 0.15;
     float distFromBeam = abs(meshPosition - sweepPosition);
     float beamIntensity = 1.0 - saturate(distFromBeam / beamWidth);
-    beamIntensity = pow(beamIntensity, 2.0) * 3.0; // Sharp falloff, bright center
+    beamIntensity = (beamIntensity * beamIntensity) * 3.0;
 
-    // Fade out beam at the end of sweep (before pause)
     float fadeOut = 1.0 - smoothstep(0.85, 1.0, sweepProgress);
     beamIntensity *= fadeOut;
 
-    // Add secondary vertical wave for depth
     float wave2 = sin(Time * 3.0 + input.TextureCoordinate.y * 6.0) * 0.3 + 0.7;
     float combinedWave = beamIntensity * wave2;
 
-    float levelBoost = (itemLevel >= 9) ? 2.0 : 1.0;
+    float levelBoost = (itemLevel >= 9.0) ? 2.0 : 1.0;
     color.rgb += ancientGhost1.rgb * ancientColor * combinedWave * 1.5 * levelBoost * ancientEnabled;
     color.rgb += ancientGhost2.rgb * ancientColor * combinedWave * 1.1 * levelBoost * ancientEnabled;
 
-    // Subtle base blue glow (always present)
     float baseGlow = sin(Time * 0.8) * 0.08 + 0.15;
-    float baseGlowIntensity = (itemLevel >= 9) ? 0.5 : 0.25;
+    float baseGlowIntensity = (itemLevel >= 9.0) ? 0.5 : 0.25;
     color.rgb += color.rgb * ancientColor * baseGlow * baseGlowIntensity * ancientEnabled;
     
     // ==================== EXCELLENT SWEEP PULSE EFFECT ====================
-    // Similar to Ancient sweep but with semi-transparent violet color (only for +7+)
-    float excellentSweepEnabled = (IsExcellent && itemLevel >= 7) ? 1.0 : 0.0;
-    float3 excellentSweepColor = float3(0.5, 0.3, 0.7); // Semi-transparent violet (less white, more violet)
+    float excellentSweepEnabled = (IsExcellent && itemLevel >= 7.0) ? 1.0 : 0.0;
+    float3 excellentSweepColor = float3(0.5, 0.3, 0.7);
     
-    // Cycle with pause: sweep takes 15% of cycle, pause is 85%
-    float exCycleSpeed = 0.12; 
+    float exCycleSpeed = 0.12;
     float exSweepPortion = 0.15;
     
     float exCycleProgress = frac(Time * exCycleSpeed);
     float exSweepProgress = saturate(exCycleProgress / exSweepPortion);
     
-    // Fast sweep across mesh
     float exSweepPosition = exSweepProgress;
     float exMeshPosition = input.TextureCoordinate.x;
     
-    // Create sharp beam
     float exBeamWidth = 0.18;
     float exDistFromBeam = abs(exMeshPosition - exSweepPosition);
     float exBeamIntensity = 1.0 - saturate(exDistFromBeam / exBeamWidth);
-    exBeamIntensity = pow(exBeamIntensity, 2.0) * 2.0; // Reduced intensity for semi-transparency
+    exBeamIntensity = (exBeamIntensity * exBeamIntensity) * 2.0;
     
-    // Fade out beam at the end of sweep
     float exFadeOut = 1.0 - smoothstep(0.85, 1.0, exSweepProgress);
     exBeamIntensity *= exFadeOut;
     
-    // Add secondary vertical wave for depth
     float exWave2 = sin(Time * 3.5 + input.TextureCoordinate.y * 6.0) * 0.3 + 0.7;
     float exCombinedWave = exBeamIntensity * exWave2;
     
-    float exLevelBoost = (itemLevel >= 9) ? 1.5 : 1.0; // Reduced boost for subtlety
+    float exLevelBoost = (itemLevel >= 9.0) ? 1.5 : 1.0;
     color.rgb += excellentGhost1.rgb * excellentSweepColor * exCombinedWave * 1.2 * exLevelBoost * excellentSweepEnabled;
     color.rgb += excellentGhost2.rgb * excellentSweepColor * exCombinedWave * 0.9 * exLevelBoost * excellentSweepEnabled;
     
-    // Subtle base violet glow (always present for excellent +7+)
-    float exBaseGlow = sin(Time * 0.9) * 0.08 + 0.12; // Reduced base glow
-    float exBaseGlowIntensity = (itemLevel >= 9) ? 0.4 : 0.2; // Reduced intensity
+    float exBaseGlow = sin(Time * 0.9) * 0.08 + 0.12;
+    float exBaseGlowIntensity = (itemLevel >= 9.0) ? 0.4 : 0.2;
     color.rgb += color.rgb * excellentSweepColor * exBaseGlow * exBaseGlowIntensity * excellentSweepEnabled;
     
     // ==================== ENHANCED EXCELLENT EFFECT ====================
-        float excellentEnabled = IsExcellent ? 1.0 : 0.0;
-        
-        // 1. Fresnel/Rim lighting effect - glowing edges
-        float3 viewDir = normalize(input.ViewDirection);
-        float fresnel = 1.0 - saturate(dot(viewDir, normal));
-        fresnel = pow(fresnel, 2.5); // Sharper edge glow
-        
-        // 2. Custom spectrum color cycling (Blue -> Orange -> Violet, NO GREEN)
-        float hueBase = frac(Time * 0.15); // Slow base rotation
-        float hueSpatial = input.TextureCoordinate.x * 0.3 + input.TextureCoordinate.y * 0.2; // Spatial variation
-        float hueNormal = (normal.x + normal.y) * 0.1; // Normal-based variation
-        
-        // Blue intensity: 0.30 for +7+, 1.0 for +0-+6
-        float blueScale = (itemLevel >= 7) ? 0.01 : 1.0;
-        
-        // Excellent effect intensity scale
-        float exScale = (itemLevel >= 7) ? 1.8 : 1.8;
-        
-        // Create multiple spectrum colors at different phases
-        float3 rainbow1 = GetCustomSpectrum(hueBase + hueSpatial, blueScale);
-        float3 rainbow2 = GetCustomSpectrum(hueBase + hueSpatial + 0.33, blueScale);
-        float3 rainbow3 = GetCustomSpectrum(hueBase + hueSpatial + 0.66, blueScale);
-        float3 rainbow4 = GetCustomSpectrum(hueBase + hueNormal + 0.5, blueScale);
-        
-        // 3. Sweeping shine effect - diagonal light beams
-        float sweepSpeed1 = Time * 1.5;
-        float sweepSpeed2 = Time * 1.2;
-        float sweepSpeed3 = Time * 0.9;
-        
-        // Multiple diagonal sweeps at different angles
-        float sweep1 = input.TextureCoordinate.x + input.TextureCoordinate.y * 0.5;
-        float sweep2 = input.TextureCoordinate.x * 0.7 - input.TextureCoordinate.y * 0.3;
-        float sweep3 = input.TextureCoordinate.y + input.TextureCoordinate.x * 0.3;
-        
-        float beam1 = pow(sin(sweep1 * 6.0 - sweepSpeed1) * 0.5 + 0.5, 8.0);
-        float beam2 = pow(sin(sweep2 * 8.0 + sweepSpeed2) * 0.5 + 0.5, 10.0);
-        float beam3 = pow(sin(sweep3 * 5.0 - sweepSpeed3) * 0.5 + 0.5, 6.0);
-        
-        float combinedBeams = beam1 * 0.7 + beam2 * 0.5 + beam3 * 0.4;
-        
-        // 4. Pulsating aura
-        float pulse1 = sin(Time * 1.2) * 0.5 + 0.5;
-        float pulse2 = sin(Time * 0.8 + 1.5) * 0.5 + 0.5;
-        float pulse3 = sin(Time * 1.5 + 3.0) * 0.5 + 0.5;
-        float combinedPulse = (pulse1 + pulse2 + pulse3) / 3.0;
-        
-        // 6. Color wave effect - colors flowing across the surface
-        float colorWave1 = sin(Time * 0.6 + input.TextureCoordinate.x * 4.0) * 0.5 + 0.5;
-        float colorWave2 = sin(Time * 0.5 + input.TextureCoordinate.y * 3.0 + 1.0) * 0.5 + 0.5;
-        float colorWave3 = sin(Time * 0.7 + (input.TextureCoordinate.x + input.TextureCoordinate.y) * 2.5) * 0.5 + 0.5;
-        
-        // Blend rainbow colors based on waves
-        float3 waveColor = rainbow1 * colorWave1 + rainbow2 * colorWave2 + rainbow3 * (1.0 - colorWave1 * colorWave2);
-        waveColor = normalize(waveColor) * length(waveColor) * 0.4;
-        
-        // Apply ghost layers with rainbow colors
-        float ghostBaseIntensity = 0.2 * combinedPulse + 0.1;
-        
-        color.rgb += excellentGhost1.rgb * rainbow1 * ghostBaseIntensity * (1.0 * exScale) * excellentEnabled;
-        color.rgb += excellentGhost2.rgb * rainbow2 * ghostBaseIntensity * (0.9 * exScale) * excellentEnabled;
-        color.rgb += excellentGhost3.rgb * rainbow3 * ghostBaseIntensity * (0.8 * exScale) * excellentEnabled;
-        color.rgb += excellentGhost4.rgb * rainbow4 * ghostBaseIntensity * (0.7 * exScale) * excellentEnabled;
-        color.rgb += excellentGhost5.rgb * waveColor * ghostBaseIntensity * (0.6 * exScale) * excellentEnabled;
-        color.rgb += excellentGhost6.rgb * rainbow1 * ghostBaseIntensity * (0.5 * exScale) * excellentEnabled;
-        
-        // Apply sweeping beams with rainbow
-        float3 beamColor = lerp(rainbow1, rainbow2, sin(Time * 0.4) * 0.5 + 0.5);
-        color.rgb += beamColor * combinedBeams * 0.05 * excellentEnabled;
-        
-        // Apply rim/fresnel glow with shifting colors
-        float3 rimColor = lerp(rainbow3, rainbow4, fresnel);
-        color.rgb += rimColor * fresnel * 0.05 * excellentEnabled;
-        
-        // Subtle overall color enhancement
-        float3 overlayColor = waveColor * 0.015;
-        color.rgb += color.rgb * overlayColor * excellentEnabled;
-        
-        // Brightness boost for excellent items
-        color.rgb *= lerp(1.0, 1.4, excellentEnabled);
+    float excellentEnabled = IsExcellent ? 1.0 : 0.0;
+    
+    // Guard pow() base > 0 so OpenGL ES / Metal never produce NaN (0.0 * NaN == NaN).
+    float fresnel = 1.0 - saturate(dot(viewDir, normal));
+    fresnel = pow(max(fresnel, 0.0001), 2.5);
+    
+    float hueBase = frac(Time * 0.15);
+    float hueSpatial = input.TextureCoordinate.x * 0.3 + input.TextureCoordinate.y * 0.2;
+    float hueNormal = (normal.x + normal.y) * 0.1;
+    
+    float blueScale = (itemLevel >= 7.0) ? 0.01 : 1.0;
+    float exScale = 1.8;
+    
+    float3 rainbow1 = GetCustomSpectrum(hueBase + hueSpatial, blueScale);
+    float3 rainbow2 = GetCustomSpectrum(hueBase + hueSpatial + 0.33, blueScale);
+    float3 rainbow3 = GetCustomSpectrum(hueBase + hueSpatial + 0.66, blueScale);
+    float3 rainbow4 = GetCustomSpectrum(hueBase + hueNormal + 0.5, blueScale);
+    
+    float sweepSpeed1 = Time * 1.5;
+    float sweepSpeed2 = Time * 1.2;
+    float sweepSpeed3 = Time * 0.9;
+    
+    float sweep1 = input.TextureCoordinate.x + input.TextureCoordinate.y * 0.5;
+    float sweep2 = input.TextureCoordinate.x * 0.7 - input.TextureCoordinate.y * 0.3;
+    float sweep3 = input.TextureCoordinate.y + input.TextureCoordinate.x * 0.3;
+    
+    float beam1 = pow(max(sin(sweep1 * 6.0 - sweepSpeed1) * 0.5 + 0.5, 0.0001), 8.0);
+    float beam2 = pow(max(sin(sweep2 * 8.0 + sweepSpeed2) * 0.5 + 0.5, 0.0001), 10.0);
+    float beam3 = pow(max(sin(sweep3 * 5.0 - sweepSpeed3) * 0.5 + 0.5, 0.0001), 6.0);
+    
+    float combinedBeams = beam1 * 0.7 + beam2 * 0.5 + beam3 * 0.4;
+    
+    float pulse1 = sin(Time * 1.2) * 0.5 + 0.5;
+    float pulse2 = sin(Time * 0.8 + 1.5) * 0.5 + 0.5;
+    float pulse3 = sin(Time * 1.5 + 3.0) * 0.5 + 0.5;
+    float combinedPulse = (pulse1 + pulse2 + pulse3) / 3.0;
+    
+    float colorWave1 = sin(Time * 0.6 + input.TextureCoordinate.x * 4.0) * 0.5 + 0.5;
+    float colorWave2 = sin(Time * 0.5 + input.TextureCoordinate.y * 3.0 + 1.0) * 0.5 + 0.5;
+    
+    float3 waveColor = (rainbow1 * colorWave1 + rainbow2 * colorWave2 + rainbow3 * (1.0 - colorWave1 * colorWave2)) * 0.4;
+    
+    float ghostBaseIntensity = 0.2 * combinedPulse + 0.1;
+    
+    color.rgb += excellentGhost1.rgb * rainbow1 * ghostBaseIntensity * (1.0 * exScale) * excellentEnabled;
+    color.rgb += excellentGhost2.rgb * rainbow2 * ghostBaseIntensity * (0.9 * exScale) * excellentEnabled;
+    color.rgb += excellentGhost3.rgb * rainbow3 * ghostBaseIntensity * (0.8 * exScale) * excellentEnabled;
+    color.rgb += excellentGhost4.rgb * rainbow4 * ghostBaseIntensity * (0.7 * exScale) * excellentEnabled;
+    color.rgb += excellentGhost5.rgb * waveColor * ghostBaseIntensity * (0.6 * exScale) * excellentEnabled;
+    color.rgb += excellentGhost6.rgb * rainbow1 * ghostBaseIntensity * (0.5 * exScale) * excellentEnabled;
+    
+    float3 beamColor = lerp(rainbow1, rainbow2, sin(Time * 0.4) * 0.5 + 0.5);
+    color.rgb += beamColor * combinedBeams * 0.05 * excellentEnabled;
+    
+    float3 rimColor = lerp(rainbow3, rainbow4, fresnel);
+    color.rgb += rimColor * fresnel * 0.05 * excellentEnabled;
+    
+    float3 overlayColor = waveColor * 0.015;
+    color.rgb += color.rgb * overlayColor * excellentEnabled;
+    
+    color.rgb *= lerp(1.0, 1.4, excellentEnabled);
 
-        float shadowTerm = SampleShadow(input.WorldPosition, normal);
-        float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
-        color.rgb *= shadowMix;
+    float shadowTerm = SampleShadow(input.WorldPosition, normal);
+    float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
+    color.rgb *= shadowMix;
 
-        if (RimStrength > 0.001)
-        {
-            float rim = 1.0 - saturate(dot(normal, viewDir));
-            float3 rimLight = RimColor * (rim * rim * RimStrength);
-            color.rgb += color.rgb * rimLight + rimLight * 0.3;
-        }
+    if (RimStrength > 0.001)
+    {
+        float rim = 1.0 - saturate(dot(normal, viewDir));
+        float3 rimLight = RimColor * (rim * rim * RimStrength);
+        color.rgb += color.rgb * rimLight + rimLight * 0.3;
+    }
 
-        color.rgb = ApplyWorldFog(color.rgb, input.WorldPosition);
-        return color;
+    color.rgb = clamp(ApplyWorldFog(color.rgb, input.WorldPosition), 0.0, 4.0);
+    return color;
 }
 
 technique BasicColorDrawing

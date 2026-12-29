@@ -757,6 +757,7 @@ namespace Client.Main.Objects
                         itemOptions |= 0x10;
 
                     effect.Parameters["ItemOptions"]?.SetValue(itemOptions);
+                    effect.Parameters["GlowColor"]?.SetValue(GlowColor);
                     effect.Parameters["Time"]?.SetValue(GetCachedTime());
                     effect.Parameters["IsAncient"]?.SetValue(IsAncientItem);
                     effect.Parameters["IsExcellent"]?.SetValue(IsExcellentItem);

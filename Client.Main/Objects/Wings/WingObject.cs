@@ -141,6 +141,7 @@ namespace Client.Main.Objects.Wings
             ApplyCapeState(false);
             _capeHasExtents = false;
             Model = loaded;
+            InvalidateBuffers();
             Status = Model == null ? GameControlStatus.Error : GameControlStatus.Ready;
         }
 
@@ -229,7 +230,37 @@ namespace Client.Main.Objects.Wings
                 ApplyCapeState(false);
             }
 
+            BlendMeshState = BlendState.Additive;
+            InvalidateBuffers();
             Status = Model == null ? GameControlStatus.Error : GameControlStatus.Ready;
+        }
+
+        // SourceMain5.2 RenderPartObjectBody: these wing meshes are additive energy/glow layers on black backgrounds.
+        protected override bool IsBlendMesh(int mesh)
+        {
+            if (!_isCapeLike)
+            {
+                switch (ItemIndex)
+                {
+                    case 36: // Wing of Storm (Wing08): meshes 0 and 1 are additive lightning/flame sheets; mesh 2 is frame
+                        return mesh != 2;
+                    case 39: // Wing of Ruin (Wing11): mesh 0 is additive glow; mesh 1 is body
+                        return mesh != 1;
+                    case 0:   // Wings of Elf
+                    case 3:   // Wings of Spirits
+                    case 132: // Small Wings of Elf
+                        if (mesh == 0)
+                            return true;
+                        break;
+                }
+            }
+
+            return base.IsBlendMesh(mesh);
+        }
+
+        protected override bool ShouldApplyItemMaterial(int meshIndex)
+        {
+            return !IsBlendMesh(meshIndex) && base.ShouldApplyItemMaterial(meshIndex);
         }
 
         private void ApplyCapeState(bool isCape)
