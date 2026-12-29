@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Client.Data.BMD
@@ -8,6 +9,9 @@ namespace Client.Data.BMD
     /// </summary>
     public static class SkillDefinitions
     {
+        private const string RageBuffSound1 = "Sound/Ragefighter/Rage_Buff_1.wav";
+        private const string RageBuffSound2 = "Sound/Ragefighter/Rage_Buff_2.wav";
+
         /// <summary>
         /// Mapping of skill IDs to their types (AREA/TARGET/SELF).
         /// Based on SendRequestMagic vs SendRequestMagicContinue in original client.
@@ -40,7 +44,7 @@ namespace Client.Data.BMD
             { 21, SkillType.Target },  // Uppercut
             { 22, SkillType.Target },    // Cyclone
             { 23, SkillType.Target },  // Slash
-            { 24, SkillType.Target },  // Triple Shot
+            { 24, SkillType.Area },    // Triple Shot (SkillElf: SendRequestMagicContinue, ZzzInterface.cpp:3145)
             { 26, SkillType.Target },  // Heal
 
             // ID 27-52: Elf/Summoner Skills
@@ -61,17 +65,17 @@ namespace Client.Data.BMD
             { 43, SkillType.Target },  // Death Stab
             { 44, SkillType.Target },  // Crescent Moon Slash
             { 45, SkillType.Target },  // Lance
-            { 46, SkillType.Area },    // Starfall
+            { 46, SkillType.Target },  // Deep Impact
             { 47, SkillType.Target },  // Impale
             { 48, SkillType.Self },    // Swell Life
             { 49, SkillType.Target },  // Fire Breath
             { 51, SkillType.Target },  // Ice Arrow
-            { 52, SkillType.Target },  // Penetration
+            { 52, SkillType.Area },    // Penetration (AttackElf: SendRequestMagicContinue, ZzzInterface.cpp:4831)
 
             // ID 55-79: Dark Lord/Mixed Skills
             { 55, SkillType.Area },    // Fire Slash
             { 56, SkillType.Target },  // Power Slash
-            { 57, SkillType.Area },    // Spiral Slash
+            { 57, SkillType.Target },  // Spiral Slash
             { 60, SkillType.Self },    // Force
             { 61, SkillType.Target },  // Fire Burst
             { 62, SkillType.Area },    // Earthshake
@@ -102,7 +106,7 @@ namespace Client.Data.BMD
             { 211, SkillType.Self },   // Spell of Restriction
             { 212, SkillType.Self },   // Spell of Pursuit
             { 213, SkillType.Target }, // Shield-Burn
-            { 214, SkillType.Target }, // Drain Life
+            { 214, SkillType.Area },   // Drain Life (area request with target key)
             { 458, SkillType.Area },   // Drain Life Strengthener
             { 215, SkillType.Area },   // Chain Lightning
             { 217, SkillType.Self },   // Damage Reflection
@@ -122,7 +126,7 @@ namespace Client.Data.BMD
             { 233, SkillType.Self },   // Expansion of Wizardry
             { 234, SkillType.Self },   // Recovery
             { 235, SkillType.Area },   // Multi-Shot
-            { 236, SkillType.Target }, // Flame Strike
+            { 236, SkillType.Area },   // Flame Strike
             { 237, SkillType.Area },   // Gigantic Storm
             { 238, SkillType.Area },   // Chaotic Diseier
             { 508, SkillType.Target }, // Fire Burst Strength
@@ -138,6 +142,20 @@ namespace Client.Data.BMD
             { 268, SkillType.Self },   // Increase Block
             { 269, SkillType.Target }, // Charge
             { 270, SkillType.Target }, // Phoenix Shot
+
+            // Ice Storm master variants (Ice Up I-V)
+            { 302, SkillType.Area },   // Ice Up
+            { 303, SkillType.Area },   // Ice Up II
+            { 304, SkillType.Area },   // Ice Up III
+            { 305, SkillType.Area },   // Ice Up IV
+            { 306, SkillType.Area },   // Ice Up V
+
+            // Earthquake master variants (Earth Shake I-V)
+            { 515, SkillType.Area },
+            { 516, SkillType.Area },
+            { 517, SkillType.Area },
+            { 518, SkillType.Area },
+            { 519, SkillType.Area },
 
             // ID 495: Earth Prison
             { 495, SkillType.Area },   // Earth Prison
@@ -183,6 +201,9 @@ namespace Client.Data.BMD
         /// </summary>
         public static string? GetSkillSound(int skillId)
         {
+            if (skillId is 266 or 267 or 268)
+                return Random.Shared.Next(2) == 0 ? RageBuffSound1 : RageBuffSound2;
+
             return SkillSounds.TryGetValue(skillId, out var soundPath) ? soundPath : null;
         }
 

@@ -289,6 +289,70 @@ namespace Client.Main.Core
         public static OfflineItemData CreateTownPortalScroll(byte slot, byte count = 3)
             => CreateItem(slot, GroupPotions, ItemTownPortalScroll, level: 0, durability: count);
 
+        /// <summary>
+        /// Builds a +15 Level 380 armor set matching the given class (using exact S6 item.bmd indices
+        /// and durabilities), plus its matching +15 Level 3 wing/cape, 2 rings, and 1 pendant.
+        /// Magic Gladiator omits Helm (Volcano has no helm) and Rage Fighter omits Gloves (Phoenix Soul has no gloves).
+        /// </summary>
+        public static System.Collections.Generic.List<OfflineItemData> CreateClass380Equipment(
+            MUnique.OpenMU.Network.Packets.CharacterClassNumber characterClass)
+        {
+            const byte gearLevel = 15;
+            const byte groupHelm = 7;
+            const byte groupArmor = 8;
+            const byte groupPants = 9;
+            const byte groupGloves = 10;
+            const byte groupBoots = 11;
+            const byte groupWings = 12;
+            const byte groupAccessory = 13;
+
+            var (setIndex, setDur, hasHelm, hasGloves, wingIndex) = characterClass switch
+            {
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkWizard
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.SoulMaster
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.GrandMaster
+                    => ((short)30, (byte)86, true, true, (short)37),   // Venom Mist + Wings of Eternal
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.FairyElf
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.MuseElf
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.HighElf
+                    => ((short)31, (byte)86, true, true, (short)38),   // Sylphid Ray + Wings of Illusion
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.MagicGladiator
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DuelMaster
+                    => ((short)32, (byte)95, false, true, (short)39),  // Volcano (no helm) + Wings of Ruin
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.DarkLord
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.LordEmperor
+                    => ((short)33, (byte)82, true, true, (short)40),   // Sunlight + Cape of Emperor
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.Summoner
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.BloodySummoner
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.DimensionMaster
+                    => ((short)43, (byte)75, true, true, (short)43),   // Storm Blitz + Wings of Dimension
+
+                MUnique.OpenMU.Network.Packets.CharacterClassNumber.RageFighter
+                    or MUnique.OpenMU.Network.Packets.CharacterClassNumber.FistMaster
+                    => ((short)73, (byte)88, true, false, (short)50),  // Phoenix Soul (no gloves) + Cape of Overrule
+
+                _ => ((short)29, (byte)90, true, true, (short)36),     // Dragon Knight + Wings of Storm (DK/BK/BM)
+            };
+
+            var items = new System.Collections.Generic.List<OfflineItemData>(9);
+            if (hasHelm)
+                items.Add(CreateItem(SlotHelm, groupHelm, setIndex, level: gearLevel, durability: setDur));
+            items.Add(CreateItem(SlotArmor, groupArmor, setIndex, level: gearLevel, durability: setDur));
+            items.Add(CreateItem(SlotPants, groupPants, setIndex, level: gearLevel, durability: setDur));
+            if (hasGloves)
+                items.Add(CreateItem(SlotGloves, groupGloves, setIndex, level: gearLevel, durability: setDur));
+            items.Add(CreateItem(SlotBoots, groupBoots, setIndex, level: gearLevel, durability: setDur));
+            items.Add(CreateItem(SlotWings, groupWings, wingIndex, level: gearLevel, durability: 220));
+            items.Add(CreateItem(SlotPendant, groupAccessory, 12, level: gearLevel, durability: 50));  // Pendant of Lightning
+            items.Add(CreateItem(SlotRingLeft, groupAccessory, 8, level: gearLevel, durability: 50));  // Ring of Ice
+            items.Add(CreateItem(SlotRingRight, groupAccessory, 9, level: gearLevel, durability: 50)); // Ring of Poison
+            return items;
+        }
+
         public static string ToHex(ReadOnlySpan<byte> data) => Convert.ToHexString(data);
 
         public static bool TryFromHex(string hex, out byte[] bytes)

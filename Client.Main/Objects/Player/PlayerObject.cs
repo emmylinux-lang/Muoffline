@@ -745,8 +745,16 @@ namespace Client.Main.Objects.Player
 
         private void SetCachedPartModelPath(ModelObject part, string modelPath)
         {
-            if (part == Helm) _helmModelPath = modelPath;
-            else if (part == HelmMask) _helmMaskModelPath = modelPath;
+            if (part == Helm)
+            {
+                _helmModelPath = modelPath;
+                Helm.ModelPath = modelPath;
+            }
+            else if (part == HelmMask)
+            {
+                _helmMaskModelPath = modelPath;
+                HelmMask.ModelPath = modelPath;
+            }
             else if (part == Armor) _armorModelPath = modelPath;
             else if (part == Pants) _pantsModelPath = modelPath;
             else if (part == Gloves) _glovesModelPath = modelPath;
@@ -3695,6 +3703,7 @@ namespace Client.Main.Objects.Player
 
             HelmMask.Hidden = true;
             HelmMask.Model = null;
+            HelmMask.ModelPath = null;
             _helmMaskModelPath = null;
             ClearItemProperties(HelmMask);
         }

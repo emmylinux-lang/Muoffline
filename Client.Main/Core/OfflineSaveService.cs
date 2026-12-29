@@ -54,6 +54,7 @@ namespace Client.Main.Core
 
         public uint Zen { get; set; } = OfflineSaveService.DefaultZen;
         public byte InventoryExpansionState { get; set; }
+        public bool Starter380GearApplied { get; set; }
         public List<OfflineItemData> EquippedItems { get; set; } = new();
         public List<OfflineItemData> InventoryItems { get; set; } = new();
         public List<OfflineSkillData> Skills { get; set; } = new();
@@ -128,8 +129,8 @@ namespace Client.Main.Core
 
         public OfflineSaveData LoadOrCreate()
         {
-            SaveWriteRequest writeRequest;
-            OfflineSaveData created;
+            SaveWriteRequest? writeRequest = null;
+            OfflineSaveData created = null;
             lock (_sync)
             {
                 if (File.Exists(SaveFilePath))
@@ -140,13 +141,23 @@ namespace Client.Main.Core
                         var loaded = JsonSerializer.Deserialize(json, OfflineSaveJsonContext.Default.OfflineSaveData);
                         if (loaded?.Character != null)
                         {
-                            NormalizeSaveData(loaded);
+                            bool upgraded = NormalizeSaveData(loaded);
                             Current = loaded;
-                            _isDirty = false;
-                            _logger?.LogInformation("Loaded offline save from {Path} ({Name}, Lv {Level}, Map {MapId} {X},{Y}).",
-                                SaveFilePath, loaded.Character.Name, loaded.Character.Level,
-                                loaded.Character.MapId, loaded.Character.PositionX, loaded.Character.PositionY);
-                            return Current;
+                            if (upgraded)
+                            {
+                                _pendingVersion = ++_saveVersion;
+                                _isDirty = true;
+                                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                                created = Current;
+                            }
+                            else
+                            {
+                                _isDirty = false;
+                                _logger?.LogInformation("Loaded offline save from {Path} ({Name}, Lv {Level}, Map {MapId} {X},{Y}).",
+                                    SaveFilePath, loaded.Character.Name, loaded.Character.Level,
+                                    loaded.Character.MapId, loaded.Character.PositionX, loaded.Character.PositionY);
+                                return Current;
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -155,15 +166,19 @@ namespace Client.Main.Core
                     }
                 }
 
-                Current = CreateDefaultSave();
-                _pendingVersion = ++_saveVersion;
-                _isDirty = true;
-                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
-                created = Current;
+                if (created == null)
+                {
+                    Current = CreateDefaultSave();
+                    _pendingVersion = ++_saveVersion;
+                    _isDirty = true;
+                    writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                    created = Current;
+                }
             }
 
-            WriteRequestToDisk(writeRequest);
-            _logger?.LogInformation("Created default offline save at {Path}.", SaveFilePath);
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
+            _logger?.LogInformation("Initialized offline save at {Path}.", SaveFilePath);
             return created;
         }
 
@@ -172,11 +187,19 @@ namespace Client.Main.Core
             const CharacterClassNumber defaultClass = CharacterClassNumber.DarkKnight;
             var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(defaultClass);
             ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
+            var equipped = new List<OfflineItemData>
+            {
+                OfflineItemCodec.CreateShortSword(OfflineItemCodec.SlotRightHand)
+            };
+            equipped.AddRange(OfflineItemCodec.CreateClass380Equipment(defaultClass));
+
             var derived = Utilities.CharacterStatCalculator.CalculateAll(defaultClass, DefaultLevel, str, agi, vit, ene, cmd);
+            var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(equipped);
+            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(defaultClass, agi) + equipBonuses.Defense;
             uint maxHp = derived.MaxHealth;
             uint maxMp = derived.MaxMana;
             uint maxAg = derived.MaxAbility;
-            uint maxSd = derived.MaxShield;
+            uint maxSd = Utilities.CharacterStatCalculator.CalculateMaxShield(DefaultLevel, str, agi, vit, ene, cmd, totalDef);
 
             return new OfflineSaveData
             {
@@ -208,10 +231,8 @@ namespace Client.Main.Core
                     CurrentAbility = maxAg,
                     MaximumAbility = maxAg,
                     Zen = DefaultZen,
-                    EquippedItems = new List<OfflineItemData>
-                    {
-                        OfflineItemCodec.CreateShortSword(OfflineItemCodec.SlotRightHand)
-                    },
+                    Starter380GearApplied = true,
+                    EquippedItems = equipped,
                     InventoryItems = new List<OfflineItemData>
                     {
                         OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 10),
@@ -541,8 +562,9 @@ namespace Client.Main.Core
             }
         }
 
-        private static void NormalizeSaveData(OfflineSaveData data)
+        private static bool NormalizeSaveData(OfflineSaveData data)
         {
+            bool upgraded = false;
             data.Character ??= new OfflineCharacterData();
             data.Character.EquippedItems ??= new List<OfflineItemData>();
             data.Character.InventoryItems ??= new List<OfflineItemData>();
@@ -558,6 +580,7 @@ namespace Client.Main.Core
                         it.HasLuck, it.HasSkill, it.ExcellentFlags, it.AncientDiscriminator,
                         it.AncientBonusOption, it.HarmonyOption, it.HasGuardian, it.SocketBonusOption, it.SocketOptions);
                     it.DataHex = OfflineItemCodec.ToHex(raw);
+                    upgraded = true;
                 }
             }
             Utilities.InventoryGridHelper.RelocateOverlappingOfflineItems(
@@ -589,6 +612,13 @@ namespace Client.Main.Core
             }
 
             var cls = ParseClass(data.Character.Class);
+            if (!data.Character.Starter380GearApplied)
+            {
+                ApplyStarter380Gear(data.Character, cls);
+                data.Character.Starter380GearApplied = true;
+                upgraded = true;
+            }
+
             var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(data.Character.EquippedItems);
             int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, data.Character.Agility) + equipBonuses.Defense;
             uint computedSd = Utilities.CharacterStatCalculator.CalculateMaxShield(
@@ -599,12 +629,55 @@ namespace Client.Main.Core
                 data.Character.Energy,
                 data.Character.Leadership,
                 totalDef);
-            if (data.Character.MaximumShield == 0 || (data.Character.MaximumShield == 100 && computedSd > 100))
+            if (data.Character.MaximumShield == 0 || (data.Character.MaximumShield == 100 && computedSd > 100) || upgraded)
             {
                 bool wasFull = data.Character.CurrentShield >= data.Character.MaximumShield;
                 data.Character.MaximumShield = computedSd;
                 data.Character.CurrentShield = wasFull ? computedSd : Math.Min(data.Character.CurrentShield, computedSd);
             }
+
+            return upgraded;
+        }
+
+        private static void ApplyStarter380Gear(OfflineCharacterData character, CharacterClassNumber cls)
+        {
+            var loadout = OfflineItemCodec.CreateClass380Equipment(cls);
+            for (int i = 0; i < loadout.Count; i++)
+            {
+                var target = loadout[i];
+                int existingIndex = character.EquippedItems.FindIndex(eq => eq != null && eq.Slot == target.Slot);
+                if (existingIndex >= 0)
+                {
+                    var existing = character.EquippedItems[existingIndex];
+                    // Already wearing the exact requested item at +15? Leave it untouched.
+                    if (existing.Group == target.Group && existing.Number == target.Number && existing.Level >= target.Level)
+                        continue;
+
+                    var def = Utilities.ItemDatabase.GetItemDefinition(existing.Group, existing.Number);
+                    int w = Math.Max(1, def?.Width ?? 1);
+                    int h = Math.Max(1, def?.Height ?? 1);
+                    if (Utilities.InventoryGridHelper.TryFindFirstFreeSlotOffline(
+                            character.InventoryItems, w, h, character.InventoryExpansionState, out byte freeSlot))
+                    {
+                        existing.Slot = freeSlot;
+                        character.InventoryItems.Add(existing);
+                    }
+                    else
+                    {
+                        // Inventory full: preserve existing equipped item instead of overwriting/losing it.
+                        continue;
+                    }
+
+                    character.EquippedItems[existingIndex] = target;
+                }
+                else
+                {
+                    character.EquippedItems.Add(target);
+                }
+            }
+
+            character.EquippedItems.Sort((a, b) => a.Slot.CompareTo(b.Slot));
+            character.InventoryItems.Sort((a, b) => a.Slot.CompareTo(b.Slot));
         }
 
         private static List<OfflineSkillData> CreateStarterSkills(CharacterClassNumber characterClass)
