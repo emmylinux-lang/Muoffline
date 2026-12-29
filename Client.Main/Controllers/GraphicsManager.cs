@@ -123,11 +123,16 @@ namespace Client.Main.Controllers
 
         public void UpdateRenderScale()
         {
+            if (_graphicsDevice == null)
+                return;
+
             // Dispose old render targets
             MainRenderTarget?.Dispose();
+            MainRenderTarget = null;
             TempTarget1?.Dispose();
             TempTarget2?.Dispose();
             EffectRenderTarget?.Dispose();
+            EffectRenderTarget = null;
 
             // Recreate with new scale
             InitializeRenderTargets();
@@ -142,7 +147,8 @@ namespace Client.Main.Controllers
                     actualWidth,
                     actualHeight,
                     settings.UiVirtualWidth,
-                    settings.UiVirtualHeight);
+                    settings.UiVirtualHeight,
+                    UiScaler.Mode);
             }
         }
 

@@ -467,8 +467,6 @@ namespace Client.Main
 
             ApplyGraphicsConfiguration(AppSettings.Graphics);
             GraphicsQualityManager.ApplyFromSettings(AppSettings.Graphics, GraphicsDevice?.Adapter ?? GraphicsAdapter.DefaultAdapter, _logger);
-            var persistedSettings = Configuration.GameSettingsStore.Load(_logger);
-            ApplyGameSettings(persistedSettings, saveAfterApply: false);
             ApplyGraphicsOptions();
 
             // Configure screen size for mobile platforms AFTER graphics device is ready
@@ -528,6 +526,9 @@ namespace Client.Main
                 UiScaler.ActualSize.Y);
 
                 base.Initialize();
+
+                var persistedSettings = Configuration.GameSettingsStore.Load(_logger);
+                ApplyGameSettings(persistedSettings, saveAfterApply: false);
 
                 var gd = GraphicsDevice;
                 DiagnosticLog?.Invoke(
