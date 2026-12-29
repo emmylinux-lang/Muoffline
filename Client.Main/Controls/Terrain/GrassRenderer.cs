@@ -278,22 +278,59 @@ namespace Client.Main.Controls.Terrain
 
             // Don't block rendering thread with .GetResult() - only draw when _texReady
 
-            _grassEffect.World = Matrix.Identity;
-            _grassEffect.View = Camera.Instance.View;
-            _grassEffect.Projection = Camera.Instance.Projection;
-            _grassEffect.Texture = _grassSpriteTexture;
-            _grassEffect.Alpha = 1f; // Force full vertex/diffuse alpha to avoid accidental fade
-            _grassEffect.AlphaFunction = CompareFunction.Greater;
-            _grassEffect.ReferenceAlpha = 64;
-            _grassEffect.VertexColorEnabled = true;
-
             int triCount = _grassBatchCount / 3;
-            if (_grassEffect.CurrentTechnique == null) return; // Added null check for CurrentTechnique
-            foreach (var pass in _grassEffect.CurrentTechnique.Passes)
+            var grassShadowEffect = GroundShadowMask.Enabled && GroundShadowMask.HasValidMask
+                ? GraphicsManager.Instance?.GrassShadowEffect
+                : null;
+
+            if (grassShadowEffect != null && !grassShadowEffect.IsDisposed && grassShadowEffect.CurrentTechnique != null)
             {
-                pass.Apply();
-                dev.DrawUserPrimitives(PrimitiveType.TriangleList, _grassBatch, 0, triCount);
-                DrawnTriangles += triCount;
+                var prevSampler1 = dev.SamplerStates[1];
+                var prevTex1 = dev.Textures[1];
+                try
+                {
+                    dev.SamplerStates[0] = SamplerState.PointClamp;
+                    dev.SamplerStates[1] = SamplerState.LinearClamp;
+                    grassShadowEffect.Parameters["WorldViewProjection"]?.SetValue(Camera.Instance.View * Camera.Instance.Projection);
+                    grassShadowEffect.Parameters["ShadowMaskViewProjection"]?.SetValue(GroundShadowMask.ViewProjection);
+                    grassShadowEffect.Parameters["ShadowStrength"]?.SetValue(0.85f);
+                    (grassShadowEffect.Parameters["GrassTexture"] ?? grassShadowEffect.Parameters["GrassSampler"])?.SetValue(_grassSpriteTexture);
+                    (grassShadowEffect.Parameters["ShadowMask"] ?? grassShadowEffect.Parameters["ShadowMaskSampler"])?.SetValue(GroundShadowMask.Texture);
+                    dev.Textures[0] = _grassSpriteTexture;
+                    dev.Textures[1] = GroundShadowMask.Texture;
+
+                    foreach (var pass in grassShadowEffect.CurrentTechnique.Passes)
+                    {
+                        pass.Apply();
+                        dev.DrawUserPrimitives(PrimitiveType.TriangleList, _grassBatch, 0, triCount);
+                        DrawnTriangles += triCount;
+                    }
+                }
+                finally
+                {
+                    dev.Textures[1] = prevTex1;
+                    dev.SamplerStates[1] = prevSampler1;
+                    (grassShadowEffect.Parameters["ShadowMask"] ?? grassShadowEffect.Parameters["ShadowMaskSampler"])?.SetValue((Texture2D)null);
+                }
+            }
+            else
+            {
+                _grassEffect.World = Matrix.Identity;
+                _grassEffect.View = Camera.Instance.View;
+                _grassEffect.Projection = Camera.Instance.Projection;
+                _grassEffect.Texture = _grassSpriteTexture;
+                _grassEffect.Alpha = 1f; // Force full vertex/diffuse alpha to avoid accidental fade
+                _grassEffect.AlphaFunction = CompareFunction.Greater;
+                _grassEffect.ReferenceAlpha = 64;
+                _grassEffect.VertexColorEnabled = true;
+
+                if (_grassEffect.CurrentTechnique == null) return;
+                foreach (var pass in _grassEffect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    dev.DrawUserPrimitives(PrimitiveType.TriangleList, _grassBatch, 0, triCount);
+                    DrawnTriangles += triCount;
+                }
             }
 
             Flushes++;

@@ -122,6 +122,8 @@ namespace Client.Main.Objects
                     if (effect == null || _boneTextures?[mesh] == null)
                         return;
 
+                    GroundShadowMask.Record(vertexBuffer, indexBuffer, _boneTextures[mesh], shadowWorld, shadowOpacity);
+
                     effect.Parameters["World"]?.SetValue(shadowWorld);
                     effect.Parameters["ViewProjection"]?.SetValue(view * projection);
                     effect.Parameters["ShadowTint"]?.SetValue(new Vector4(0, 0, 0, shadowOpacity));

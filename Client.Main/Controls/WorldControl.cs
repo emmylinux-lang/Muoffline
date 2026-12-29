@@ -833,9 +833,12 @@ namespace Client.Main.Controls
 
             // Draws
             ModelObject.ResetDeferredMeshFrameMetrics();
+            Graphics.GroundShadowMask.BeginFrame();
             DrawListWithSpriteBatchGrouping(_solidBehind, DepthStateDefault, time);
             DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
             DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
+            if (Camera.Instance != null)
+                Graphics.GroundShadowMask.Render(GraphicsDevice, Camera.Instance.Target);
 
             // Draw post-pass (DrawAfter) — nameplates are batched here and flushed right after EndWorldGlow in Draw()
             Helpers.OverheadNameplateRenderer.BeginBatch();
@@ -1030,6 +1033,7 @@ namespace Client.Main.Controls
             Graphics.WorldFog.Height = Graphics.HeightFogPreset.None;
             Graphics.WorldFog.DistanceFogEnabled = false;
             Graphics.WorldFog.SetOnSharedEffects(false);
+            Graphics.GroundShadowMask.Reset();
 
             base.Dispose();
 

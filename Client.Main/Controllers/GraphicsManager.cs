@@ -41,6 +41,7 @@ namespace Client.Main.Controllers
         public Effect MonsterMaterialEffect { get; private set; }
         public Effect DynamicLightingEffect { get; private set; }
         public Effect SceneBloomEffect { get; private set; }
+        public Effect GrassShadowEffect { get; private set; }
         public ShadowMapRenderer ShadowMapRenderer { get; private set; }
         
         // RasterizerState cache to avoid per-mesh allocations
@@ -76,6 +77,7 @@ namespace Client.Main.Controllers
             MonsterMaterialEffect = LoadEffect("MonsterMaterial");
             DynamicLightingEffect = LoadEffect("DynamicLighting");
             SceneBloomEffect = LoadEffect("SceneBloom");
+            GrassShadowEffect = LoadEffect("GrassShadow");
             ShadowMapRenderer = new ShadowMapRenderer(_graphicsDevice);
 
             InitializeFXAAEffect();
@@ -296,6 +298,8 @@ namespace Client.Main.Controllers
             ShadowEffect?.Dispose();
             DynamicLightingEffect?.Dispose();
             SceneBloomEffect?.Dispose();
+            GrassShadowEffect?.Dispose();
+            GroundShadowMask.Dispose();
             ItemMaterialEffect?.Dispose();
             MonsterMaterialEffect?.Dispose();
             AlphaTestEffect3D?.Dispose();

@@ -51,10 +51,10 @@ namespace Client.Main.Graphics
         {
             ColorSourceBlend = Blend.SourceAlpha,
             ColorDestinationBlend = Blend.InverseSourceAlpha,
-            AlphaSourceBlend = Blend.One,
-            AlphaDestinationBlend = Blend.One,
             ColorBlendFunction = BlendFunction.Add,
-            AlphaBlendFunction = BlendFunction.Max
+            AlphaSourceBlend = (System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS()) ? Blend.Zero : Blend.One,
+            AlphaDestinationBlend = Blend.One,
+            AlphaBlendFunction = (System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS()) ? BlendFunction.Add : BlendFunction.Max
         };
 
         public static readonly BlendState ColorState = new()
