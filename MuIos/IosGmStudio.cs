@@ -676,7 +676,7 @@ namespace MuIos
                     {
                         Text = subtitle,
                         TextColor = TextMuted,
-                        Font = UIFont.MonospacedSystemFontOfSize(10.5f, UIFontWeight.Regular),
+                        Font = UIFont.GetMonospacedSystemFont(10.5f, UIFontWeight.Regular),
                         Lines = 1
                     });
 
@@ -860,7 +860,7 @@ namespace MuIos
                 {
                     Text = $"Hex: {AdminCatalog.BuildDataHex(_draftItem)}",
                     TextColor = AccentGold,
-                    Font = UIFont.MonospacedSystemFontOfSize(11, UIFontWeight.Regular),
+                    Font = UIFont.GetMonospacedSystemFont(11, UIFontWeight.Regular),
                     Lines = 0
                 };
                 optCard.AddArrangedSubview(hexLabel);
@@ -1018,7 +1018,7 @@ namespace MuIos
                         {
                             Text = $"[{entry.TimestampUtc}] {entry.Action} → {entry.Target}: {entry.Detail}",
                             TextColor = TextMuted,
-                            Font = UIFont.MonospacedSystemFontOfSize(11, UIFontWeight.Regular),
+                            Font = UIFont.GetMonospacedSystemFont(11, UIFontWeight.Regular),
                             Lines = 0
                         });
                     }
@@ -1167,7 +1167,8 @@ namespace MuIos
                 if (sheet.PopoverPresentationController != null)
                 {
                     sheet.PopoverPresentationController.SourceView = anchor ?? View;
-                    sheet.PopoverPresentationController.SourceRect = anchor?.Bounds ?? new CGRect(View.Bounds.MidX, View.Bounds.MidY, 1, 1);
+                    var bounds = View.Bounds;
+                    sheet.PopoverPresentationController.SourceRect = anchor?.Bounds ?? new CGRect(bounds.X + bounds.Width * 0.5f, bounds.Y + bounds.Height * 0.5f, 1, 1);
                 }
                 PresentViewController(sheet, true, null);
             }
