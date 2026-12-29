@@ -3849,7 +3849,10 @@ namespace Client.Main.Objects.Player
 
             }
 
-            SoundController.Instance.PlayBufferWithAttenuation(soundPath, Position, world.Walker.Position);
+            bool safeZone = world.Terrain?.RequestTerrainFlag((int)Location.X, (int)Location.Y).HasFlag(Client.Data.ATT.TWFlags.SafeZone) == true;
+            byte tile = world.Terrain?.GetBaseTextureIndexAt((int)Location.X, (int)Location.Y) ?? 0;
+            string eventSound = PlayerSoundEvents.Pick("heroFootstep", world.MapId, tile, safeZone);
+            SoundController.Instance.PlayBufferWithAttenuation(eventSound ?? soundPath, Position, world.Walker.Position);
         }
 
         /// <summary>

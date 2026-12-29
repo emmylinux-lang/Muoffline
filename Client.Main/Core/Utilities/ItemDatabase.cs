@@ -40,9 +40,19 @@ namespace Client.Main.Core.Utilities
             {
                 var reader = new ItemBMDReader();
 
-                var itemsPath = Path.Combine(Constants.DataPath, "Local", "item.bmd");
+                var itemsPath = Utils.GetActualPath(Path.Combine(Constants.DataPath, "Local", "item.bmd"));
 
-                var items = await reader.Load(itemsPath).ConfigureAwait(false);
+                List<ItemBMD> items;
+                if (!string.IsNullOrEmpty(itemsPath) && File.Exists(itemsPath))
+                {
+                    items = await reader.Load(itemsPath).ConfigureAwait(false);
+                }
+                else
+                {
+                    _logger?.LogWarning("External item.bmd not found at {Path}; falling back to embedded S6 data.", itemsPath);
+                    using var stream = global::Client.Main.Data.EmbeddedS6Data.Open("item.bmd");
+                    items = await reader.Load(stream).ConfigureAwait(false);
+                }
 
                 foreach (var item in items)
                 {

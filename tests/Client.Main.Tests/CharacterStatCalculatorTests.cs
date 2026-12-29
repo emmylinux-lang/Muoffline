@@ -23,6 +23,7 @@ internal static class Program
         EquipmentAttributeTests.RunAll(Run, True);
         MovementSimulationTests.RunAll(Run, True);
         SkillAssignmentTests.RunAll(Run, True);
+        Phase1DataAndAudioTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

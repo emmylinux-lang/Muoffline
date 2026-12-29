@@ -242,6 +242,12 @@ namespace Client.Main.Controls
             // tasks.Add(Container.Load());
             await Task.WhenAll(tasks);
 
+            // Fill default map music/ambient when the world class does not specify custom paths
+            if (string.IsNullOrEmpty(BackgroundMusicPath))
+                BackgroundMusicPath = WorldAudioDatabase.GetMusic(MapId);
+            if (string.IsNullOrEmpty(AmbientSoundPath))
+                AmbientSoundPath = WorldAudioDatabase.GetAmbient(MapId);
+
             // Play or stop background music
             if (!string.IsNullOrEmpty(BackgroundMusicPath))
                 SoundController.Instance.PlayBackgroundMusic(BackgroundMusicPath);
@@ -845,6 +851,9 @@ namespace Client.Main.Controls
         public override void Dispose()
         {
             var sw = Stopwatch.StartNew();
+
+            // Silence looping object sounds tied to the previous map before releasing its objects
+            SoundController.Instance.StopAllManagedLoops();
 
             // Dispose and remove all objects except the local player
             foreach (var obj in Objects.ToArray())

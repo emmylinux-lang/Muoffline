@@ -68,9 +68,12 @@ namespace Client.Main.Data
 
             try
             {
-                var movereqPath = Path.Combine(Constants.DataPath, "Local", "movereq.bmd");
-                using var fileStream = new FileStream(movereqPath, FileMode.Open, FileAccess.Read);
-                var records = LoadMovereqRecords(fileStream);
+                var movereqPath = Client.Main.Core.Utilities.Utils.GetActualPath(
+                    Path.Combine(Constants.DataPath, "Local", "movereq.bmd"));
+                using Stream stream = !string.IsNullOrEmpty(movereqPath) && File.Exists(movereqPath)
+                    ? new FileStream(movereqPath, FileMode.Open, FileAccess.Read)
+                    : EmbeddedS6Data.Open("movereq_eng.bmd");
+                var records = LoadMovereqRecords(stream);
                 moveCommands = BuildMoveCommandInfos(records);
                 return moveCommands.Count > 0;
             }

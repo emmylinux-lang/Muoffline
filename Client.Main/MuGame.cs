@@ -562,6 +562,9 @@ namespace Client.Main
             // Process prioritized tasks using the task scheduler
             _taskScheduler.ProcessFrame();
 
+            // Drive music crossfades, stale loop pause, and unused music cache cleanup
+            Controllers.SoundController.Instance.Update();
+
             try // outer try
             {
                 GameTime = gameTime;

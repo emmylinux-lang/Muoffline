@@ -59,13 +59,16 @@ namespace Client.Main.Core.Utilities
                 }
             }
 
+            var reader = new SkillBMDReader();
             if (resolvedPath == null)
             {
-                _logger?.LogWarning("Skill BMD file not found under {DataPath}/Local.", Constants.DataPath);
-                return [];
+                _logger?.LogWarning("Skill BMD file not found under {DataPath}/Local; falling back to embedded S6 skill_eng.bmd.", Constants.DataPath);
+                using var stream = global::Client.Main.Data.EmbeddedS6Data.Open("skill_eng.bmd");
+                var fallbackSkills = await reader.Load(stream);
+                _logger?.LogInformation("Loaded {Count} skills from embedded S6 skill_eng.bmd", fallbackSkills.Count);
+                return fallbackSkills;
             }
 
-            var reader = new SkillBMDReader();
             var skills = await reader.Load(resolvedPath);
             _logger?.LogInformation("Loaded {Count} skills from {Path}", skills.Count, resolvedPath);
             return skills;
