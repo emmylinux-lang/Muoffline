@@ -1853,8 +1853,22 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return true;
             }
 
-            QueueConsumeItemRequest(jewelSlot.Value, targetSlot);
+            byte srcSlot = jewelSlot.Value;
+            var pickedItem = _pickedItemRenderer.Item;
             ReleasePickedItem();
+
+            if (Configuration.GameSettingsStore.Current.ConfirmJewelUpgrade)
+            {
+                string itemName = pickedItem?.Definition?.Name ?? "Ngọc";
+                RequestDialog.Show(
+                    $"Xác nhận dùng {itemName} để cường hóa trang bị?",
+                    onAccept: () => QueueConsumeItemRequest(srcSlot, targetSlot),
+                    acceptText: "Xác nhận",
+                    rejectText: "Huỷ");
+                return true;
+            }
+
+            QueueConsumeItemRequest(srcSlot, targetSlot);
             return true;
         }
 

@@ -92,10 +92,21 @@ namespace Client.Main.Controls.UI.Mobile
         /// </summary>
         public static JoystickLayout ComputeLayout(Vector2 viewSize)
         {
-            Vector2 radii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickRefDiameter);
-            Vector2 knobRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickKnobRefDiameter);
+            float scale = Math.Clamp(Configuration.GameSettingsStore.Current.JoystickScalePercent / 100f, 0.7f, 1.3f);
+            Vector2 radii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickRefDiameter * scale);
+            Vector2 knobRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.JoystickKnobRefDiameter * scale);
             float centerX = MobileHudMetrics.RefX(viewSize, MobileHudMetrics.JoystickRefCenterX);
             float centerY = MobileHudMetrics.RefY(viewSize, MobileHudMetrics.JoystickRefCenterY);
+
+            MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
+            float bottomReserve = global::Client.Main.Controls.UI.Game.Hud.ExperienceBarControl.GetBarHeight(viewSize) + 6f;
+            float minX = safe.Left + radii.X + 4f;
+            float maxX = MathF.Max(minX, viewSize.X - safe.Right - radii.X - 4f);
+            float minY = safe.Top + radii.Y + 4f;
+            float maxY = MathF.Max(minY, viewSize.Y - bottomReserve - radii.Y);
+            centerX = Math.Clamp(centerX, minX, maxX);
+            centerY = Math.Clamp(centerY, minY, maxY);
+
             return new JoystickLayout(
                 new Vector2(centerX, centerY),
                 radii.X,

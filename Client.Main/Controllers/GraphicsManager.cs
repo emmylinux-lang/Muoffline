@@ -170,6 +170,8 @@ namespace Client.Main.Controllers
             return SamplerState.LinearClamp;
         }
 
+        public int ActualMsaaSamples { get; private set; }
+
         private void InitializeRenderTargets()
         {
             PresentationParameters pp = _graphicsDevice.PresentationParameters;
@@ -180,27 +182,64 @@ namespace Client.Main.Controllers
             int targetWidth = Math.Max(1, (int)MathF.Round(backBufferWidth * Constants.RENDER_SCALE));
             int targetHeight = Math.Max(1, (int)MathF.Round(backBufferHeight * Constants.RENDER_SCALE));
 
-            // Apply render scale for internal resolution, guard against zero-sized targets on mobile
+            int requestedSamples = Constants.MSAA_ENABLED ? Math.Max(0, pp.MultiSampleCount) : 0;
+            SurfaceFormat renderTargetFormat = requestedSamples > 0 ? SurfaceFormat.Color : pp.BackBufferFormat;
 
-            // POPRAWKA: Używamy SurfaceFormat.Color zamiast pp.BackBufferFormat dla MSAA
-            // to pomaga z problemem gamma
-            SurfaceFormat renderTargetFormat = Constants.MSAA_ENABLED ? SurfaceFormat.Color : pp.BackBufferFormat;
+            if (requestedSamples > 0)
+            {
+                try
+                {
+                    MainRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
+                        renderTargetFormat, DepthFormat.Depth24,
+                        requestedSamples,
+                        RenderTargetUsage.DiscardContents);
 
-            MainRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                renderTargetFormat, DepthFormat.Depth24,
-                Constants.MSAA_ENABLED ? pp.MultiSampleCount : 0,
-                RenderTargetUsage.DiscardContents);
+                    EffectRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
+                        renderTargetFormat, DepthFormat.Depth24,
+                        requestedSamples,
+                        RenderTargetUsage.DiscardContents);
+
+                    ActualMsaaSamples = MainRenderTarget.MultiSampleCount;
+                    if (ActualMsaaSamples < 2)
+                    {
+                        MainRenderTarget.Dispose();
+                        EffectRenderTarget.Dispose();
+                        ActualMsaaSamples = 0;
+                    }
+                }
+                catch
+                {
+                    MainRenderTarget?.Dispose();
+                    EffectRenderTarget?.Dispose();
+                    MainRenderTarget = null;
+                    EffectRenderTarget = null;
+                    ActualMsaaSamples = 0;
+                }
+            }
+            else
+            {
+                ActualMsaaSamples = 0;
+            }
+
+            if (MainRenderTarget == null || EffectRenderTarget == null)
+            {
+                Constants.MSAA_ENABLED = false;
+                MainRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
+                    pp.BackBufferFormat, DepthFormat.Depth24,
+                    0,
+                    RenderTargetUsage.DiscardContents);
+
+                EffectRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
+                    pp.BackBufferFormat, DepthFormat.Depth24,
+                    0,
+                    RenderTargetUsage.DiscardContents);
+            }
 
             // Temp targets don't need MSAA
             TempTarget1 = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
                 SurfaceFormat.Color, DepthFormat.None);
             TempTarget2 = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
                 SurfaceFormat.Color, DepthFormat.None);
-
-            EffectRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                renderTargetFormat, DepthFormat.Depth24,
-                Constants.MSAA_ENABLED ? pp.MultiSampleCount : 0,
-                RenderTargetUsage.DiscardContents);
         }
 
         private Effect LoadEffect(string effectName)

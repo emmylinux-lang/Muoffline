@@ -19,6 +19,7 @@ namespace Client.Main.Core.Client
         private readonly ILogger<ScopeManager> _logger;
         private readonly CharacterState _characterState; // Needed for position-based calculations to determine proximity
         private readonly ConcurrentDictionary<ushort, ScopeObject> _objectsInScope = new(); // Thread-safe dictionary to store objects in scope, using masked IDs as keys
+        private readonly ConcurrentDictionary<ushort, (uint GuildId, byte GuildRole)> _pendingPlayerGuilds = new();
         private readonly Stack<PlayerScopeObject> _playerPool = new();
         private readonly Stack<NpcScopeObject> _npcPool = new();
         private readonly Stack<MoneyScopeObject> _moneyPool = new();
@@ -46,6 +47,7 @@ namespace Client.Main.Core.Client
         /// <param name="name">The name of the player.</param>
         public void AddOrUpdatePlayerInScope(ushort maskedId, ushort rawId, byte x, byte y, string name)
         {
+            PlayerScopeObject playerObj;
             if (_objectsInScope.TryGetValue(maskedId, out var existing) && existing is PlayerScopeObject existingPlayer)
             {
                 // Fast-path: mutate existing to avoid allocations
@@ -53,6 +55,7 @@ namespace Client.Main.Core.Client
                 existingPlayer.PositionY = y;
                 existingPlayer.Name = name;
                 existingPlayer.LastUpdate = DateTime.UtcNow;
+                playerObj = existingPlayer;
             }
             else
             {
@@ -61,10 +64,68 @@ namespace Client.Main.Core.Client
                 {
                     ReturnScopeObject(existing);
                 }
-                var player = RentPlayer(maskedId, rawId, x, y, name);
-                _objectsInScope[maskedId] = player;
+                playerObj = RentPlayer(maskedId, rawId, x, y, name);
+                _objectsInScope[maskedId] = playerObj;
             }
+
+            if (_pendingPlayerGuilds.TryRemove(maskedId, out var pendingGuild))
+            {
+                playerObj.GuildId = pendingGuild.GuildId;
+                playerObj.GuildRole = pendingGuild.GuildRole;
+            }
+
             _logger.LogTrace("Scope Add/Update: Player {Name} ({Id:X4}, Raw: {RawId:X4}) at [{X},{Y}]", name, maskedId, rawId, x, y);
+        }
+
+        public void UpdatePlayerGuild(ushort maskedId, uint guildId, byte guildRole)
+        {
+            if (_characterState.Id != 0xFFFF && maskedId == (ushort)(_characterState.Id & 0x7FFF))
+            {
+                _characterState.GuildId = guildId;
+                _characterState.GuildRole = guildRole;
+            }
+
+            if (_objectsInScope.TryGetValue(maskedId, out var existing) && existing is PlayerScopeObject player)
+            {
+                player.GuildId = guildId;
+                player.GuildRole = guildRole;
+                _pendingPlayerGuilds.TryRemove(maskedId, out _);
+            }
+            else
+            {
+                _pendingPlayerGuilds[maskedId] = (guildId, guildRole);
+            }
+        }
+
+        public void ClearPlayerGuild(ushort maskedId)
+        {
+            _pendingPlayerGuilds.TryRemove(maskedId, out _);
+            if (_characterState.Id != 0xFFFF && maskedId == (ushort)(_characterState.Id & 0x7FFF))
+            {
+                _characterState.GuildId = 0;
+                _characterState.GuildRole = 0;
+            }
+
+            if (_objectsInScope.TryGetValue(maskedId, out var existing) && existing is PlayerScopeObject player)
+            {
+                player.GuildId = 0;
+                player.GuildRole = 0;
+            }
+        }
+
+        public bool IsSameGuildAsLocalPlayer(ushort targetNetworkId)
+        {
+            uint localGuildId = _characterState.GuildId;
+            if (localGuildId == 0)
+                return false;
+
+            ushort maskedId = (ushort)(targetNetworkId & 0x7FFF);
+            if (_objectsInScope.TryGetValue(maskedId, out var existing) && existing is PlayerScopeObject player)
+                return player.GuildId != 0 && player.GuildId == localGuildId;
+
+            return _pendingPlayerGuilds.TryGetValue(maskedId, out var pending) &&
+                   pending.GuildId != 0 &&
+                   pending.GuildId == localGuildId;
         }
 
         /// <summary>
@@ -253,6 +314,8 @@ namespace Client.Main.Core.Client
                         player.Name = string.Empty;
                         player.AppearanceData = default;
                         player.Class = CharacterClassNumber.DarkWizard;
+                        player.GuildId = 0;
+                        player.GuildRole = 0;
                         _playerPool.Push(player);
                         break;
                     case NpcScopeObject npc:

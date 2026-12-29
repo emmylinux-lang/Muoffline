@@ -298,7 +298,7 @@ namespace Client.Main.Objects
 
         private void DrawNameplate()
         {
-            if (IsDead || !Visible)
+            if (IsDead || !Visible || !Configuration.GameSettingsStore.Current.ShowMonsterInfo)
                 return;
 
             var font = GraphicsManager.Instance.Font;

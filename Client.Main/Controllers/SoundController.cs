@@ -1,4 +1,4 @@
-﻿// File: SoundController.cs
+// File: SoundController.cs
 using Microsoft.Xna.Framework.Audio;
 using NLayer;
 using System;
@@ -48,8 +48,10 @@ namespace Client.Main.Controllers
 
         private SoundController()
         {
-            SoundEffect.MasterVolume = MathHelper.Clamp(Constants.SOUND_EFFECTS_VOLUME / 100f, 0f, 1f);
+            SoundEffect.MasterVolume = 1.0f;
         }
+
+        public string CurrentBackgroundMusicPath => _currentBackgroundMusicPath;
 
         public void StopBackgroundMusic()
         {
@@ -75,9 +77,9 @@ namespace Client.Main.Controllers
 
             if (_currentBackgroundMusicPath == relativePath &&
                 _activeBackgroundMusicInstance != null &&
-                !_activeBackgroundMusicInstance.IsDisposed &&
-                _activeBackgroundMusicInstance.State == SoundState.Playing)
+                !_activeBackgroundMusicInstance.IsDisposed)
             {
+                ApplyBackgroundMusicVolume();
                 return;
             }
 
@@ -126,10 +128,11 @@ namespace Client.Main.Controllers
             {
                 _activeAmbientSoundInstance = ambientEffect.CreateInstance();
                 _activeAmbientSoundInstance.IsLooped = true;
-                _activeAmbientSoundInstance.Volume = 1f; // Lower volume for ambient sounds
+                _activeAmbientSoundInstance.Volume = MathHelper.Clamp(Constants.SOUND_EFFECTS_VOLUME / 100f, 0f, 1f);
                 try
                 {
-                    _activeAmbientSoundInstance.Play();
+                    if (_activeAmbientSoundInstance.Volume > 0f)
+                        _activeAmbientSoundInstance.Play();
                     _currentAmbientSoundPath = relativePath;
                 }
                 catch (Exception ex)
@@ -280,30 +283,66 @@ namespace Client.Main.Controllers
         {
             if (_activeBackgroundMusicInstance != null && !_activeBackgroundMusicInstance.IsDisposed)
             {
-                var rawVolume = Constants.BACKGROUND_MUSIC_VOLUME / 100f;
-                if (rawVolume <= 0f)
+                if (!Constants.BACKGROUND_MUSIC)
                 {
-                    StopBackgroundMusic();
+                    _activeBackgroundMusicInstance.Volume = 0f;
+                    if (_activeBackgroundMusicInstance.State == SoundState.Playing)
+                        _activeBackgroundMusicInstance.Pause();
                     return;
                 }
 
+                var rawVolume = Constants.BACKGROUND_MUSIC_VOLUME / 100f;
+                if (float.IsNaN(rawVolume) || float.IsInfinity(rawVolume))
+                    rawVolume = 1f;
+
                 var volume = MathHelper.Clamp(rawVolume, 0f, 1f);
-
-                if (float.IsNaN(volume) || float.IsInfinity(volume))
-                {
-                    volume = 1f;
-                }
-
-                volume = Math.Max(0f, Math.Min(1f, volume));
-
                 _activeBackgroundMusicInstance.Volume = volume;
+
+                if (volume <= 0f)
+                {
+                    if (_activeBackgroundMusicInstance.State == SoundState.Playing)
+                        _activeBackgroundMusicInstance.Pause();
+                }
+                else if (_activeBackgroundMusicInstance.State != SoundState.Playing)
+                {
+                    try
+                    {
+                        _activeBackgroundMusicInstance.Play();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogDebug($"[ApplyBackgroundMusicVolume] Error resuming BGM: {ex.Message}");
+                    }
+                }
             }
         }
 
         public void ApplySoundEffectsVolume()
         {
-            float master = Constants.SOUND_EFFECTS ? MathHelper.Clamp(Constants.SOUND_EFFECTS_VOLUME / 100f, 0f, 1f) : 0f;
-            SoundEffect.MasterVolume = master;
+            SoundEffect.MasterVolume = 1.0f;
+
+            if (_activeAmbientSoundInstance != null && !_activeAmbientSoundInstance.IsDisposed)
+            {
+                float sfxVol = Constants.SOUND_EFFECTS ? MathHelper.Clamp(Constants.SOUND_EFFECTS_VOLUME / 100f, 0f, 1f) : 0f;
+                _activeAmbientSoundInstance.Volume = sfxVol;
+                if (sfxVol <= 0f)
+                {
+                    if (_activeAmbientSoundInstance.State == SoundState.Playing)
+                        _activeAmbientSoundInstance.Pause();
+                }
+                else if (_activeAmbientSoundInstance.State != SoundState.Playing)
+                {
+                    try
+                    {
+                        _activeAmbientSoundInstance.Play();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogDebug($"[ApplySoundEffectsVolume] Error resuming ambient: {ex.Message}");
+                    }
+                }
+            }
+
             foreach (var entry in _managedLoopingInstances.Values)
             {
                 UpdateManagedLoopVolume(entry);
@@ -537,9 +576,8 @@ namespace Client.Main.Controllers
                 _activeBackgroundMusicInstance.IsLooped = true;
                 try
                 {
-                    ApplyBackgroundMusicVolume();
-                    _activeBackgroundMusicInstance.Play();
                     _currentBackgroundMusicPath = relativePath;
+                    ApplyBackgroundMusicVolume();
                 }
                 catch (Exception ex)
                 {

@@ -393,11 +393,21 @@ using Client.Main.Helpers;
         private static HudLayout ComputeLayout(Vector2 viewSize)
         {
             MobileHudMetrics.SafeInsets safe = MobileHudMetrics.GetSafeInsets(viewSize);
+            var gs = Configuration.GameSettingsStore.Current;
+            float skillScale = Math.Clamp(gs.SkillButtonScalePercent / 100f, 0.7f, 1.3f);
+            float quickScale = Math.Clamp(gs.QuickSlotScalePercent / 100f, 0.7f, 1.3f);
+            int activeQuickCount = Math.Clamp(gs.QuickSlotCount, Configuration.GameSettings.MinQuickSlotCount, Configuration.GameSettings.MaxQuickSlotCount);
+            bool swapPotionChat = gs.SwapPotionChat;
 
-            static CircleButton MakeRefButton(Vector2 vs, float cx, float cy, float diameter, ref float maxRight, ref float maxBottom, ref float minLeft, ref float minTop)
+            Vector2 atkAnchor = new(
+                MobileHudMetrics.RefX(viewSize, MobileHudMetrics.AtkRefCenterX),
+                MobileHudMetrics.RefY(viewSize, MobileHudMetrics.AtkRefCenterY));
+
+            static CircleButton MakeScaledRefButton(Vector2 vs, float cx, float cy, float diameter, float radiusScale, float offsetScale, Vector2 anchor, ref float maxRight, ref float maxBottom, ref float minLeft, ref float minTop)
             {
-                Vector2 radii = MobileHudMetrics.RefCircleRadii(vs, diameter);
-                Vector2 center = new(MobileHudMetrics.RefX(vs, cx), MobileHudMetrics.RefY(vs, cy));
+                Vector2 radii = MobileHudMetrics.RefCircleRadii(vs, diameter * radiusScale);
+                Vector2 baseCenter = new(MobileHudMetrics.RefX(vs, cx), MobileHudMetrics.RefY(vs, cy));
+                Vector2 center = anchor + (baseCenter - anchor) * offsetScale;
                 minLeft = MathF.Min(minLeft, center.X - radii.X);
                 maxRight = MathF.Max(maxRight, center.X + radii.X);
                 minTop = MathF.Min(minTop, center.Y - radii.Y);
@@ -407,19 +417,22 @@ using Client.Main.Helpers;
 
             float minLeft = float.MaxValue, maxRight = float.MinValue;
             float minTop = float.MaxValue, maxBottom = float.MinValue;
+            float utilityOffsetScale = MathF.Max(1.0f, skillScale);
 
-            var atk = MakeRefButton(viewSize, MobileHudMetrics.AtkRefCenterX, MobileHudMetrics.AtkRefCenterY, MobileHudMetrics.AtkRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var skill0 = MakeRefButton(viewSize, MobileHudMetrics.Skill0RefCenterX, MobileHudMetrics.Skill0RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var skill1 = MakeRefButton(viewSize, MobileHudMetrics.Skill1RefCenterX, MobileHudMetrics.Skill1RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var skill2 = MakeRefButton(viewSize, MobileHudMetrics.Skill2RefCenterX, MobileHudMetrics.Skill2RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var skill3 = MakeRefButton(viewSize, MobileHudMetrics.Skill3RefCenterX, MobileHudMetrics.Skill3RefCenterY, MobileHudMetrics.SkillRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var sword = MakeRefButton(viewSize, MobileHudMetrics.SwordRefCenterX, MobileHudMetrics.SwordRefCenterY, MobileHudMetrics.SwordRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var pageToggle = MakeRefButton(viewSize, MobileHudMetrics.PageToggleRefCenterX, MobileHudMetrics.PageToggleRefCenterY, MobileHudMetrics.PageToggleRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
-            var targetLock = MakeRefButton(viewSize, MobileHudMetrics.TargetLockRefCenterX, MobileHudMetrics.TargetLockRefCenterY, MobileHudMetrics.TargetLockRefDiameter, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var atk = MakeScaledRefButton(viewSize, MobileHudMetrics.AtkRefCenterX, MobileHudMetrics.AtkRefCenterY, MobileHudMetrics.AtkRefDiameter, skillScale, skillScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill0 = MakeScaledRefButton(viewSize, MobileHudMetrics.Skill0RefCenterX, MobileHudMetrics.Skill0RefCenterY, MobileHudMetrics.SkillRefDiameter, skillScale, skillScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill1 = MakeScaledRefButton(viewSize, MobileHudMetrics.Skill1RefCenterX, MobileHudMetrics.Skill1RefCenterY, MobileHudMetrics.SkillRefDiameter, skillScale, skillScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill2 = MakeScaledRefButton(viewSize, MobileHudMetrics.Skill2RefCenterX, MobileHudMetrics.Skill2RefCenterY, MobileHudMetrics.SkillRefDiameter, skillScale, skillScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var skill3 = MakeScaledRefButton(viewSize, MobileHudMetrics.Skill3RefCenterX, MobileHudMetrics.Skill3RefCenterY, MobileHudMetrics.SkillRefDiameter, skillScale, skillScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var sword = MakeScaledRefButton(viewSize, MobileHudMetrics.SwordRefCenterX, MobileHudMetrics.SwordRefCenterY, MobileHudMetrics.SwordRefDiameter, 1f, utilityOffsetScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var pageToggle = MakeScaledRefButton(viewSize, MobileHudMetrics.PageToggleRefCenterX, MobileHudMetrics.PageToggleRefCenterY, MobileHudMetrics.PageToggleRefDiameter, 1f, utilityOffsetScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
+            var targetLock = MakeScaledRefButton(viewSize, MobileHudMetrics.TargetLockRefCenterX, MobileHudMetrics.TargetLockRefCenterY, MobileHudMetrics.TargetLockRefDiameter, 1f, utilityOffsetScale, atkAnchor, ref maxRight, ref maxBottom, ref minLeft, ref minTop);
 
             // Shift minimally inward only when real TitleSafeArea / edge margin would clip any button.
+            int expBarH = ExperienceBarControl.GetBarHeight(viewSize);
+            float bottomSafeEdge = MathF.Max(safe.Bottom, expBarH + 4f);
             float shiftX = MathF.Min(0f, (viewSize.X - safe.Right) - maxRight);
-            float shiftY = MathF.Min(0f, (viewSize.Y - safe.Bottom) - maxBottom);
+            float shiftY = MathF.Min(0f, (viewSize.Y - bottomSafeEdge) - maxBottom);
             if (minLeft + shiftX < safe.Left)
                 shiftX += safe.Left - (minLeft + shiftX);
             if (minTop + shiftY < safe.Top)
@@ -438,28 +451,84 @@ using Client.Main.Helpers;
                 targetLock = new CircleButton(targetLock.Center + delta, targetLock.RadiusX, targetLock.RadiusY);
             }
 
-            // Left quick-slot bar: 4 square 96x96 potion slots centered at x=232, 362, 493, 623, y=630 on 2778x1284.
-            Vector2 slotRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.QuickSlotRefSize);
+            // Default chat box bounds (bottom-center above EXP bar).
+            int defaultChatX = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefX));
+            int defaultChatRight = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefRight));
+            int defaultChatW = Math.Max(60, defaultChatRight - defaultChatX);
+            int defaultChatTop = (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ChatRefY));
+            int bottomY = (int)MathF.Round(viewSize.Y - expBarH - ChatBottomMarginAboveExp);
+            int defaultChatH = Math.Max(32, bottomY - defaultChatTop);
+
+            // Quick-slot sizing & spacing (1..4 active slots).
+            Vector2 slotRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.QuickSlotRefSize * quickScale);
             int slotW = Math.Max(20, (int)MathF.Round(slotRadii.X * 2f));
             int slotH = Math.Max(20, (int)MathF.Round(slotRadii.Y * 2f));
             int slotHalfW = slotW / 2;
-            int slotTop = (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.QuickSlotRefCenterY)) - slotH / 2;
+            float basePitch = MathF.Max(
+                slotW + 8f,
+                MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[1] - MobileHudMetrics.QuickSlotRefCentersX[0]) * quickScale);
 
-            var quick0 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[0])) - slotHalfW, slotTop, slotW, slotH);
-            var quick1 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[1])) - slotHalfW, slotTop, slotW, slotH);
-            var quick2 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[2])) - slotHalfW, slotTop, slotW, slotH);
-            var quick3 = new Rectangle((int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[3])) - slotHalfW, slotTop, slotW, slotH);
+            var joyLayout = VirtualJoystickControl.ComputeLayout(viewSize);
+            float joyTop = joyLayout.Center.Y - joyLayout.RadiusY;
 
-            // Bottom-center chat log anchored to x=925..1869, y=952..1284 on 2778x1284 (flush above the 10px EXP bar).
-            int expBarH = ExperienceBarControl.GetBarHeight(viewSize);
-            int chatX = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefX));
-            int chatRight = (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.ChatRefRight));
-            int chatW = Math.Max(60, chatRight - chatX);
-            int chatTop = (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.ChatRefY));
-            int bottomY = (int)MathF.Round(viewSize.Y - expBarH - ChatBottomMarginAboveExp);
-            int chatH = Math.Max(32, bottomY - chatTop);
+            Rectangle quick0 = Rectangle.Empty, quick1 = Rectangle.Empty, quick2 = Rectangle.Empty, quick3 = Rectangle.Empty;
+            MobileChatLayout chatArea;
 
-            var chatArea = new MobileChatLayout(chatX, chatW, chatH, bottomY);
+            if (!swapPotionChat)
+            {
+                int maxSlotBottom = (int)MathF.Floor(joyTop - 8f);
+                int slotTop = Math.Clamp(
+                    (int)MathF.Round(MobileHudMetrics.RefY(viewSize, MobileHudMetrics.QuickSlotRefCenterY)) - slotH / 2,
+                    (int)MathF.Ceiling(safe.Top + 4f),
+                    Math.Max((int)MathF.Ceiling(safe.Top + 4f), maxSlotBottom - slotH));
+                float startCenterX = MathF.Max(
+                    safe.Left + slotHalfW + 6f,
+                    MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[0]));
+
+                for (int i = 0; i < activeQuickCount; i++)
+                {
+                    var r = new Rectangle((int)MathF.Round(startCenterX + i * basePitch) - slotHalfW, slotTop, slotW, slotH);
+                    switch (i)
+                    {
+                        case 0: quick0 = r; break;
+                        case 1: quick1 = r; break;
+                        case 2: quick2 = r; break;
+                        case 3: quick3 = r; break;
+                    }
+                }
+
+                chatArea = new MobileChatLayout(defaultChatX, defaultChatW, defaultChatH, bottomY);
+            }
+            else
+            {
+                // Swapped: potion slots move to bottom-center above EXP bar; chat log moves above left joystick.
+                float centerAreaX = defaultChatX + defaultChatW * 0.5f;
+                float totalSpanW = (activeQuickCount - 1) * basePitch;
+                float firstCenterX = centerAreaX - totalSpanW * 0.5f;
+                int slotTop = Math.Max((int)MathF.Ceiling(safe.Top + 4f), bottomY - slotH - 4);
+
+                for (int i = 0; i < activeQuickCount; i++)
+                {
+                    var r = new Rectangle((int)MathF.Round(firstCenterX + i * basePitch) - slotHalfW, slotTop, slotW, slotH);
+                    switch (i)
+                    {
+                        case 0: quick0 = r; break;
+                        case 1: quick1 = r; break;
+                        case 2: quick2 = r; break;
+                        case 3: quick3 = r; break;
+                    }
+                }
+
+                int swappedChatX = Math.Max(
+                    (int)MathF.Ceiling(safe.Left + 10f),
+                    (int)MathF.Round(MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefCentersX[0]) -
+                                     MobileHudMetrics.RefX(viewSize, MobileHudMetrics.QuickSlotRefSize * 0.5f)));
+                int maxSwappedW = Math.Max(200, (int)MathF.Round(MathF.Min(defaultChatW * 0.85f, viewSize.X * 0.34f)));
+                int swappedBottomY = Math.Max(140, (int)MathF.Floor(joyTop - 10f));
+                int topSafeFloor = (int)MathF.Ceiling(safe.Top + 140f * (viewSize.Y / MobileHudMetrics.HudReferenceHeight));
+                int swappedChatH = Math.Clamp(defaultChatH, 90, Math.Max(90, swappedBottomY - topSafeFloor));
+                chatArea = new MobileChatLayout(swappedChatX, maxSwappedW, swappedChatH, swappedBottomY);
+            }
 
             // Floating chat button: 2 white speech bubbles, d=110 at (2606, 569) on 2778x1284.
             Vector2 chatBtnRadii = MobileHudMetrics.RefCircleRadii(viewSize, MobileHudMetrics.ChatBtnRefDiameter);
@@ -1636,6 +1705,12 @@ using Client.Main.Helpers;
             // Resolve real game item icons (BMD previews) before opening SpriteBatch so render target switches stay clean.
             for (int i = 0; i < 4; i++)
             {
+                if (layout.GetQuickSlot(i).Width <= 0)
+                {
+                    _quickSlotItemTextures[i] = null;
+                    continue;
+                }
+
                 QuickSlotIconType iconType = _quickSlotIcons[i];
                 int count = _quickSlotCounts[i];
                 if (count > 0 &&
@@ -1671,7 +1746,11 @@ using Client.Main.Helpers;
             // Left quick-slot bar
             for (int i = 0; i < 4; i++)
             {
-                Rectangle rawRect = UiScaler.ToActual(layout.GetQuickSlot(i));
+                Rectangle vSlotRect = layout.GetQuickSlot(i);
+                if (vSlotRect.Width <= 0)
+                    continue;
+
+                Rectangle rawRect = UiScaler.ToActual(vSlotRect);
                 int side = Math.Max(24, Math.Min(rawRect.Width, rawRect.Height));
                 var rect = new Rectangle(
                     rawRect.X + (rawRect.Width - side) / 2,

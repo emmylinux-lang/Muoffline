@@ -106,6 +106,11 @@ namespace Client.Main.Scenes
         private int _pendingMobileQuickSlotIndex = -1;
         private Core.Client.CharacterState _mobileObservedState;
         private Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal _mobileHelperSettingsModal;
+        private Client.Main.Controls.UI.Mobile.MobileGameplaySettingsModal _mobileGameplaySettingsModal;
+        private double _huntRangePreviewSeconds;
+        private bool _wasHeroDeadForBatteryWake;
+        private BasicEffect _huntRangeRingEffect;
+        private readonly VertexPositionColor[] _huntRangeRingVertices = new VertexPositionColor[65];
         private Core.Client.MuHelperConfig _helperConfig = new();
         private bool _mobileHelperEnabled;
         private double _mobileHelperAttackCooldown;
@@ -380,6 +385,9 @@ namespace Client.Main.Scenes
                 _mobileHelperSettingsModal = new Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal();
                 _mobileHelperSettingsModal.SaveRequested += OnMobileHelperSettingsSaved;
                 Controls.Add(_mobileHelperSettingsModal);
+
+                EnsureMobileGameplaySettingsModal();
+                SyncMobileInventoryVisibility();
             }
 
 
@@ -691,12 +699,16 @@ namespace Client.Main.Scenes
                 bool isOffline = MuGame.AppSettings?.OfflineMode == true;
                 MuGame.ScheduleOnMainThread(() =>
                 {
-                    _chatLog?.AddMessage("System", "Chào mừng đến với MU Online!", MessageType.System);
-                    _chatLog?.AddMessage("System", $"Đã vào {enteredMapName} ({heroName} - Lv.{charState.Level}).", MessageType.System);
-                    if (isOffline)
+                    if (Configuration.GameSettingsStore.Current.ShowLoginNotifications)
                     {
-                        _chatLog?.AddMessage("System", "Chế độ Offline đã sẵn sàng.", MessageType.System);
+                        _chatLog?.AddMessage("System", "Chào mừng đến với MU Online!", MessageType.System);
+                        _chatLog?.AddMessage("System", $"Đã vào {enteredMapName} ({heroName} - Lv.{charState.Level}).", MessageType.System);
+                        if (isOffline)
+                        {
+                            _chatLog?.AddMessage("System", "Chế độ Offline đã sẵn sàng.", MessageType.System);
+                        }
                     }
+                    ApplyLiveGameSettings();
                 });
             }
             finally
@@ -801,13 +813,16 @@ namespace Client.Main.Scenes
 
             if (_mobileTopMenu != null)
             {
-                _mobileTopMenu.SettingsActive = _pauseMenu?.Visible == true;
+                _mobileTopMenu.SettingsActive = _mobileGameplaySettingsModal?.Visible == true || _pauseMenu?.Visible == true;
                 _mobileTopMenu.InventoryActive =
                     _mobileInventoryPanel?.Visible == true ||
                     _inventoryControl?.Visible == true;
                 _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
                 _mobileTopMenu.HelperActive = _mobileHelperEnabled;
             }
+
+            if (_huntRangePreviewSeconds > 0)
+                _huntRangePreviewSeconds = Math.Max(0, _huntRangePreviewSeconds - gameTime.ElapsedGameTime.TotalSeconds);
 
             var currentKeyboardState = MuGame.Instance.Keyboard;
             var previousKeyboardState = MuGame.Instance.PrevKeyboard;
@@ -836,6 +851,19 @@ namespace Client.Main.Scenes
                 }
                 return;
             }
+
+            bool isHeroDeadNow = Hero != null && (Hero.IsDead || (MuGame.Network?.GetCharacterState()?.CurrentHealth ?? 1) == 0);
+            if (isHeroDeadNow && !_wasHeroDeadForBatteryWake &&
+                MuGame.Instance?.IsBatterySaverEnabled == true &&
+                Configuration.GameSettingsStore.Current.BatterySaverWakeOnDeath)
+            {
+                MuGame.Instance.SetBatterySaver(false);
+                if (_mobileTopMenu != null)
+                    _mobileTopMenu.BatterySaverActive = false;
+                ShowMobileNotice("Nhân vật đã chết - Đã tắt tiết kiệm pin.", MobileHudTheme.StatusWarn);
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            }
+            _wasHeroDeadForBatteryWake = isHeroDeadNow;
 
             if (_lockedTarget != null && (_lockedTarget.IsDead || _lockedTarget.World != World || !_lockedTarget.Visible))
             {
@@ -993,6 +1021,12 @@ namespace Client.Main.Scenes
 
             if (Hero == null || Hero.IsDead || Hero.IsInSafeZone() || targetPlayer.IsInSafeZone())
                 return false;
+
+            if (Configuration.GameSettingsStore.Current.DisableGuildAlliancePk &&
+                MuGame.Network?.GetScopeManager()?.IsSameGuildAsLocalPlayer(targetPlayer.NetworkId) == true)
+            {
+                return false;
+            }
 
             return true;
         }
@@ -1153,7 +1187,8 @@ namespace Client.Main.Scenes
         private bool IsMobileCharacterModalOpen()
             => _mobileCharacterWindow?.Visible == true ||
                _skillSelectionPanel?.Visible == true ||
-               _mobileHelperSettingsModal?.Visible == true;
+               _mobileHelperSettingsModal?.Visible == true ||
+               _mobileGameplaySettingsModal?.Visible == true;
 
         private void OnMobileCharacterPressed()
         {
@@ -1166,6 +1201,8 @@ namespace Client.Main.Scenes
                 _mobileInventoryPanel.HidePanel();
             if (_mobileHelperSettingsModal?.Visible == true)
                 _mobileHelperSettingsModal.Close();
+            if (_mobileGameplaySettingsModal?.Visible == true)
+                _mobileGameplaySettingsModal.Close();
             if (_mobileCharacterWindow != null)
             {
                 _mobileCharacterWindow.Toggle();
@@ -1429,7 +1466,7 @@ namespace Client.Main.Scenes
 
         private void OnMobileLeftQuickSlotPressed(int slotIndex)
         {
-            if ((uint)slotIndex >= 4 || _inventoryControl == null)
+            if ((uint)slotIndex >= (uint)Math.Clamp(Configuration.GameSettingsStore.Current.QuickSlotCount, 1, 4) || _inventoryControl == null)
                 return;
 
             if (World == null || World.Status != GameControlStatus.Ready)
@@ -1987,25 +2024,77 @@ namespace Client.Main.Scenes
             UpdateMobileChatPositions();
         }
 
-        private void OnMobileSettingsPressed()
+        private void EnsureMobileGameplaySettingsModal()
         {
-            if (_pauseMenu == null)
+            if (_mobileGameplaySettingsModal != null)
                 return;
 
-            SetMouseInputConsumed();
-            bool show = !_pauseMenu.Visible;
-            _pauseMenu.Visible = show;
-            if (show)
+            _mobileGameplaySettingsModal = new MobileGameplaySettingsModal
             {
-                _pauseMenu.BringToFront();
-                FocusControl = _pauseMenu;
+                GetHuntRange = () => _helperConfig.HuntRange,
+                SetHuntRange = range =>
+                {
+                    int clamped = Math.Clamp(range, Core.Client.MuHelperConfig.MinRange, Core.Client.MuHelperConfig.MaxRange);
+                    if (_helperConfig.HuntRange == clamped)
+                        return;
+
+                    _helperConfig.HuntRange = clamped;
+                    _huntRangePreviewSeconds = 2.5;
+
+                    string charName = MuGame.Network?.GetCharacterState()?.Name;
+                    if (string.IsNullOrWhiteSpace(charName) || charName == "???")
+                        charName = _characterInfo.Name;
+                    Core.Client.MuHelperConfigStore.Save(charName, _helperConfig, _logger);
+                }
+            };
+            Controls.Add(_mobileGameplaySettingsModal);
+        }
+
+        private void OnMobileSettingsPressed()
+        {
+            SetMouseInputConsumed();
+
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
+            if (_mobileMapWarpDropdown?.Visible == true)
+                _mobileMapWarpDropdown.Close();
+            if (_mobileInventoryPanel?.Visible == true)
+                _mobileInventoryPanel.HidePanel();
+            if (_mobileCharacterWindow?.Visible == true)
+                _mobileCharacterWindow.HideWindow();
+            if (_mobileHelperSettingsModal?.Visible == true)
+                _mobileHelperSettingsModal.Close();
+            if (_pauseMenu?.Visible == true)
+                _pauseMenu.Visible = false;
+
+            EnsureMobileGameplaySettingsModal();
+            _mobileGameplaySettingsModal.Toggle();
+            if (_mobileGameplaySettingsModal.Visible)
+            {
+                _mobileGameplaySettingsModal.BringToFront();
+                FocusControl = _mobileGameplaySettingsModal;
             }
-            else if (FocusControl == _pauseMenu)
+            else if (FocusControl == _mobileGameplaySettingsModal)
             {
                 FocusControl = null;
             }
 
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+        }
+
+        public void NotifyHudMessage(string message, Color? color = null, bool logToChat = false)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            ShowMobileNotice(message, color ?? MobileHudTheme.StatusWarn, logToChat);
+        }
+
+        public void ApplyLiveGameSettings()
+        {
+            SyncMobileInventoryVisibility();
+            _chatLog?.RefreshFontScale();
+            UpdateMobileChatPositions();
         }
 
         private void OnOfflineWorldSystemMessage(string message)
@@ -2078,6 +2167,8 @@ namespace Client.Main.Scenes
                 _mobileInventoryPanel.HidePanel();
             if (_mobileCharacterWindow?.Visible == true)
                 _mobileCharacterWindow.HideWindow();
+            if (_mobileGameplaySettingsModal?.Visible == true)
+                _mobileGameplaySettingsModal.Close();
 
             if (_mobileHelperSettingsModal == null)
             {
@@ -2145,7 +2236,7 @@ namespace Client.Main.Scenes
             if (_mobileTopMenu != null)
                 _mobileTopMenu.RightMenuVisible = !bagOpen;
             if (_miniMap != null)
-                _miniMap.Visible = !bagOpen && hudEnabled;
+                _miniMap.Visible = !bagOpen && hudEnabled && !Configuration.GameSettingsStore.Current.HideMiniMap;
             if (_mobileHud != null)
                 _mobileHud.CombatClusterVisible = !bagOpen;
             if (bagOpen && _mobileMapWarpDropdown?.Visible == true)
@@ -2284,7 +2375,7 @@ namespace Client.Main.Scenes
                 }
             }
             if (_mobileHud != null) _mobileHud.Visible = hudVisible;
-            if (_miniMap != null) _miniMap.Visible = hudVisible;
+            if (_miniMap != null) _miniMap.Visible = hudVisible && !Configuration.GameSettingsStore.Current.HideMiniMap;
             if (_playerStatusHud != null) _playerStatusHud.Visible = hudVisible;
             if (_experienceBar != null) _experienceBar.Visible = hudVisible;
             if (_activeBuffsPanel != null) _activeBuffsPanel.Visible = hudVisible;
@@ -3140,6 +3231,74 @@ namespace Client.Main.Scenes
             _mobileCharacterWindow?.PrepareFrameTargets(gameTime);
         }
 
+        protected override void DrawWorldOverlay(GameTime gameTime)
+        {
+            if (!_mobileHelperEnabled && _huntRangePreviewSeconds <= 0)
+                return;
+
+            var hero = Hero;
+            if (hero == null || hero.IsDead || World == null || World.Status != GameControlStatus.Ready)
+                return;
+
+            var gd = GraphicsDevice;
+            if (gd == null || gd.IsDisposed)
+                return;
+
+            _huntRangeRingEffect ??= new BasicEffect(gd)
+            {
+                VertexColorEnabled = true,
+                TextureEnabled = false,
+                LightingEnabled = false
+            };
+
+            int tiles = Math.Clamp(_helperConfig.HuntRange, Core.Client.MuHelperConfig.MinRange, Core.Client.MuHelperConfig.MaxRange);
+            float radius = tiles * Constants.TERRAIN_SCALE;
+            float cx = hero.Position.X;
+            float cy = hero.Position.Y;
+            float fallbackZ = hero.Position.Z;
+            Color ringColor = _huntRangePreviewSeconds > 0
+                ? MobileHudTheme.GoldText
+                : Color.FromNonPremultiplied(92, 224, 152, 200);
+
+            const int segments = 64;
+            for (int i = 0; i <= segments; i++)
+            {
+                float angle = (MathF.Tau * i) / segments;
+                float wx = cx + MathF.Cos(angle) * radius;
+                float wy = cy + MathF.Sin(angle) * radius;
+                float wz = World.Terrain != null
+                    ? World.Terrain.RequestTerrainHeight(wx, wy) + 14f
+                    : fallbackZ + 14f;
+                _huntRangeRingVertices[i] = new VertexPositionColor(new Vector3(wx, wy, wz), ringColor);
+            }
+
+            var prevBlend = gd.BlendState;
+            var prevDepth = gd.DepthStencilState;
+            var prevRaster = gd.RasterizerState;
+            try
+            {
+                gd.BlendState = BlendState.AlphaBlend;
+                gd.DepthStencilState = DepthStencilState.DepthRead;
+                gd.RasterizerState = RasterizerState.CullNone;
+
+                _huntRangeRingEffect.World = Matrix.Identity;
+                _huntRangeRingEffect.View = Camera.Instance.View;
+                _huntRangeRingEffect.Projection = Camera.Instance.Projection;
+
+                foreach (var pass in _huntRangeRingEffect.CurrentTechnique.Passes)
+                {
+                    pass.Apply();
+                    gd.DrawUserPrimitives(PrimitiveType.LineStrip, _huntRangeRingVertices, 0, segments);
+                }
+            }
+            finally
+            {
+                gd.BlendState = prevBlend;
+                gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
+            }
+        }
+
         public override void Draw(GameTime gameTime)
         {
             if (_mapController?.IsChangingWorld == true || World == null || World.Status != GameControlStatus.Ready)
@@ -3267,6 +3426,8 @@ namespace Client.Main.Scenes
             {
                 _mobileHelperSettingsModal.SaveRequested -= OnMobileHelperSettingsSaved;
             }
+            _huntRangeRingEffect?.Dispose();
+            _huntRangeRingEffect = null;
             if (_mobileObservedState != null)
             {
                 _mobileObservedState.InventoryChanged -= OnMobileInventoryChanged;

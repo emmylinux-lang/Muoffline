@@ -332,6 +332,7 @@ namespace Client.Main.Scenes
             // This pass populates the depth buffer.
             World.Draw(gameTime);
             World.DrawAfter(gameTime);
+            DrawWorldOverlay(gameTime);
 
 #if !ANDROID
             var worldObjects = World.Objects.GetSnapshot();
@@ -426,6 +427,10 @@ namespace Client.Main.Scenes
                     ctrl.Draw(gameTime);
                 }
             }
+        }
+
+        protected virtual void DrawWorldOverlay(GameTime gameTime)
+        {
         }
     }
 }

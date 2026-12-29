@@ -207,12 +207,13 @@ namespace MuIos
                     };
                     cell.ContentView.BackgroundColor = UIColor.Clear;
 
+                    float chatPt = 12.5f * (Client.Main.Configuration.GameSettingsStore.Current.ChatFontSizePercent / 100f);
                     var label = new UILabel
                     {
                         Tag = 1001,
                         Lines = 0,
                         LineBreakMode = UILineBreakMode.WordWrap,
-                        Font = UIFont.SystemFontOfSize(12.5f, UIFontWeight.Medium),
+                        Font = UIFont.SystemFontOfSize(chatPt, UIFontWeight.Medium),
                         BackgroundColor = UIColor.Clear,
                         ShadowColor = UIColor.Black.ColorWithAlpha(0.9f),
                         ShadowOffset = new CGSize(0, 1),
@@ -232,6 +233,10 @@ namespace MuIos
                 int row = (int)indexPath.Row;
                 if ((uint)row < (uint)_items.Count && cell.ContentView.ViewWithTag(1001) is UILabel textLabel)
                 {
+                    float chatPt = 12.5f * (Client.Main.Configuration.GameSettingsStore.Current.ChatFontSizePercent / 100f);
+                    if (MathF.Abs((float)textLabel.Font.PointSize - chatPt) > 0.1f)
+                        textLabel.Font = UIFont.SystemFontOfSize(chatPt, UIFontWeight.Medium);
+
                     var msg = _items[row];
                     textLabel.Text = msg.DisplayText;
                     textLabel.TextColor = GetChannelColor(msg.Type);

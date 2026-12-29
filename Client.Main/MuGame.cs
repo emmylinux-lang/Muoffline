@@ -64,6 +64,8 @@ namespace Client.Main
         public static Action<string> DiagnosticLog { get; set; }
         public static Action<string, Exception> DiagnosticException { get; set; }
         public static Func<int?> PlatformBatteryLevelProvider { get; set; }
+        public static Func<int> PlatformMaxRefreshRateProvider { get; set; }
+        public static Action<int> PlatformPreferredFpsSetter { get; set; }
         public static IConfiguration AppConfiguration { get; private set; }
         public static ILoggerFactory AppLoggerFactory { get; private set; }
         public static MuOnlineSettings AppSettings { get; private set; }
@@ -90,12 +92,16 @@ namespace Client.Main
         private readonly StringBuilder _fpsOverlayText = new StringBuilder(16);
         private int _lastDisplayedFps = -1;
         private Vector2 _fpsOverlayTextSize;
+        private int _requestedMsaaSamples;
 
         // Public Instance Properties
         public BaseScene ActiveScene { get; private set; }
         public int Width => _graphics.PreferredBackBufferWidth;
         public int Height => _graphics.PreferredBackBufferHeight;
         public GameWindow GameWindow => this.Window;
+        public string ActiveAntiAliasingReport { get; private set; } = "Tắt";
+        public int MaxSupportedFrameRate => ResolveMaxSupportedFrameRate();
+        public int EffectiveTargetFrameRate { get; private set; } = 60;
         public MouseState PrevMouseState { get; private set; }
         public MouseState Mouse { get; set; }
         public MouseState PrevUiMouseState { get; private set; }
@@ -135,6 +141,7 @@ namespace Client.Main
                 PreferMultiSampling = Constants.MSAA_ENABLED,
                 HardwareModeSwitch = false // Required for dynamic resolution changes at runtime
             };
+            _graphics.PreparingDeviceSettings += OnPreparingDeviceSettings;
 
             if (OperatingSystem.IsAndroid())
             {
@@ -171,6 +178,14 @@ namespace Client.Main
             // This ensures proper cleanup and process termination.
             this.Exiting += OnGameExiting;
             DiagnosticLog?.Invoke("MuGame() ctor exit.");
+        }
+
+        private void OnPreparingDeviceSettings(object sender, PreparingDeviceSettingsEventArgs e)
+        {
+            if (e?.GraphicsDeviceInformation?.PresentationParameters == null)
+                return;
+
+            e.GraphicsDeviceInformation.PresentationParameters.MultiSampleCount = _requestedMsaaSamples;
         }
 
         /// <summary>
@@ -452,6 +467,8 @@ namespace Client.Main
 
             ApplyGraphicsConfiguration(AppSettings.Graphics);
             GraphicsQualityManager.ApplyFromSettings(AppSettings.Graphics, GraphicsDevice?.Adapter ?? GraphicsAdapter.DefaultAdapter, _logger);
+            var persistedSettings = Configuration.GameSettingsStore.Load(_logger);
+            ApplyGameSettings(persistedSettings, saveAfterApply: false);
             ApplyGraphicsOptions();
 
             // Configure screen size for mobile platforms AFTER graphics device is ready
@@ -788,19 +805,19 @@ namespace Client.Main
         public void SetBatterySaver(bool enabled)
         {
             IsBatterySaverEnabled = enabled;
-            IsFixedTimeStep = true;
-            TargetElapsedTime = TimeSpan.FromSeconds(1.0 / (enabled ? 30.0 : 60.0));
-            _graphics.SynchronizeWithVerticalRetrace = true;
-            _graphics.ApplyChanges();
+            ApplyGraphicsOptions();
         }
 
         public void ApplyGraphicsOptions()
         {
+            int targetFps = ResolveTargetFrameRate(Configuration.GameSettingsStore.Current.FrameRate);
+            EffectiveTargetFrameRate = targetFps;
+
             if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
             {
-                _graphics.SynchronizeWithVerticalRetrace = true;
+                _graphics.SynchronizeWithVerticalRetrace = !Constants.DISABLE_VSYNC;
                 IsFixedTimeStep = true;
-                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / (IsBatterySaverEnabled ? 30.0 : 60.0));
+                TargetElapsedTime = TimeSpan.FromSeconds(1.0 / targetFps);
             }
             else if (IsBatterySaverEnabled)
             {
@@ -811,13 +828,154 @@ namespace Client.Main
             else
             {
                 _graphics.SynchronizeWithVerticalRetrace = !Constants.UNLIMITED_FPS && !Constants.DISABLE_VSYNC;
-                IsFixedTimeStep = !Constants.UNLIMITED_FPS;
-                TargetElapsedTime = Constants.UNLIMITED_FPS
-                    ? TimeSpan.FromMilliseconds(1)
-                    : TimeSpan.FromSeconds(1.0 / 60.0);
+                IsFixedTimeStep = !Constants.UNLIMITED_FPS || Configuration.GameSettingsStore.Current.FrameRate != Configuration.FrameRateMode.Auto;
+                TargetElapsedTime = IsFixedTimeStep
+                    ? TimeSpan.FromSeconds(1.0 / targetFps)
+                    : TimeSpan.FromMilliseconds(1);
             }
-            _graphics.PreferMultiSampling = Constants.MSAA_ENABLED;
+
+            try
+            {
+                PlatformPreferredFpsSetter?.Invoke(targetFps);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "PlatformPreferredFpsSetter failed.");
+            }
+
+            _graphics.PreferMultiSampling = Constants.MSAA_ENABLED && _requestedMsaaSamples > 0;
             _graphics.ApplyChanges();
+        }
+
+        public int ResolveMaxSupportedFrameRate()
+        {
+            int reported = 0;
+            try
+            {
+                if (PlatformMaxRefreshRateProvider != null)
+                    reported = PlatformMaxRefreshRateProvider();
+            }
+            catch
+            {
+                reported = 0;
+            }
+
+            if (reported <= 0)
+            {
+                // MonoGame's cross-platform DisplayMode does not expose monitor RefreshRate;
+                // iOS provides exact UIScreen.MainScreen.MaximumFramesPerSecond via PlatformMaxRefreshRateProvider.
+                reported = (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid()) ? 60 : 120;
+            }
+
+            if (reported < 30 || reported > 240)
+                reported = 60;
+
+            return reported;
+        }
+
+        public int ResolveTargetFrameRate(Configuration.FrameRateMode mode)
+        {
+            if (IsBatterySaverEnabled)
+                return 30;
+
+            int maxHz = ResolveMaxSupportedFrameRate();
+            return mode switch
+            {
+                Configuration.FrameRateMode.Fps120 => Math.Min(120, maxHz),
+                Configuration.FrameRateMode.Fps60 => Math.Min(60, maxHz),
+                Configuration.FrameRateMode.Fps30 => 30,
+                _ => maxHz >= 60 ? 60 : maxHz
+            };
+        }
+
+        public void ApplyAntiAliasingSetting(Configuration.AntiAliasingMode mode)
+        {
+            int desiredSamples = mode switch
+            {
+                Configuration.AntiAliasingMode.Msaa4x => 4,
+                Configuration.AntiAliasingMode.Msaa2x => 2,
+                _ => 0
+            };
+
+            _requestedMsaaSamples = desiredSamples;
+            Constants.MSAA_ENABLED = desiredSamples > 0;
+
+            try
+            {
+                _graphics.PreferMultiSampling = desiredSamples > 0;
+                _graphics.ApplyChanges();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Hardware MSAA change threw; falling back.");
+                _requestedMsaaSamples = 0;
+                Constants.MSAA_ENABLED = false;
+                _graphics.PreferMultiSampling = false;
+                try { _graphics.ApplyChanges(); } catch { }
+            }
+
+            GraphicsManager.Instance?.UpdateRenderScale();
+
+            int actualSamples = GraphicsManager.Instance?.ActualMsaaSamples ?? 0;
+            if (mode == Configuration.AntiAliasingMode.Off)
+            {
+                if (GraphicsManager.Instance != null)
+                    GraphicsManager.Instance.IsFXAAEnabled = false;
+                ActiveAntiAliasingReport = "Tắt";
+            }
+            else if (actualSamples >= 2)
+            {
+                if (GraphicsManager.Instance != null)
+                    GraphicsManager.Instance.IsFXAAEnabled = false;
+                ActiveAntiAliasingReport = $"MSAA {actualSamples}x";
+            }
+            else
+            {
+                Constants.MSAA_ENABLED = false;
+                _requestedMsaaSamples = 0;
+                _graphics.PreferMultiSampling = false;
+                bool fxaaAvailable = GraphicsManager.Instance?.FXAAEffect != null;
+                if (GraphicsManager.Instance != null)
+                    GraphicsManager.Instance.IsFXAAEnabled = fxaaAvailable;
+                ActiveAntiAliasingReport = fxaaAvailable
+                    ? "FXAA (MSAA phần cứng không hỗ trợ)"
+                    : "Không hỗ trợ trên thiết bị";
+            }
+        }
+
+        public void ApplyGameSettings(Configuration.GameSettings settings, bool saveAfterApply = false)
+        {
+            if (settings == null)
+                return;
+
+            settings.ValidateAndClamp();
+
+            Constants.SOUND_EFFECTS = settings.SoundEffectsEnabled;
+            Constants.SOUND_EFFECTS_VOLUME = settings.SoundEffectsVolumeLevel * 10;
+            Constants.BACKGROUND_MUSIC = settings.BackgroundMusicEnabled;
+            Constants.BACKGROUND_MUSIC_VOLUME = settings.BackgroundMusicVolumePercent;
+
+            var sound = SoundController.Instance;
+            sound?.ApplySoundEffectsVolume();
+            sound?.ApplyBackgroundMusicVolume();
+
+            var adapter = GraphicsDevice?.Adapter ?? GraphicsAdapter.DefaultAdapter;
+            GraphicsQualityManager.ApplyPreset(settings.QualityPreset, adapter, _logger);
+            if (GraphicsManager.Instance != null)
+                GraphicsManager.Instance.UpdateRenderScale();
+
+            ApplyAntiAliasingSetting(settings.AntiAliasing);
+
+            if (!GraphicsQualityManager.ProbeHdrSupport(GraphicsDevice, out _))
+                settings.HdrEnabled = false;
+
+            ApplyGraphicsOptions();
+
+            if (ActiveScene is GameScene gameScene)
+                gameScene.ApplyLiveGameSettings();
+
+            if (saveAfterApply)
+                Configuration.GameSettingsStore.Save(settings, _logger);
         }
 
         private async Task ChangeSceneAsync(Type sceneType)
@@ -1135,6 +1293,9 @@ namespace Client.Main
 
         private void DrawFpsOverlay()
         {
+            if (!Configuration.GameSettingsStore.Current.ShowFps)
+                return;
+
             var gd = GraphicsDevice;
             var gm = GraphicsManager.Instance;
             var spriteBatch = gm?.Sprite;

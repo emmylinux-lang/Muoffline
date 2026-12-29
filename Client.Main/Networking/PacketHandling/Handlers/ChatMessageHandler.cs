@@ -261,6 +261,12 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 uiType = Models.MessageType.Chat;
             }
 
+            if (uiType == Models.MessageType.GlobalPost &&
+                Configuration.GameSettingsStore.Current.HideGlobalAnnouncements)
+            {
+                return;
+            }
+
             chatLog.AddMessage(dispatch.Sender, display, uiType);
 
             if (scene.World is WalkableWorldControl world)

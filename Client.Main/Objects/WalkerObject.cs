@@ -35,9 +35,10 @@ namespace Client.Main.Objects
         // Camera control
         private float _currentCameraDistance = Constants.DEFAULT_CAMERA_DISTANCE;
         private float _targetCameraDistance = Constants.DEFAULT_CAMERA_DISTANCE;
-        private const float _minCameraDistance = Constants.MIN_CAMERA_DISTANCE;
-        private const float _maxCameraDistance = Constants.MAX_CAMERA_DISTANCE;
+        private const float _minCameraDistance = 950f;
+        private const float _maxCameraDistance = 2450f;
         private const float _zoomSpeed = Constants.ZOOM_SPEED;
+        private int _lastAppliedCameraZoomPercent = -1;
         private int _previousScrollValue;
         bool _mouseScroolToZoom = true;
         public bool MouseScroolToZoom
@@ -774,6 +775,23 @@ namespace Client.Main.Objects
 
             float worldExtraHeight = walkableWorld.ExtraHeight;
             float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+
+            if (IsMainWalker)
+            {
+                int zoomPct = Configuration.GameSettingsStore.Current.CameraZoomPercent;
+                if (zoomPct != _lastAppliedCameraZoomPercent)
+                {
+                    _lastAppliedCameraZoomPercent = zoomPct;
+                    _targetCameraDistance = MathHelper.Clamp(
+                        Constants.DEFAULT_CAMERA_DISTANCE * (zoomPct / 100f),
+                        _minCameraDistance,
+                        _maxCameraDistance);
+                    Constants.FOV_SCALE = MathHelper.Clamp(1.0f + (zoomPct - 100) * 0.0012f, 0.94f, 1.06f);
+                    if (_currentCameraDistance <= 0f)
+                        _currentCameraDistance = _targetCameraDistance;
+                }
+            }
+
             float zoomAlpha = deltaTime > 0f ? 1f - MathF.Exp(-_zoomSpeed * deltaTime) : 0f;
             _currentCameraDistance = MathHelper.Lerp(
                 _currentCameraDistance,
@@ -928,8 +946,17 @@ namespace Client.Main.Objects
             float z = _currentCameraDistance * MathF.Sin(_cameraPitch);
             var cameraOffset = new Vector3(x, y, z);
 
+            Vector3 camPos = _smoothedCameraTarget + cameraOffset;
+            if (World?.Terrain != null)
+            {
+                float terrainZ = World.Terrain.RequestTerrainHeight(camPos.X, camPos.Y);
+                float minCamZ = terrainZ + 120f;
+                if (camPos.Z < minCamZ)
+                    camPos.Z = minCamZ;
+            }
+
             Camera.Instance.FOV = 35 * Constants.FOV_SCALE;
-            Camera.Instance.Position = _smoothedCameraTarget + cameraOffset;
+            Camera.Instance.Position = camPos;
             Camera.Instance.Target = _smoothedCameraTarget;
         }
 

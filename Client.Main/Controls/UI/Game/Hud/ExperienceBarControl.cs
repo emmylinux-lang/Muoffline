@@ -477,18 +477,28 @@ namespace Client.Main.Controls.UI.Game.Hud
                         DrawShadowedText(sb, font, _expText, expPos + new Vector2(boldOff, 0f), TextGold, pScale, Alpha);
 
                         // Right-aligned directly against LEFT edge of chat box: "60FPS | 106MS" (or "--").
+                        bool showFps = Configuration.GameSettingsStore.Current.ShowFps;
                         Vector2 fpsSize = _fpsTextSize * pScale;
                         Vector2 sepSize = _sepTextSize * pScale;
                         Vector2 pingSize = _pingTextSize * pScale;
-                        float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
+                        float fpsTotalW = showFps ? (fpsSize.X + sepSize.X + pingSize.X) : pingSize.X;
                         float fpsX = MathF.Round(MathF.Max(expPos.X + expSize.X + chatGap, pChat.X - chatGap - fpsTotalW));
-                        float fpsY = MathF.Round(pStripTop + (pStripH - fpsSize.Y) * 0.5f);
-                        Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
-                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
-                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + boldOff, fpsY), fpsColor, pScale, Alpha);
-                        DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
-                        DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X), fpsY), TextGold, pScale, Alpha);
-                        DrawShadowedText(sb, font, _pingText, new Vector2(MathF.Round(fpsX + fpsSize.X + sepSize.X) + boldOff, fpsY), TextGold, pScale, Alpha);
+                        float fpsY = MathF.Round(pStripTop + (pStripH - (showFps ? fpsSize.Y : pingSize.Y)) * 0.5f);
+                        if (showFps)
+                        {
+                            Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                            DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
+                            DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + boldOff, fpsY), fpsColor, pScale, Alpha);
+                            DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
+                            float pingX = MathF.Round(fpsX + fpsSize.X + sepSize.X);
+                            DrawShadowedText(sb, font, _pingText, new Vector2(pingX, fpsY), TextGold, pScale, Alpha);
+                            DrawShadowedText(sb, font, _pingText, new Vector2(pingX + boldOff, fpsY), TextGold, pScale, Alpha);
+                        }
+                        else
+                        {
+                            DrawShadowedText(sb, font, _pingText, new Vector2(fpsX, fpsY), TextGold, pScale, Alpha);
+                            DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + boldOff, fpsY), TextGold, pScale, Alpha);
+                        }
 
                         // Far right: "S10 | Lv 1 | 0.0%" compact bold gold.
                         Vector2 rightSize = _rightStatusTextSize * pScale;
@@ -624,16 +634,24 @@ namespace Client.Main.Controls.UI.Game.Hud
                     Vector2 expPos = new(padX, stripTop + (stripH - expSize.Y) * 0.5f);
                     DrawShadowedText(sb, font, _expText, expPos, TextGold, scale, Alpha);
 
+                    bool showFps = Configuration.GameSettingsStore.Current.ShowFps;
                     Vector2 fpsSize = _fpsTextSize * scale;
                     Vector2 sepSize = _sepTextSize * scale;
                     Vector2 pingSize = _pingTextSize * scale;
-                    float fpsTotalW = fpsSize.X + sepSize.X + pingSize.X;
+                    float fpsTotalW = showFps ? (fpsSize.X + sepSize.X + pingSize.X) : pingSize.X;
                     float fpsX = MathF.Max(expPos.X + expSize.X + 10f, viewSize.X * 0.25f - fpsTotalW * 0.5f);
-                    float fpsY = stripTop + (stripH - fpsSize.Y) * 0.5f;
-                    Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
-                    DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
-                    DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
-                    DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);
+                    float fpsY = stripTop + (stripH - (showFps ? fpsSize.Y : pingSize.Y)) * 0.5f;
+                    if (showFps)
+                    {
+                        Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                        DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, scale, Alpha);
+                        DrawShadowedText(sb, font, SepText, new Vector2(fpsX + fpsSize.X, fpsY), TextMuted, scale, Alpha);
+                        DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + fpsSize.X + sepSize.X, fpsY), TextGold, scale, Alpha);
+                    }
+                    else
+                    {
+                        DrawShadowedText(sb, font, _pingText, new Vector2(fpsX, fpsY), TextGold, scale, Alpha);
+                    }
 
                     Vector2 rightSize = _rightStatusTextSize * scale;
                     Vector2 rightPos = new(MathF.Max(0f, viewSize.X - padX - rightSize.X), stripTop + (stripH - rightSize.Y) * 0.5f);

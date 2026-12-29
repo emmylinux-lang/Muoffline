@@ -85,6 +85,8 @@ namespace Client.Main.Core.Client
         public CharacterClassNumber Class { get; set; } = CharacterClassNumber.DarkWizard;
         public CharacterStatus Status { get; set; } = CharacterStatus.Normal;
         public CharacterHeroState HeroState { get; set; } = CharacterHeroState.Normal;
+        public uint GuildId { get; set; } = 0;
+        public byte GuildRole { get; set; } = 0;
 
         // Level and Experience Information
         public ushort Level { get; set; } = 1;

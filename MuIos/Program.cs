@@ -50,6 +50,51 @@ namespace MuIos
                         return null;
                     return (int)MathF.Round(Math.Clamp(level, 0f, 1f) * 100f);
                 };
+                Client.Main.MuGame.PlatformMaxRefreshRateProvider = () =>
+                {
+                    try
+                    {
+                        int maxFps = (int)UIScreen.MainScreen.MaximumFramesPerSecond;
+                        return maxFps >= 30 ? maxFps : 60;
+                    }
+                    catch
+                    {
+                        return 60;
+                    }
+                };
+                Client.Main.MuGame.PlatformPreferredFpsSetter = targetFps =>
+                {
+                    UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                    {
+                        try
+                        {
+                            UIWindow? window = IosTextInput.FindActiveWindow();
+                            var vc = window?.RootViewController;
+                            if (vc != null)
+                            {
+                                var sel = new ObjCRuntime.Selector("setPreferredFramesPerSecond:");
+                                var key = new Foundation.NSString("preferredFramesPerSecond");
+                                var val = Foundation.NSNumber.FromInt32(targetFps);
+                                if (vc.RespondsToSelector(sel))
+                                    vc.SetValueForKey(val, key);
+
+                                void ApplyToViewTree(UIView? view)
+                                {
+                                    if (view == null) return;
+                                    if (view.RespondsToSelector(sel))
+                                        view.SetValueForKey(val, key);
+                                    foreach (var sub in view.Subviews)
+                                        ApplyToViewTree(sub);
+                                }
+                                ApplyToViewTree(vc.View);
+                            }
+                        }
+                        catch
+                        {
+                            // MonoGame iOS TargetElapsedTime still enforces cadence.
+                        }
+                    });
+                };
                 var assignedHandler = Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler;
                 IosStartupDiagnostics.Log(
                     $"PlatformKeyboardHandler assigned: isSet={assignedHandler != null}, " +

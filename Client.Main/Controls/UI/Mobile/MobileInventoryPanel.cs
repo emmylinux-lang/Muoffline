@@ -1437,6 +1437,12 @@ namespace Client.Main.Controls.UI.Mobile
                 return;
             }
 
+            if (!Configuration.GameSettingsStore.Current.ConfirmJewelUpgrade)
+            {
+                ExecuteOnlineJewelUpgrade(jewelSlot, targetSlot);
+                return;
+            }
+
             // Online mode: ask confirmation before sending (server decides actual rate/outcome/downgrade).
             _confirmKind = ConfirmKind.JewelUpgrade;
             _confirmJewelSlot = jewelSlot;

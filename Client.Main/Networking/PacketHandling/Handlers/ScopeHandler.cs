@@ -1813,7 +1813,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     _logger.LogDebug(
                         "Player {Player:X4} (Raw: {Raw:X4}) in Guild {GuildId}, Role {Role}",
                         maskedId, rawId, rel.GuildId, rel.Role);
-                    // TODO: update guild info in _scopeManager
+                    _scopeManager.UpdatePlayerGuild(maskedId, rel.GuildId, (byte)rel.Role);
                 }
             }
             catch (Exception ex)
@@ -1840,7 +1840,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     "🚶 Player {Id:X4} left guild (GM: {IsGM}).",
                     maskedId, left.IsGuildMaster
                 );
-                // TODO: clear guild info in _scopeManager
+                _scopeManager.ClearPlayerGuild(maskedId);
             }
             catch (Exception ex)
             {

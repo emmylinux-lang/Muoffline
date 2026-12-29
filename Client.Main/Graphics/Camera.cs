@@ -130,7 +130,7 @@ namespace Client.Main.Graphics
                 MathHelper.ToRadians(_fov),
                 _aspectRatio,
                 _viewNear,
-                _viewFar + Constants.MAX_CAMERA_DISTANCE
+                _viewFar + MathF.Max(Constants.MAX_CAMERA_DISTANCE, 2500f)
             );
 
             UpdateFrustum();

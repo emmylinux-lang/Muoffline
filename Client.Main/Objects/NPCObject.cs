@@ -117,8 +117,19 @@ namespace Client.Main.Objects
                 }
             }
 
-            if (TryQueueInteraction())
+            if (Configuration.GameSettingsStore.Current.NpcAssist)
+            {
+                if (TryQueueInteraction())
+                    return;
+            }
+            else if (MuGame.Instance?.ActiveScene?.World is WalkableWorldControl world &&
+                     world.Walker is Objects.Player.PlayerObject player &&
+                     Vector2.Distance(player.Location, Location) > 4f)
+            {
+                if (MuGame.Instance?.ActiveScene is Scenes.GameScene gameScene)
+                    gameScene.NotifyHudMessage("Hãy lại gần NPC để tương tác.");
                 return;
+            }
 
             HandleClick();
         }

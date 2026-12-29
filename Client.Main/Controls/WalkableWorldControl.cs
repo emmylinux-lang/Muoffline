@@ -108,6 +108,7 @@ namespace Client.Main.Controls
                                      gameScene.ShouldBlockWorldTouchForJoystick(
                                          new Vector2(MuGame.Instance.Mouse.X, MuGame.Instance.Mouse.Y));
             if (!blockedByUiGuard &&
+                Configuration.GameSettingsStore.Current.TapToMove &&
                 !Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
                 !blockedByJoystick &&
                 (Scene.MouseControl == this || Scene.MouseControl == World) && // ensure this world or its base is the target

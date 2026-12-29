@@ -63,6 +63,12 @@ namespace Client.Main.Scenes
 
             foreach (var pending in currentBatch)
             {
+                if (pending.Type == ServerMessage.MessageType.GoldenCenter &&
+                    Configuration.GameSettingsStore.Current.HideGlobalAnnouncements)
+                {
+                    continue;
+                }
+
                 if (NotificationColors.TryGetValue(pending.Type, out Color notificationColor))
                 {
                     if (pending.Type != ServerMessage.MessageType.BlueNormal)

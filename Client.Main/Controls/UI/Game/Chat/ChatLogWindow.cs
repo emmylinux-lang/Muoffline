@@ -171,6 +171,11 @@ namespace Client.Main.Controls.UI
 
         // --- Public Control Methods ---
 
+        private string _lastWhisperSender;
+        private string _lastWhisperText;
+        private double _lastWhisperSoundTimeMs = -1000.0;
+        private static readonly System.Diagnostics.Stopwatch s_whisperSoundClock = System.Diagnostics.Stopwatch.StartNew();
+
         /// <summary>
         /// Adds a message to the appropriate lists. Future network data will come here.
         /// </summary>
@@ -179,13 +184,24 @@ namespace Client.Main.Controls.UI
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(senderId)) return;
             if (!_messages.ContainsKey(type)) return; // Ignore unknown types
 
-            // TODO: In future, filtering logic will go here (CheckFilterText)
-            // C++ plays whisper sound for incoming chat messages that match a filter.
-            // For now, we'll play it for incoming whisper messages if the option is enabled.
-            // Adjust this logic if you implement filters and want the C++ behavior.
-            if (type == MessageType.Whisper && !isOutgoing)
+            if (type == MessageType.Whisper &&
+                !isOutgoing &&
+                Configuration.GameSettingsStore.Current.WhisperAlertEnabled)
             {
-                SoundController.Instance.PlayBuffer("Sound/iWhisper.wav");
+                double nowMs = s_whisperSoundClock.Elapsed.TotalMilliseconds;
+                bool isDuplicateBurst =
+                    (nowMs - _lastWhisperSoundTimeMs) < 180.0 ||
+                    ((nowMs - _lastWhisperSoundTimeMs) < 1200.0 &&
+                     string.Equals(_lastWhisperSender, senderId, StringComparison.Ordinal) &&
+                     string.Equals(_lastWhisperText, text, StringComparison.Ordinal));
+
+                if (!isDuplicateBurst)
+                {
+                    _lastWhisperSoundTimeMs = nowMs;
+                    _lastWhisperSender = senderId;
+                    _lastWhisperText = text;
+                    SoundController.Instance.PlayBuffer("Sound/iWhisper.wav");
+                }
             }
 
 
@@ -1003,18 +1019,24 @@ namespace Client.Main.Controls.UI
 
         // --- Private Helper Methods ---
 
+        public void RefreshFontScale()
+        {
+            UpdateLayout();
+        }
+
         private void CalculateLineHeight()
         {
             if (_font != null)
             {
+                float userScale = Math.Clamp(Configuration.GameSettingsStore.Current.ChatFontSizePercent / 100f, 0.7f, 1.5f);
                 if (_mobileLayoutEnabled)
                 {
-                    float targetH = MobileHudMetrics.RefY(UiScaler.VirtualSize.ToVector2(), MobileHudMetrics.ChatFontRefHeight);
+                    float targetH = MobileHudMetrics.RefY(UiScaler.VirtualSize.ToVector2(), MobileHudMetrics.ChatFontRefHeight) * userScale;
                     _fontScale = targetH / MathF.Max(_font.LineSpacing, 1f);
                 }
                 else
                 {
-                    _fontScale = 0.40f;
+                    _fontScale = 0.40f * userScale;
                 }
                 _lineHeight = (_font.LineSpacing + FONT_LEADING) * _fontScale;
             }
