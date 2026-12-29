@@ -808,7 +808,7 @@ namespace Client.Main
 
             if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
             {
-                _graphics.SynchronizeWithVerticalRetrace = !Constants.DISABLE_VSYNC;
+                _graphics.SynchronizeWithVerticalRetrace = true;
                 IsFixedTimeStep = true;
                 TargetElapsedTime = TimeSpan.FromSeconds(1.0 / targetFps);
             }

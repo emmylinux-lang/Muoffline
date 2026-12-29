@@ -256,6 +256,23 @@ namespace Client.Main
             SHADOW_BIAS = 0.005f;
             SHADOW_NORMAL_BIAS = 0.008f;
 
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                DISABLE_VSYNC = false;
+                UNLIMITED_FPS = false;
+                RENDER_SCALE = 0.75f;
+                DRAW_GRASS = false;
+                ENABLE_DYNAMIC_LIGHTS = false;
+                ENABLE_DYNAMIC_LIGHTING_SHADER = false;
+                ENABLE_TERRAIN_GPU_LIGHTING = false;
+                ENABLE_ITEM_MATERIAL_SHADER = false;
+                ENABLE_MONSTER_MATERIAL_SHADER = false;
+                ENABLE_WEAPON_TRAIL = false;
+                OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                HIGH_QUALITY_TEXTURES = false;
+                DYNAMIC_LIGHT_UPDATE_FPS = 20;
+            }
+
             if (OperatingSystem.IsIOS())
             {
                 // On iOS the app bundle is read-only and the only user-visible, writable location

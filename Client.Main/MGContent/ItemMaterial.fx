@@ -138,6 +138,9 @@ float3 GetCustomSpectrum(float phase, float blueScale)
 
 float SampleShadow(float3 worldPos, float3 normal)
 {
+    if (ShadowsEnabled <= 0.5)
+        return 1.0;
+
     // Branchless shadow sampling for OpenGL compatibility
     float4 lightPos = mul(float4(worldPos, 1.0), LightViewProjection);
     float3 proj = lightPos.xyz / lightPos.w;
@@ -159,7 +162,7 @@ float SampleShadow(float3 worldPos, float3 normal)
         for (int y = -1; y <= 1; y++)
         {
             float2 offset = float2(x, y) * ShadowMapTexelSize;
-            float sampleDepth = tex2D(ShadowSampler, uv + offset).r;
+            float sampleDepth = tex2Dlod(ShadowSampler, float4(uv + offset, 0, 0)).r;
             shadow += step(depth - bias, sampleDepth);
         }
     }

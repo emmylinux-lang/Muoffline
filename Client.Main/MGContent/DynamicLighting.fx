@@ -105,10 +105,18 @@ struct PixelInput
 // the top-N set between snapshots).  Must match DynamicLightArrayCapacity
 // on the CPU side (32).  DX vs_5_0 has no instruction limit; GL vs_3_0
 // has 512 slots, but the branchless active-mask approach keeps ALU low.
+#if OPENGL
+#define TERRAIN_MAX_LIGHTS 8
+#else
 #define TERRAIN_MAX_LIGHTS MAX_LIGHTS
+#endif
 float3 CalculateTerrainLighting(float3 worldPos, float3 normal)
 {
     float3 dynamicLight = float3(0, 0, 0);
+
+    // Fast path when no dynamic lights are active in the current frame.
+    if (ActiveLightCount <= 0 || MaxLightsToProcess <= 0)
+        return dynamicLight;
 
     // Static loop bound so MojoShader (OpenGL vs_3_0) can unroll without
     // "relative address needs replicate swizzle" errors from dynamic indexing.
@@ -250,6 +258,9 @@ PixelInput VS_Objects(VertexInput input)
 
 float SampleShadow(float3 worldPos, float3 normal)
 {
+    if (ShadowsEnabled <= 0.5)
+        return 1.0;
+
     float4 lightPos = mul(float4(worldPos, 1.0), LightViewProjection);
     float3 proj = lightPos.xyz / lightPos.w;
 

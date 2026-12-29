@@ -74,7 +74,7 @@ namespace Client.Main.Configuration
 
         // ─── Graphics / Đồ họa tab ───────────────────────────────────
         public int CameraZoomPercent { get; set; } = 100; // 60..140%
-        public GraphicsQualityPreset QualityPreset { get; set; } = GraphicsQualityPreset.High;
+        public GraphicsQualityPreset QualityPreset { get; set; } = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High;
         public bool HdrEnabled { get; set; } = false;
         public FrameRateMode FrameRate { get; set; } = FrameRateMode.Auto;
 
@@ -115,7 +115,8 @@ namespace Client.Main.Configuration
 
         public void ValidateAndClamp()
         {
-            Version = 1;
+            bool migrateLegacyIosPreset = Version < 2 && OperatingSystem.IsIOS() && QualityPreset == GraphicsQualityPreset.High;
+            Version = 2;
             SkillButtonScalePercent = SnapClamp(SkillButtonScalePercent, MinHudScalePercent, MaxHudScalePercent, HudScaleStepPercent);
             JoystickScalePercent = SnapClamp(JoystickScalePercent, MinHudScalePercent, MaxHudScalePercent, HudScaleStepPercent);
             QuickSlotScalePercent = SnapClamp(QuickSlotScalePercent, MinHudScalePercent, MaxHudScalePercent, HudScaleStepPercent);
@@ -127,8 +128,9 @@ namespace Client.Main.Configuration
 
             CameraZoomPercent = SnapClamp(CameraZoomPercent, MinCameraZoomPercent, MaxCameraZoomPercent, CameraZoomStepPercent);
 
-            if (!Enum.IsDefined(typeof(GraphicsQualityPreset), QualityPreset) || QualityPreset == GraphicsQualityPreset.Auto)
-                QualityPreset = OperatingSystem.IsAndroid() ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High;
+            bool isMobile = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+            if (migrateLegacyIosPreset || !Enum.IsDefined(typeof(GraphicsQualityPreset), QualityPreset) || QualityPreset == GraphicsQualityPreset.Auto)
+                QualityPreset = isMobile ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High;
 
             if (!Enum.IsDefined(typeof(FrameRateMode), FrameRate))
                 FrameRate = FrameRateMode.Auto;
@@ -258,7 +260,7 @@ namespace Client.Main.Configuration
                 SoundEffectsVolumeLevel = (int)Math.Clamp(MathF.Round(Constants.SOUND_EFFECTS_VOLUME / 10f), 0, 10),
                 BackgroundMusicEnabled = Constants.BACKGROUND_MUSIC,
                 BackgroundMusicVolumePercent = (int)Math.Clamp(MathF.Round(Constants.BACKGROUND_MUSIC_VOLUME / 10f) * 10f, 0, 100),
-                QualityPreset = OperatingSystem.IsAndroid() ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High
+                QualityPreset = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High
             };
             settings.ValidateAndClamp();
             return settings;

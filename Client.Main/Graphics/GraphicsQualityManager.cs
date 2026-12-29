@@ -107,7 +107,7 @@ namespace Client.Main.Graphics
             if (preset != GraphicsQualityPreset.Auto)
                 return preset;
 
-            if (OperatingSystem.IsAndroid())
+            if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
                 return GraphicsQualityPreset.Low;
 
             LastAdapterInfo = GetAdapterInfo(adapter);
@@ -157,7 +157,7 @@ namespace Client.Main.Graphics
                     break;
 
                 case GraphicsQualityPreset.Medium:
-                    Constants.RENDER_SCALE = 1.0f;
+                    Constants.RENDER_SCALE = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? 0.85f : 1.0f;
                     Constants.ENABLE_DYNAMIC_LIGHTS = true;
                     Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = true;
                     Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
