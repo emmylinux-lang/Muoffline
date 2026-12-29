@@ -66,6 +66,9 @@ namespace Client.Main.Objects.Wings
             }
         }
 
+        private const short WingsOfDarkness = 6, WingOfStorm = 36, WingOfRuin = 39, WingsOfDespair = 42, WingOfDimension = 43;
+        private Texture2D _overlayTexture;
+
         private short itemIndex = -1;
         public short ItemIndex
         {
@@ -236,6 +239,16 @@ namespace Client.Main.Objects.Wings
                         return;
                 }
             }
+
+            _overlayTexture = ItemIndex switch
+            {
+                WingsOfDarkness => await TextureLoader.Instance.PrepareAndGetTexture("Effect/bab2.jpg"),
+                WingsOfDespair => await TextureLoader.Instance.PrepareAndGetTexture("Effect/Chrome06.jpg"),
+                WingOfRuin => await TextureLoader.Instance.PrepareAndGetTexture("Item/msword01_r.jpg"),
+                _ => null,
+            };
+            if (loadVersion != _loadVersion)
+                return;
 
             Model = loaded;
 
@@ -535,7 +548,48 @@ namespace Client.Main.Objects.Wings
 
         public override void Draw(GameTime gameTime)
         {
+            bool ready = !_isCapeLike && !Hidden && Visible && Model?.Meshes != null && Status == GameControlStatus.Ready;
+
+            // Wings of Darkness: RENDER_BRIGHT | RENDER_CHROME (bab2, BodyLight 0.8/0.6/1.0) under cutout feathers.
+            if (ready && ItemIndex == WingsOfDarkness && _overlayTexture != null)
+            {
+                for (int mesh = 0; mesh < Model.Meshes.Length; mesh++)
+                    DrawMeshItemOverlay(mesh, ItemOverlayMode.Chrome, new Vector3(0.8f, 0.6f, 1f), _overlayTexture);
+            }
+
             base.Draw(gameTime);
+
+            if (!ready)
+                return;
+
+            float time = (float)gameTime.TotalGameTime.TotalSeconds;
+            switch (ItemIndex)
+            {
+                case WingOfStorm:
+                {
+                    DrawMeshItemOverlay(0, ItemOverlayMode.Texture, new Vector3(1f, 0.7f, 0.5f));
+                    int step = (int)(time * 25f) % 16;
+                    float u = (step / 4) * 0.25f;
+                    DrawMeshItemOverlay(1, ItemOverlayMode.Texture, new Vector3(0.9f, 0.6f, 0.3f), uvOffset: new Vector2(u, 0f));
+                    break;
+                }
+                case WingOfRuin:
+                {
+                    float pulse = MathF.Abs(MathF.Sin(time));
+                    float low = 0.1f + pulse * 0.3f;
+                    DrawMeshItemOverlay(0, ItemOverlayMode.Texture, new Vector3(low));
+                    if (_overlayTexture != null)
+                        DrawMeshItemOverlay(1, ItemOverlayMode.Texture, new Vector3(pulse * 0.8f), _overlayTexture);
+                    break;
+                }
+                case WingsOfDespair:
+                    if (_overlayTexture != null)
+                        DrawMeshItemOverlay(1, ItemOverlayMode.Chrome6, Vector3.One, _overlayTexture);
+                    break;
+                case WingOfDimension:
+                    DrawMeshItemOverlay(1, ItemOverlayMode.Chrome, Vector3.One);
+                    break;
+            }
         }
     }
 }
