@@ -92,14 +92,12 @@ namespace Client.Main
         private readonly StringBuilder _fpsOverlayText = new StringBuilder(16);
         private int _lastDisplayedFps = -1;
         private Vector2 _fpsOverlayTextSize;
-        private int _requestedMsaaSamples;
 
         // Public Instance Properties
         public BaseScene ActiveScene { get; private set; }
         public int Width => _graphics.PreferredBackBufferWidth;
         public int Height => _graphics.PreferredBackBufferHeight;
         public GameWindow GameWindow => this.Window;
-        public string ActiveAntiAliasingReport { get; private set; } = "Tắt";
         public int MaxSupportedFrameRate => ResolveMaxSupportedFrameRate();
         public int EffectiveTargetFrameRate { get; private set; } = 60;
         public MouseState PrevMouseState { get; private set; }
@@ -141,7 +139,6 @@ namespace Client.Main
                 PreferMultiSampling = Constants.MSAA_ENABLED,
                 HardwareModeSwitch = false // Required for dynamic resolution changes at runtime
             };
-            _graphics.PreparingDeviceSettings += OnPreparingDeviceSettings;
 
             if (OperatingSystem.IsAndroid())
             {
@@ -178,14 +175,6 @@ namespace Client.Main
             // This ensures proper cleanup and process termination.
             this.Exiting += OnGameExiting;
             DiagnosticLog?.Invoke("MuGame() ctor exit.");
-        }
-
-        private void OnPreparingDeviceSettings(object sender, PreparingDeviceSettingsEventArgs e)
-        {
-            if (e?.GraphicsDeviceInformation?.PresentationParameters == null)
-                return;
-
-            e.GraphicsDeviceInformation.PresentationParameters.MultiSampleCount = _requestedMsaaSamples;
         }
 
         /// <summary>
@@ -844,7 +833,7 @@ namespace Client.Main
                 _logger?.LogDebug(ex, "PlatformPreferredFpsSetter failed.");
             }
 
-            _graphics.PreferMultiSampling = Constants.MSAA_ENABLED && _requestedMsaaSamples > 0;
+            _graphics.PreferMultiSampling = Constants.MSAA_ENABLED;
             _graphics.ApplyChanges();
         }
 
@@ -889,61 +878,6 @@ namespace Client.Main
             };
         }
 
-        public void ApplyAntiAliasingSetting(Configuration.AntiAliasingMode mode)
-        {
-            int desiredSamples = mode switch
-            {
-                Configuration.AntiAliasingMode.Msaa4x => 4,
-                Configuration.AntiAliasingMode.Msaa2x => 2,
-                _ => 0
-            };
-
-            _requestedMsaaSamples = desiredSamples;
-            Constants.MSAA_ENABLED = desiredSamples > 0;
-
-            try
-            {
-                _graphics.PreferMultiSampling = desiredSamples > 0;
-                _graphics.ApplyChanges();
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogDebug(ex, "Hardware MSAA change threw; falling back.");
-                _requestedMsaaSamples = 0;
-                Constants.MSAA_ENABLED = false;
-                _graphics.PreferMultiSampling = false;
-                try { _graphics.ApplyChanges(); } catch { }
-            }
-
-            GraphicsManager.Instance?.UpdateRenderScale();
-
-            int actualSamples = GraphicsManager.Instance?.ActualMsaaSamples ?? 0;
-            if (mode == Configuration.AntiAliasingMode.Off)
-            {
-                if (GraphicsManager.Instance != null)
-                    GraphicsManager.Instance.IsFXAAEnabled = false;
-                ActiveAntiAliasingReport = "Tắt";
-            }
-            else if (actualSamples >= 2)
-            {
-                if (GraphicsManager.Instance != null)
-                    GraphicsManager.Instance.IsFXAAEnabled = false;
-                ActiveAntiAliasingReport = $"MSAA {actualSamples}x";
-            }
-            else
-            {
-                Constants.MSAA_ENABLED = false;
-                _requestedMsaaSamples = 0;
-                _graphics.PreferMultiSampling = false;
-                bool fxaaAvailable = GraphicsManager.Instance?.FXAAEffect != null;
-                if (GraphicsManager.Instance != null)
-                    GraphicsManager.Instance.IsFXAAEnabled = fxaaAvailable;
-                ActiveAntiAliasingReport = fxaaAvailable
-                    ? "FXAA (MSAA phần cứng không hỗ trợ)"
-                    : "Không hỗ trợ trên thiết bị";
-            }
-        }
-
         public void ApplyGameSettings(Configuration.GameSettings settings, bool saveAfterApply = false)
         {
             if (settings == null)
@@ -964,8 +898,6 @@ namespace Client.Main
             GraphicsQualityManager.ApplyPreset(settings.QualityPreset, adapter, _logger);
             if (GraphicsManager.Instance != null)
                 GraphicsManager.Instance.UpdateRenderScale();
-
-            ApplyAntiAliasingSetting(settings.AntiAliasing);
 
             if (!GraphicsQualityManager.ProbeHdrSupport(GraphicsDevice, out _))
                 settings.HdrEnabled = false;

@@ -8,13 +8,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Configuration
 {
-    public enum AntiAliasingMode
-    {
-        Off = 0,
-        Msaa2x = 1,
-        Msaa4x = 2
-    }
-
     public enum FrameRateMode
     {
         Auto = 0,
@@ -82,7 +75,6 @@ namespace Client.Main.Configuration
         // ─── Graphics / Đồ họa tab ───────────────────────────────────
         public int CameraZoomPercent { get; set; } = 100; // 60..140%
         public GraphicsQualityPreset QualityPreset { get; set; } = GraphicsQualityPreset.High;
-        public AntiAliasingMode AntiAliasing { get; set; } = AntiAliasingMode.Off;
         public bool HdrEnabled { get; set; } = false;
         public FrameRateMode FrameRate { get; set; } = FrameRateMode.Auto;
 
@@ -114,7 +106,6 @@ namespace Client.Main.Configuration
                 WhisperAlertEnabled = WhisperAlertEnabled,
                 CameraZoomPercent = CameraZoomPercent,
                 QualityPreset = QualityPreset,
-                AntiAliasing = AntiAliasing,
                 HdrEnabled = HdrEnabled,
                 FrameRate = FrameRate
             };
@@ -139,9 +130,6 @@ namespace Client.Main.Configuration
             if (!Enum.IsDefined(typeof(GraphicsQualityPreset), QualityPreset) || QualityPreset == GraphicsQualityPreset.Auto)
                 QualityPreset = OperatingSystem.IsAndroid() ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High;
 
-            if (!Enum.IsDefined(typeof(AntiAliasingMode), AntiAliasing))
-                AntiAliasing = AntiAliasingMode.Off;
-
             if (!Enum.IsDefined(typeof(FrameRateMode), FrameRate))
                 FrameRate = FrameRateMode.Auto;
         }
@@ -164,7 +152,6 @@ namespace Client.Main.Configuration
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(GameSettings))]
     [JsonSerializable(typeof(GraphicsQualityPreset))]
-    [JsonSerializable(typeof(AntiAliasingMode))]
     [JsonSerializable(typeof(FrameRateMode))]
     internal sealed partial class GameSettingsJsonContext : JsonSerializerContext
     {

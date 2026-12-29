@@ -391,21 +391,6 @@ namespace Client.Main.Controls.UI.Mobile
                     qualIdx,
                     $"Tỉ lệ render: {MathF.Round(Constants.RENDER_SCALE * 100f)}% | Đèn động: {(Constants.ENABLE_DYNAMIC_LIGHTS ? "Bật" : "Tắt")}");
 
-                int aaIdx = gs.AntiAliasing switch
-                {
-                    AntiAliasingMode.Msaa2x => 1,
-                    AntiAliasingMode.Msaa4x => 2,
-                    _ => 0
-                };
-                string aaStatus = MuGame.Instance?.ActiveAntiAliasingReport ?? "Tắt";
-                AddSegmented(
-                    "AntiAliasing",
-                    "Khử răng cưa",
-                    new[] { "Tắt", "2x", "4x" },
-                    new[] { true, true, true },
-                    aaIdx,
-                    $"Trạng thái: {aaStatus}");
-
                 bool hdrSupported = GraphicsQualityManager.ProbeHdrSupport(device, out string hdrReason);
                 AddSegmented(
                     "Hdr",
@@ -953,21 +938,6 @@ namespace Client.Main.Controls.UI.Mobile
                     if (next != gs.QualityPreset)
                     {
                         gs.QualityPreset = next;
-                        changedGameSettings = true;
-                    }
-                    break;
-                }
-                case "AntiAliasing":
-                {
-                    AntiAliasingMode next = hit.OptionIndex switch
-                    {
-                        1 => AntiAliasingMode.Msaa2x,
-                        2 => AntiAliasingMode.Msaa4x,
-                        _ => AntiAliasingMode.Off
-                    };
-                    if (next != gs.AntiAliasing)
-                    {
-                        gs.AntiAliasing = next;
                         changedGameSettings = true;
                     }
                     break;
