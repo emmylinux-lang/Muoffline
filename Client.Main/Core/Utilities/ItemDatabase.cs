@@ -230,6 +230,11 @@ namespace Client.Main.Core.Utilities
         {
             return _definitions.Value.Where(predicate => predicate.Key.Group <= 6).Select(p => p.Value);
         }
+
+        public static IEnumerable<ItemDefinition> GetAllDefinitions()
+        {
+            return _definitions.Value.Values;
+        }
         private static readonly HashSet<short> s_wingItemIds = new()
         {
             0, 1, 2, 3, 4, 5, 6,

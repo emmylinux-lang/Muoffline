@@ -49,7 +49,8 @@ namespace Client.Main.Controls.UI.Mobile
             StepDec,
             StepInc,
             Segment,
-            Close
+            Close,
+            GmStudio
         }
 
         private readonly struct HitResult
@@ -127,6 +128,7 @@ namespace Client.Main.Controls.UI.Mobile
         private Rectangle _pScrollTrack;
         private Rectangle _pScrollThumb;
         private Rectangle _pCloseBtn;
+        private Rectangle _pGmStudioBtn;
 
         private float _contentHeight;
         private float _maxScroll;
@@ -257,12 +259,27 @@ namespace Client.Main.Controls.UI.Mobile
 
             int footerH = Math.Max(46, (int)MathF.Round(58 * scale));
             int footerBottomPad = Math.Max(12, (int)MathF.Round(16 * scale));
-            int closeW = Math.Clamp((int)MathF.Round(260 * scale), 150, tabsAreaW);
-            _pCloseBtn = new Rectangle(
-                _pPanel.X + (_pPanel.Width - closeW) / 2,
-                _pPanel.Bottom - footerBottomPad - footerH,
-                closeW,
-                footerH);
+            int footerY = _pPanel.Bottom - footerBottomPad - footerH;
+            bool showGmBtn = MuGame.PlatformGmStudioHandler != null;
+            if (showGmBtn)
+            {
+                int gap = Math.Max(10, (int)MathF.Round(16 * scale));
+                int btnW = Math.Clamp((int)MathF.Round(240 * scale), 130, (tabsAreaW - gap) / 2);
+                int totalW = btnW * 2 + gap;
+                int startX = _pPanel.X + (_pPanel.Width - totalW) / 2;
+                _pGmStudioBtn = new Rectangle(startX, footerY, btnW, footerH);
+                _pCloseBtn = new Rectangle(startX + btnW + gap, footerY, btnW, footerH);
+            }
+            else
+            {
+                _pGmStudioBtn = Rectangle.Empty;
+                int closeW = Math.Clamp((int)MathF.Round(260 * scale), 150, tabsAreaW);
+                _pCloseBtn = new Rectangle(
+                    _pPanel.X + (_pPanel.Width - closeW) / 2,
+                    footerY,
+                    closeW,
+                    footerH);
+            }
 
             int bodyTop = tabY + tabH + Math.Max(10, (int)MathF.Round(14 * scale));
             int bodyBottom = _pCloseBtn.Y - Math.Max(10, (int)MathF.Round(14 * scale));
@@ -704,6 +721,9 @@ namespace Client.Main.Controls.UI.Mobile
 
         private HitResult HitTest(Point pt)
         {
+            if (!_pGmStudioBtn.IsEmpty && _pGmStudioBtn.Contains(pt))
+                return new HitResult(HitKind.GmStudio);
+
             if (_pCloseBtn.Contains(pt))
                 return new HitResult(HitKind.Close);
 
@@ -748,6 +768,14 @@ namespace Client.Main.Controls.UI.Mobile
 
         private void ExecuteHit(HitResult hit)
         {
+            if (hit.Kind == HitKind.GmStudio)
+            {
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                Close();
+                MuGame.OpenGmStudio();
+                return;
+            }
+
             if (hit.Kind == HitKind.Close)
             {
                 SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
@@ -1078,6 +1106,16 @@ namespace Client.Main.Controls.UI.Mobile
                     DrawFittedCenteredText(sb, font, tabTitles[i], _pTabs[i], tabScale, textCol);
                 }
 
+                float closeScale = Math.Clamp((21f * scale) / MathF.Max(font.LineSpacing, 1f), 0.40f, 1.10f);
+                if (!_pGmStudioBtn.IsEmpty)
+                {
+                    bool gmPressed = _pressedHit.Kind == HitKind.GmStudio;
+                    Color gmFill = gmPressed ? new Color(110, 82, 26, 245) : new Color(68, 52, 18, 240);
+                    Color gmBorder = new Color(212, 175, 85, 255);
+                    MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pGmStudioBtn, btnR, borderT, gmFill, gmBorder);
+                    DrawFittedCenteredText(sb, font, "GM Studio", _pGmStudioBtn, closeScale, MobileHudTheme.GoldTextActive);
+                }
+
                 bool closePressed = _pressedHit.Kind == HitKind.Close;
                 if (modern)
                 {
@@ -1087,7 +1125,6 @@ namespace Client.Main.Controls.UI.Mobile
                 {
                     MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _pCloseBtn, btnR, borderT, closePressed ? FooterBtnBgPressed : FooterBtnBg, FooterBtnBorder);
                 }
-                float closeScale = Math.Clamp((21f * scale) / MathF.Max(font.LineSpacing, 1f), 0.40f, 1.10f);
                 DrawFittedCenteredText(sb, font, "Đóng", _pCloseBtn, closeScale, MobileHudTheme.White);
 
                 if (modern)

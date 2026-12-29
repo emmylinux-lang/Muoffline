@@ -2372,6 +2372,68 @@ namespace Client.Main.Scenes
             }
         }
 
+        public async Task AdminTeleportOfflineAsync(ushort mapId, byte x, byte y)
+        {
+            if (MuGame.AppSettings?.OfflineMode != true)
+                return;
+
+            var state = MuGame.Network?.GetCharacterState();
+            if (state == null || _mapController?.IsChangingWorld == true)
+                return;
+
+            Type worldType = ResolveOfflineWorldTypeById(mapId);
+            if (worldType == null)
+            {
+                string mapName = Core.Utilities.MapDatabase.GetMapName(mapId);
+                ShowMobileNotice($"Map {mapName} ({mapId}) chưa hỗ trợ trong Offline.", new Color(255, 200, 120), logToChat: false);
+                return;
+            }
+
+            try
+            {
+                bool sameWorld = World != null && World.GetType() == worldType && World.Status == GameControlStatus.Ready;
+                if (!sameWorld)
+                {
+                    await ChangeMap(worldType);
+                }
+
+                byte tx = (byte)Math.Clamp((int)x, 1, Constants.TERRAIN_SIZE - 2);
+                byte ty = (byte)Math.Clamp((int)y, 1, Constants.TERRAIN_SIZE - 2);
+                if (Hero != null)
+                {
+                    Hero.Location = new Vector2(tx, ty);
+                    Hero.StopMovement();
+                }
+
+                state.UpdateMap(mapId);
+                state.UpdatePosition(tx, ty);
+                MuGame.OfflineSaveService?.SaveNow(state);
+                ShowMobileNotice($"GM Teleport: {Core.Utilities.MapDatabase.GetMapName(mapId)} ({tx},{ty})", new Color(130, 240, 165), logToChat: false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Admin teleport to map {MapId} ({X},{Y}) failed.", mapId, x, y);
+                ShowMobileNotice($"Lỗi dịch chuyển tới map {mapId}.", new Color(255, 134, 120), logToChat: false);
+            }
+        }
+
+        private static Type ResolveOfflineWorldTypeById(ushort mapId)
+        {
+            var asm = typeof(GameScene).Assembly;
+            foreach (var type in asm.GetTypes())
+            {
+                if (type.IsAbstract || !typeof(WalkableWorldControl).IsAssignableFrom(type))
+                    continue;
+
+                var attr = type.GetCustomAttribute<WorldInfoAttribute>();
+                if (attr != null && attr.MapId == mapId)
+                    return type;
+            }
+
+            string mapName = Core.Utilities.MapDatabase.GetMapName(mapId);
+            return ResolveOfflineWorldType(new MoveCommandInfo { DisplayName = mapName, ServerMapName = mapName });
+        }
+
         // Canonical Season 6 Gate.bmd spawn rectangles (used when Gate.bmd is unavailable or mismatched).
         private static readonly Dictionary<int, (byte MapId, byte X1, byte Y1, byte X2, byte Y2)> s_fallbackWarpGates = new()
         {

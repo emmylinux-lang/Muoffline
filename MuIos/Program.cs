@@ -42,6 +42,7 @@ namespace MuIos
                 Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler = IosTextInput.ShowAsync;
                 Client.Main.Controls.UI.ChatInputBoxControl.PlatformChatOverlayHandler = IosChatOverlay.Show;
                 Client.Main.Controls.UI.ChatInputBoxControl.ClosePlatformChatOverlayHandler = IosChatOverlay.Dismiss;
+                Client.Main.MuGame.PlatformGmStudioHandler = IosGmStudio.Show;
                 UIDevice.CurrentDevice.BatteryMonitoringEnabled = true;
                 Client.Main.MuGame.PlatformBatteryLevelProvider = () =>
                 {

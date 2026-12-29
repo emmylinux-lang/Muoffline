@@ -27,6 +27,7 @@ internal static class Program
         Phase5MobileUxTests.RunAll(Run, True);
         Phase4EffectsTests.RunAll(Run, True);
         Phase3GpuTests.RunAll(Run, True);
+        AdminCoreTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

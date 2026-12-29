@@ -126,5 +126,7 @@ namespace Client.Main.Core.Utilities
         {
             return MapNames.TryGetValue(mapId, out var name) ? name : $"Unknown Map ({mapId})";
         }
+
+        public static IReadOnlyDictionary<ushort, string> GetAllMaps() => MapNames;
     }
 }

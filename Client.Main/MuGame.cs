@@ -66,6 +66,12 @@ namespace Client.Main
         public static Func<int?> PlatformBatteryLevelProvider { get; set; }
         public static Func<int> PlatformMaxRefreshRateProvider { get; set; }
         public static Action<int> PlatformPreferredFpsSetter { get; set; }
+        public static Action PlatformGmStudioHandler { get; set; }
+
+        public static void OpenGmStudio()
+        {
+            PlatformGmStudioHandler?.Invoke();
+        }
         public static IConfiguration AppConfiguration { get; private set; }
         public static ILoggerFactory AppLoggerFactory { get; private set; }
         public static MuOnlineSettings AppSettings { get; private set; }

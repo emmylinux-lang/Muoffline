@@ -12,9 +12,24 @@ namespace Client.Main.Core
 {
     public sealed class OfflineSaveData
     {
-        public int Version { get; set; } = 1;
+        public int Version { get; set; } = 2;
         public string LastSavedUtc { get; set; } = string.Empty;
         public string ActiveCharacterName { get; set; } = string.Empty;
+
+        // Account-level metadata (v2, backward-compatible defaults for v1 saves)
+        public string AccountName { get; set; } = "offline_admin";
+        public int AccountRole { get; set; } // 0=Normal, 1=VIP, 2=GameMaster, 3=Admin
+        public int VipLevel { get; set; }
+        public string VipExpireUtc { get; set; } = string.Empty;
+        public bool IsBanned { get; set; }
+        public string BanReason { get; set; } = string.Empty;
+        public long WCoinC { get; set; }
+        public long WCoinP { get; set; }
+        public long GoblinPoints { get; set; }
+        public uint VaultZen { get; set; }
+        public byte VaultExpansionState { get; set; }
+        public List<OfflineItemData> VaultItems { get; set; } = new();
+
         public OfflineCharacterData Character { get; set; } = new();
         public List<OfflineCharacterData> Characters { get; set; } = new();
     }
@@ -25,6 +40,10 @@ namespace Client.Main.Core
         public string Class { get; set; } = "DarkKnight";
         public ushort Level { get; set; } = OfflineSaveService.DefaultLevel;
         public int Resets { get; set; }
+        public int GrandResets { get; set; }
+        public byte CtlCode { get; set; } // 0=Normal, 1=Blocked, 32=GameMaster (Season 6)
+        public int PkLevel { get; set; }
+        public int PkCount { get; set; }
         public ulong Experience { get; set; }
         public ulong ExperienceForNextLevel { get; set; } = 100;
         public ushort LevelUpPoints { get; set; } = OfflineSaveService.DefaultLevelUpPoints;
@@ -186,6 +205,178 @@ namespace Client.Main.Core
                 WriteRequestToDisk(writeRequest.Value);
             _logger?.LogInformation("Initialized offline save at {Path}.", SaveFilePath);
             return created;
+        }
+
+        public string BackupDirectory
+        {
+            get
+            {
+                string dir = Path.GetDirectoryName(SaveFilePath);
+                if (string.IsNullOrEmpty(dir))
+                    dir = AppContext.BaseDirectory;
+                return Path.Combine(dir, "backups");
+            }
+        }
+
+        /// <summary>Re-reads and normalizes the save file from disk under lock.</summary>
+        public OfflineSaveData ReloadFromDisk()
+        {
+            lock (_sync)
+            {
+                if (!File.Exists(SaveFilePath))
+                    return Current ?? LoadOrCreate();
+
+                string json = File.ReadAllText(SaveFilePath);
+                var loaded = JsonSerializer.Deserialize(json, OfflineSaveJsonContext.Default.OfflineSaveData);
+                if (loaded != null)
+                {
+                    NormalizeSaveData(loaded);
+                    Current = loaded;
+                    _isDirty = false;
+                }
+                return Current;
+            }
+        }
+
+        /// <summary>
+        /// Thread-safe atomic mutation + immediate disk persistence, preventing auto-save races.
+        /// </summary>
+        public OfflineSaveData MutateAndSave(Action<OfflineSaveData> mutator, bool writeImmediately = true)
+        {
+            if (mutator == null) throw new ArgumentNullException(nameof(mutator));
+
+            SaveWriteRequest? writeRequest = null;
+            OfflineSaveData snapshot;
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                mutator(Current);
+                NormalizeSaveData(Current);
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                if (writeImmediately)
+                {
+                    if (!_disposed) _autoSaveTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                }
+                else
+                {
+                    _autoSaveTimer.Change(AutoSaveDebounceMs, Timeout.Infinite);
+                }
+                snapshot = Current;
+            }
+
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
+            return snapshot;
+        }
+
+        /// <summary>Creates a timestamped JSON snapshot inside the backups folder.</summary>
+        public string CreateBackup(string reason = "manual")
+        {
+            string safeReason = SanitizeFileToken(reason);
+            string fileName = $"mu_offline_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{safeReason}.json";
+            string targetPath = Path.Combine(BackupDirectory, fileName);
+
+            string json;
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                Current.LastSavedUtc = DateTime.UtcNow.ToString("O");
+                json = JsonSerializer.Serialize(Current, OfflineSaveJsonContext.Default.OfflineSaveData);
+            }
+
+            lock (_fileWriteLock)
+            {
+                Directory.CreateDirectory(BackupDirectory);
+                string tempPath = targetPath + ".tmp";
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, targetPath, overwrite: true);
+            }
+
+            _logger?.LogInformation("Created offline save backup at {Path}.", targetPath);
+            return fileName;
+        }
+
+        public IReadOnlyList<(string FileName, DateTime CreatedUtc, long SizeBytes)> ListBackups()
+        {
+            if (!Directory.Exists(BackupDirectory))
+                return Array.Empty<(string, DateTime, long)>();
+
+            var result = new List<(string FileName, DateTime CreatedUtc, long SizeBytes)>();
+            var files = new DirectoryInfo(BackupDirectory).GetFiles("*.json");
+            Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+            for (int i = 0; i < files.Length; i++)
+            {
+                result.Add((files[i].Name, files[i].LastWriteTimeUtc, files[i].Length));
+            }
+            return result;
+        }
+
+        public bool RestoreBackup(string fileName, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                error = "Tên file backup không hợp lệ.";
+                return false;
+            }
+
+            string cleanName = Path.GetFileName(fileName.Trim());
+            string backupPath = Path.Combine(BackupDirectory, cleanName);
+            if (!File.Exists(backupPath))
+            {
+                error = $"Không tìm thấy bản backup '{cleanName}'.";
+                return false;
+            }
+
+            try
+            {
+                string json = File.ReadAllText(backupPath);
+                var loaded = JsonSerializer.Deserialize(json, OfflineSaveJsonContext.Default.OfflineSaveData);
+                if (loaded == null)
+                {
+                    error = "File backup rỗng hoặc sai định dạng JSON.";
+                    return false;
+                }
+
+                // Always snapshot current state before overwriting with a backup.
+                CreateBackup("pre_restore");
+
+                SaveWriteRequest writeRequest;
+                lock (_sync)
+                {
+                    NormalizeSaveData(loaded);
+                    Current = loaded;
+                    _pendingVersion = ++_saveVersion;
+                    _isDirty = true;
+                    if (!_disposed) _autoSaveTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+                }
+
+                WriteRequestToDisk(writeRequest);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                _logger?.LogError(ex, "Failed to restore backup {Path}.", backupPath);
+                return false;
+            }
+        }
+
+        private static string SanitizeFileToken(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return "manual";
+            var chars = new char[Math.Min(token.Length, 24)];
+            int len = 0;
+            for (int i = 0; i < token.Length && len < chars.Length; i++)
+            {
+                char ch = token[i];
+                if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '-')
+                    chars[len++] = char.ToLowerInvariant(ch);
+            }
+            return len > 0 ? new string(chars, 0, len) : "manual";
         }
 
         public static OfflineSaveData CreateDefaultSave()
@@ -673,6 +864,19 @@ namespace Client.Main.Core
             ApplyItems(state, c.EquippedItems);
             ApplyItems(state, c.InventoryItems);
 
+            state.ClearVaultItems();
+            if (snapshot.VaultItems != null)
+            {
+                for (int i = 0; i < snapshot.VaultItems.Count; i++)
+                {
+                    var vItem = snapshot.VaultItems[i];
+                    if (vItem == null) continue;
+                    var raw = OfflineItemCodec.ToRaw(vItem);
+                    if (raw.Length > 0) state.AddOrUpdateVaultItem(vItem.Slot, raw);
+                }
+                state.RaiseVaultItemsChanged();
+            }
+
             state.ClearSkillList();
             if (c.Skills != null)
             {
@@ -828,7 +1032,7 @@ namespace Client.Main.Core
 
         private SaveWriteRequest PrepareWriteNoLock(OfflineSaveData data, long version)
         {
-            data.Version = 1;
+            data.Version = 2;
             data.LastSavedUtc = DateTime.UtcNow.ToString("O");
             string json = JsonSerializer.Serialize(data, OfflineSaveJsonContext.Default.OfflineSaveData);
             return new SaveWriteRequest(version, json, SaveFilePath);
@@ -880,6 +1084,23 @@ namespace Client.Main.Core
         private static bool NormalizeSaveData(OfflineSaveData data)
         {
             bool upgraded = false;
+            if (data.Version < 2)
+            {
+                data.Version = 2;
+                upgraded = true;
+            }
+            if (string.IsNullOrWhiteSpace(data.AccountName))
+                data.AccountName = "offline_admin";
+            data.AccountRole = Math.Clamp(data.AccountRole, 0, 3);
+            data.BanReason ??= string.Empty;
+            data.VipExpireUtc ??= string.Empty;
+            data.VaultItems ??= new List<OfflineItemData>();
+            data.VaultItems.RemoveAll(it => it == null);
+            for (int i = 0; i < data.VaultItems.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(data.VaultItems[i].DataHex))
+                    OfflineItemCodec.SyncDataHex(data.VaultItems[i]);
+            }
             data.Characters ??= new List<OfflineCharacterData>();
             if (data.Characters.Count == 0 && data.Character != null)
             {

@@ -28,7 +28,7 @@ namespace Client.Main.Scenes
         public void OnChatMessageSendRequested(object sender, ChatMessageEventArgs e)
         {
             string msg = e.Message?.Trim() ?? string.Empty;
-            if (msg.StartsWith("/"))
+            if (msg.StartsWith("/") && MuGame.AppSettings?.OfflineMode == true)
             {
                 var parts = msg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 string cmd = parts.Length > 0 ? parts[0].ToLowerInvariant() : string.Empty;
@@ -42,26 +42,31 @@ namespace Client.Main.Scenes
                     {
                         case "/str":
                             state.Strength = (ushort)Math.Clamp(val, 0, 65535);
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state);
                             _chatLog?.AddMessage("System", $"Strength set to {state.Strength}.", MessageType.System);
                             return;
                         case "/agi":
                             state.Agility = (ushort)Math.Clamp(val, 0, 65535);
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state);
                             _chatLog?.AddMessage("System", $"Agility set to {state.Agility}.", MessageType.System);
                             return;
                         case "/vit":
                             state.Vitality = (ushort)Math.Clamp(val, 0, 65535);
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state);
                             _chatLog?.AddMessage("System", $"Vitality set to {state.Vitality}.", MessageType.System);
                             return;
                         case "/ene":
                             state.Energy = (ushort)Math.Clamp(val, 0, 65535);
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state);
                             _chatLog?.AddMessage("System", $"Energy set to {state.Energy}.", MessageType.System);
                             return;
                         case "/cmd":
                             state.Leadership = (ushort)Math.Clamp(val, 0, 65535);
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state);
                             _chatLog?.AddMessage("System", $"Leadership set to {state.Leadership}.", MessageType.System);
                             return;
@@ -71,7 +76,8 @@ namespace Client.Main.Scenes
                             _chatLog?.AddMessage("System", $"Zen set to {state.InventoryZen}.", MessageType.System);
                             return;
                         case "/reset":
-                            state.UpdateLevelAndExperience(1, 0, 100, (ushort)(state.LevelUpPoints + 1000));
+                            state.UpdateLevelAndExperience(1, 0, 100, (ushort)Math.Min(ushort.MaxValue, state.LevelUpPoints + 1000));
+                            Core.Utilities.CharacterStatCalculator.RecalculateDerivedOffline(state);
                             saveService?.RequestAutoSave(state, (saveService.Current?.Character?.Resets ?? 0) + 1);
                             _chatLog?.AddMessage("System", "Character reset! Level set to 1.", MessageType.System);
                             return;
