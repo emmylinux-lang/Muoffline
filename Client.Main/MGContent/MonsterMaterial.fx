@@ -29,9 +29,9 @@ texture DiffuseTexture;
 sampler2D DiffuseSampler = sampler_state
 {
     Texture = <DiffuseTexture>;
-    MinFilter = Point;
-    MagFilter = Point;
-    MipFilter = Point;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = Linear;
     AddressU = Wrap;
     AddressV = Wrap;
 };

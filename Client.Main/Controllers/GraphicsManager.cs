@@ -24,6 +24,14 @@ namespace Client.Main.Controllers
         public SpriteFont Font { get; private set; }
         public RenderTarget2D EffectRenderTarget { get; private set; }
         public Texture2D Pixel { get; private set; }
+        public Texture2D BlackPixel { get; private set; }
+        public Texture2D ItemChrome01Texture { get; private set; }
+        public Texture2D ItemChrome02Texture { get; private set; }
+        public Texture2D ItemShiny01Texture { get; private set; }
+        public bool HasItemChromeTextures =>
+            ItemChrome01Texture != null &&
+            ItemChrome02Texture != null &&
+            ItemShiny01Texture != null;
         public AlphaTestEffect AlphaTestEffectUI { get; private set; }
         public AlphaTestEffect AlphaTestEffect3D { get; private set; }
         public BasicEffect BasicEffect3D { get; private set; }
@@ -46,6 +54,8 @@ namespace Client.Main.Controllers
         public Effect SceneWaterEffect { get; private set; }
         public ShadowMapRenderer ShadowMapRenderer { get; private set; }
         private Texture2D _worldNoise;
+        private float _itemTime = float.NaN;
+        private bool _itemChromeTexturesRequested;
         
         // RasterizerState cache to avoid per-mesh allocations
         private static readonly Dictionary<(float bias, CullMode cull), RasterizerState> _rasterizerCache = new();
@@ -69,6 +79,9 @@ namespace Client.Main.Controllers
 
             Pixel = new Texture2D(_graphicsDevice, 1, 1);
             Pixel.SetData(new[] { Color.White });
+
+            BlackPixel = new Texture2D(_graphicsDevice, 1, 1);
+            BlackPixel.SetData(new[] { Color.Black });
 
             InitializeRenderTargets();
 
@@ -313,6 +326,70 @@ namespace Client.Main.Controllers
             }
         }
 
+        public void EnsureItemChromeTextures()
+        {
+            if (_itemChromeTexturesRequested || _graphicsDevice == null)
+                return;
+
+            _itemChromeTexturesRequested = true;
+            _ = LoadItemChromeTexturesAsync();
+        }
+
+        private async Task LoadItemChromeTexturesAsync()
+        {
+            try
+            {
+                Task<Texture2D> c1 = LoadRuntimeTextureAsync("Effect/Chrome01.jpg");
+                Task<Texture2D> c2 = LoadRuntimeTextureAsync("Effect/Chrome02.jpg");
+                Task<Texture2D> s1 = LoadRuntimeTextureAsync("Effect/Shiny01.jpg");
+                await Task.WhenAll(c1, c2, s1).ConfigureAwait(false);
+                ItemChrome01Texture = c1.Result;
+                ItemChrome02Texture = c2.Result;
+                ItemShiny01Texture = s1.Result;
+            }
+            catch
+            {
+                // Missing textures fall back to BlackPixel cleanly.
+            }
+        }
+
+        private static async Task<Texture2D> LoadRuntimeTextureAsync(string path)
+        {
+            try
+            {
+                return await TextureLoader.Instance.PrepareAndGetTexture(path).ConfigureAwait(false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal void SetItemAnimation(float time)
+        {
+            if (ItemMaterialEffect == null || _itemTime == time)
+                return;
+
+            var parameters = ItemMaterialEffect.Parameters;
+            parameters["Time"]?.SetValue(time);
+            if (parameters["ItemMotion"] is { } motion)
+            {
+                float wave = time * 0.1f;
+                float wave2 = time * 0.2f;
+                float sin2 = MathF.Sin(time * 2f);
+                motion.SetValue(new Vector4(
+                    wave - MathF.Floor(wave),
+                    (wave2 - MathF.Floor(wave2)) * 1.2f - 0.4f,
+                    MathF.Cos(time),
+                    sin2));
+                parameters["ItemPulse"]?.SetValue(new Vector3(
+                    MathF.Sin(time * 4f) * 0.15f + 0.6f,
+                    sin2 * 0.5f + 0.5f,
+                    MathF.Max(0f, MathF.Sin(time) * 0.5f + 0.4f)));
+            }
+            _itemTime = time;
+        }
+
         public void SwapTargets(ref RenderTarget2D source, ref RenderTarget2D destination)
         {
             source = destination;
@@ -337,6 +414,8 @@ namespace Client.Main.Controllers
             TempTarget2?.Dispose();
             EffectRenderTarget?.Dispose();
             Pixel?.Dispose();
+            BlackPixel?.Dispose();
+            BlackPixel = null;
             _worldNoise?.Dispose();
             _worldNoise = null;
             ShadowMapRenderer?.Dispose();

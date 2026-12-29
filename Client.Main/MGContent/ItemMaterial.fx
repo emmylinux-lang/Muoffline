@@ -9,12 +9,6 @@
 
 #include "WorldFog.fxh"
 
-#if OPENGL
-static const float GlowIntensityScale = 1.0;
-#else
-static const float GlowIntensityScale = 0.80;
-#endif
-
 float4x4 World;
 float4x4 View;
 float4x4 Projection;
@@ -22,15 +16,49 @@ float4x4 WorldViewProjection;
 
 float3 EyePosition;
 float3 LightDirection = float3(0.707, -0.707, 0);
-float4 AmbientColor = float4(0.3, 0.3, 0.3, 1.0);
-float4 DiffuseColor = float4(1.0, 1.0, 1.0, 1.0);
+float3 AmbientLight = float3(0.8, 0.8, 0.8);
+float3 SunColor = float3(1.0, 0.95, 0.85);
+float SunStrength = 0.8;
 
 texture DiffuseTexture;
 sampler2D DiffuseSampler = sampler_state
 {
     Texture = <DiffuseTexture>;
-    MinFilter = Point;
-    MagFilter = Point;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = Linear;
+    AddressU = Wrap;
+    AddressV = Wrap;
+};
+
+texture Chrome02Texture;
+sampler2D Chrome02Sampler = sampler_state
+{
+    Texture = <Chrome02Texture>;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = Point;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+texture Shiny01Texture;
+sampler2D Shiny01Sampler = sampler_state
+{
+    Texture = <Shiny01Texture>;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = Point;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+texture Chrome01Texture;
+sampler2D Chrome01Sampler = sampler_state
+{
+    Texture = <Chrome01Texture>;
+    MinFilter = Linear;
+    MagFilter = Linear;
     MipFilter = Point;
     AddressU = Wrap;
     AddressV = Wrap;
@@ -49,9 +77,22 @@ sampler2D ShadowSampler = sampler_state
 
 int ItemOptions = 0;
 float Time = 0;
+float4 ItemMotion = float4(0.0, 0.0, 1.0, 0.0); // wave, wave2, cos(t), sin(2t)
+float3 ItemPulse = float3(0.6, 0.5, 0.4);       // upgrade, excellent, ancient
+float Alpha = 1.0;
 float3 GlowColor = float3(0.6, 0.5, 0.0);
 bool IsAncient = false;
 bool IsExcellent = false;
+
+float3 ItemChromeColor = float3(1.0, 0.5, 0.0);      // PartObjectColor
+float4 ItemChrome2Tint = float4(1.0, 1.0, 1.0, 0.0); // PartObjectColor2 (w=1: absolute color)
+float3 ItemAncientColor = float3(0.1, 0.6, 1.0);     // PartObjectColor3
+
+int ChromeOverlayMode = 0;
+float3 ChromeOverlayColor = float3(1.0, 1.0, 1.0);
+float2 ChromeOverlayUvOffset = float2(0.0, 0.0);
+float ChromeOverlayAlpha = 1.0;
+
 float4x4 LightViewProjection;
 float2 ShadowMapTexelSize = float2(1.0 / 2048.0, 1.0 / 2048.0);
 float ShadowBias = 0.0015;
@@ -60,6 +101,8 @@ float ShadowsEnabled = 0.0; // OpenGL compatible: use 0.0/1.0 instead of bool
 float ShadowStrength = 0.5;
 float RimStrength = 0.0;
 float3 RimColor = float3(0.6, 0.7, 0.85);
+
+static const float3 LegacyLightVector = float3(0.0, -0.1, -0.8); // ZzzBMD.cpp LightVector
 
 struct VertexShaderInput
 {
@@ -74,71 +117,7 @@ struct VertexShaderOutput
     float3 WorldPosition : TEXCOORD0;
     float3 Normal : TEXCOORD1;
     float2 TextureCoordinate : TEXCOORD2;
-    float3 ViewDirection : TEXCOORD3;
 };
-
-float GetRandom(float2 coords)
-{
-    return frac(sin(dot(coords, float2(12.9898, 78.233))) * 43758.5453);
-}
-
-float Noise2(float2 coords)
-{
-    float2 texSize = float2(1.0, 1.0);
-    float2 pc = coords * texSize;
-    float2 base = floor(pc);
-    float s1 = GetRandom((base + float2(0.0, 0.0)) / texSize);
-    float s2 = GetRandom((base + float2(1.0, 0.0)) / texSize);
-    float s3 = GetRandom((base + float2(0.0, 1.0)) / texSize);
-    float s4 = GetRandom((base + float2(1.0, 1.0)) / texSize);
-    float2 f = smoothstep(0.0, 1.0, frac(pc));
-    float px1 = lerp(s1, s2, f.x);
-    float px2 = lerp(s3, s4, f.x);
-    float result = lerp(px1, px2, f.y);
-    return result;
-}
-
-// HSV to RGB conversion for smooth rainbow
-float3 HSVtoRGB(float3 hsv)
-{
-    float h = hsv.x;
-    float s = hsv.y;
-    float v = hsv.z;
-    
-    float c = v * s;
-    float x = c * (1.0 - abs(fmod(h * 6.0, 2.0) - 1.0));
-    float m = v - c;
-    
-    float3 rgb;
-    if (h < 1.0/6.0)
-        rgb = float3(c, x, 0);
-    else if (h < 2.0/6.0)
-        rgb = float3(x, c, 0);
-    else if (h < 3.0/6.0)
-        rgb = float3(0, c, x);
-    else if (h < 4.0/6.0)
-        rgb = float3(0, x, c);
-    else if (h < 5.0/6.0)
-        rgb = float3(x, 0, c);
-    else
-        rgb = float3(c, 0, x);
-    
-    return rgb + m;
-}
-
-// Custom spectrum for Excellent items: Blue -> Orange -> Violet (NO GREEN)
-// blueScale: controls blue intensity (0.30 for +7+, 1.0 for +0-+6)
-float3 GetCustomSpectrum(float phase, float blueScale)
-{
-    phase = frac(phase) * 3.0;
-    if (phase < 1.0)
-        return lerp(float3(0.0, 0.3, 1.0) * float3(1.0, 1.0, blueScale), float3(1.0, 0.5, 0.0), frac(phase)); // Blue to Orange
-    else if (phase < 2.0)
-        return lerp(float3(1.0, 0.5, 0.0), float3(0.6, 0.0, 0.8), frac(phase)); // Orange to Violet
-    else
-        return lerp(float3(0.6, 0.0, 0.8), float3(0.0, 0.3, 1.0) * float3(1.0, 1.0, blueScale), frac(phase)); // Violet to Blue
-}
-
 
 float3 SafeNormalize(float3 v)
 {
@@ -150,293 +129,243 @@ float SampleShadow(float3 worldPos, float3 normal)
     if (ShadowsEnabled <= 0.5)
         return 1.0;
 
-    // Branchless shadow sampling for OpenGL compatibility
     float4 lightPos = mul(float4(worldPos, 1.0), LightViewProjection);
     float safeW = (abs(lightPos.w) > 0.0001) ? lightPos.w : 1.0;
     float3 proj = lightPos.xyz / safeW;
     float2 uv = proj.xy * 0.5 + 0.5;
     float depth = proj.z * 0.5 + 0.5;
 
-    // Branchless bounds check
     float2 uvClamped = saturate(uv);
     float inBounds = step(abs(uv.x - uvClamped.x) + abs(uv.y - uvClamped.y), 0.0001);
 
     float ndotl = saturate(dot(normal, -LightDirection));
     float bias = ShadowBias + ShadowNormalBias * (1.0 - ndotl);
 
-    float shadow = 0.0;
-    [unroll]
-    for (int x = -1; x <= 1; x++)
-    {
-        [unroll]
-        for (int y = -1; y <= 1; y++)
-        {
-            float2 offset = float2(x, y) * ShadowMapTexelSize;
-            float sampleDepth = tex2Dlod(ShadowSampler, float4(uv + offset, 0, 0)).r;
-            shadow += step(depth - bias, sampleDepth);
-        }
-    }
-
-    // Return 1.0 (no shadow) if shadows disabled or out of bounds
-    return lerp(1.0, shadow / 9.0, inBounds * ShadowsEnabled);
+    float2 offset = ShadowMapTexelSize * 0.5;
+    float4 depths;
+    depths.x = tex2Dlod(ShadowSampler, float4(uv + float2(-offset.x, -offset.y), 0, 0)).r;
+    depths.y = tex2Dlod(ShadowSampler, float4(uv + float2( offset.x, -offset.y), 0, 0)).r;
+    depths.z = tex2Dlod(ShadowSampler, float4(uv + float2(-offset.x,  offset.y), 0, 0)).r;
+    depths.w = tex2Dlod(ShadowSampler, float4(uv + float2( offset.x,  offset.y), 0, 0)).r;
+    float4 visibility = step(depth - bias, depths);
+    float shadow = dot(visibility, float4(0.25, 0.25, 0.25, 0.25));
+    return lerp(1.0, shadow, inBounds * ShadowsEnabled);
 }
 
 VertexShaderOutput MainVS(in VertexShaderInput input)
 {
     VertexShaderOutput output = (VertexShaderOutput)0;
-
     float4 worldPosition = mul(input.Position, World);
     float4 viewPosition = mul(worldPosition, View);
     output.Position = mul(viewPosition, Projection);
-    
     output.WorldPosition = worldPosition.xyz;
     output.Normal = SafeNormalize(mul(input.Normal, (float3x3)World));
     output.TextureCoordinate = input.TextureCoordinate;
-    output.ViewDirection = SafeNormalize(EyePosition - worldPosition.xyz);
-
     return output;
+}
+
+float4 ShadeOverlay(float3 normal, float2 uv, float mode)
+{
+    float wave = ItemMotion.x;
+    float wave2 = ItemMotion.y;
+    float3 rgb;
+
+    if (mode < 1.5)
+    {
+        // RENDER_CHROME (Chrome01)
+        rgb = tex2D(Chrome01Sampler, float2(normal.z * 0.5 + wave, normal.y * 0.5 + wave * 2.0)).rgb;
+    }
+    else if (mode < 2.5)
+    {
+        // RENDER_CHROME6 (Chrome02)
+        float c = (normal.z + normal.x) * 0.8 + wave2 * 2.0;
+        rgb = tex2D(Chrome02Sampler, float2(c, c)).rgb;
+    }
+    else if (mode < 3.5 || mode > 7.5)
+    {
+        // RENDER_TEXTURE or RENDER_CHROME7
+        if (mode > 7.5)
+        {
+            float diagonal = (normal.z + normal.x) * 0.8;
+            uv = float2(diagonal, diagonal);
+        }
+        rgb = tex2D(DiffuseSampler, uv + ChromeOverlayUvOffset).rgb;
+    }
+    else if (mode < 4.5)
+    {
+        // Clamped effect texture shifted by ChromeOverlayUvOffset
+        rgb = tex2D(Chrome02Sampler, uv + ChromeOverlayUvOffset).rgb;
+    }
+    else if (mode < 5.5)
+    {
+        // RENDER_METAL (Shiny01)
+        rgb = tex2D(Shiny01Sampler, float2(normal.z * 0.5 + 0.2, normal.y * 0.5 + 0.5)).rgb;
+    }
+    else if (mode < 6.5)
+    {
+        // RENDER_CHROME4 (Chrome02)
+        float3 l4 = float3(ItemMotion.zw, 1.0);
+        float d4 = dot(normal, l4);
+        rgb = tex2D(Chrome02Sampler, float2(d4 + normal.y * 0.5 + l4.y * 3.0, 1.0 - d4 - (normal.z * 0.5 + wave * 3.0))).rgb;
+    }
+    else
+    {
+        // RENDER_CHROME5 (Chrome02)
+        float3 l5 = float3(ItemMotion.zw, 1.0);
+        float d5 = dot(normal, l5);
+        rgb = tex2D(Chrome02Sampler, float2(d5 + normal.y * 3.0 + l5.y * 5.0, 1.0 - d5 - (normal.z * 2.5 + wave))).rgb;
+    }
+
+    return float4(rgb * ChromeOverlayColor * Alpha, ChromeOverlayAlpha);
+}
+
+float3 RimLight(float3 worldPos, float3 normal)
+{
+    float3 result = float3(0.0, 0.0, 0.0);
+    if (RimStrength > 0.0)
+    {
+        float3 viewDir = SafeNormalize(EyePosition - worldPos);
+        float rim = 1.0 - saturate(dot(normal, viewDir));
+        result = RimColor * (rim * rim * RimStrength);
+    }
+    return result;
+}
+
+float3 ComputeItemLight(float3 worldPos, float3 normal)
+{
+    float ndotlRaw = dot(normal, -LightDirection);
+    float ndotl = saturate(ndotlRaw) + saturate(-ndotlRaw) * 0.35;
+    float shadowFactor = saturate(lerp(1.0 - ShadowStrength, 1.0, ndotl));
+    float3 light = AmbientLight * shadowFactor + SunColor * (ndotl * SunStrength);
+    float shadowTerm = SampleShadow(worldPos, normal);
+    light *= lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
+    return light;
+}
+
+// Port of SourceMain5.2 RenderPartObjectEffect (ZzzObject.cpp) and BMD::RenderMesh chrome UV generation:
+//   +0..+2   base
+//   +3..+4   base * (L, 0.6L, 0.6L)
+//   +5..+6   base * (0.5L, 0.7L, L)
+//   +7..+8   0.8 base + CHROME (Chrome01)
+//   +9..+10  0.9 base + CHROME + METAL (Shiny01)
+//   +11..+12 0.9 base + CHROME + METAL + CHROME2 (Chrome02)
+//   +13..+15 0.9 base + CHROME + METAL + CHROME4 (Chrome02)
+//   excellent: + diffuse * (E, 0.3E, 1-E)
+//   ancient (non-excellent): + CHROME3 (Chrome02) * ItemAncientColor * A
+float4 ShadeItemCore(float4 diffuse, float3 worldPos, float3 normal, float itemOptionsValue,
+                     bool isExcellent, bool isAncient, float3 chromeColor, float4 chrome2Tint, float3 ancientColor)
+{
+    float itemOptions = max(0.0, itemOptionsValue);
+    float level = itemOptions - floor(itemOptions * (1.0 / 16.0)) * 16.0;
+    float lowChromeMode = floor(itemOptions * (1.0 / 32.0)) - floor(itemOptions * (1.0 / 128.0)) * 4.0;
+
+    float3 rim = RimLight(worldPos, normal);
+    float3 light = ComputeItemLight(worldPos, normal) + rim;
+    float wave = ItemMotion.x;
+    float wave2 = ItemMotion.y;
+
+    float3 rgb;
+    if (level < 3.0)
+    {
+        rgb = diffuse.rgb * light;
+        if (lowChromeMode > 0.5)
+        {
+            float3 l4 = float3(ItemMotion.zw, 1.0);
+            float d4 = dot(normal, l4);
+            float2 uv4 = float2(d4 + normal.y * 0.5 + l4.y * 3.0, 1.0 - d4 - (normal.z * 0.5 + wave * 3.0));
+            rgb += tex2D(Chrome02Sampler, uv4).rgb * light;
+            if (lowChromeMode < 1.5)
+            {
+                float2 uv2 = float2((normal.z + normal.x) * 0.8 + wave2 * 2.0, (normal.y + normal.x) + wave2 * 3.0);
+                rgb += tex2D(Chrome02Sampler, uv2).rgb * light * 2.25;
+            }
+            else
+            {
+                rgb += diffuse.rgb * light * 0.25;
+            }
+        }
+    }
+    else if (level < 5.0)
+    {
+        float lum = ItemPulse.x;
+        rgb = diffuse.rgb * light * float3(lum, lum * 0.6, lum * 0.6);
+    }
+    else if (level < 7.0)
+    {
+        float lum = ItemPulse.x;
+        rgb = diffuse.rgb * light * float3(lum * 0.5, lum * 0.7, lum);
+    }
+    else
+    {
+        float3 bodyLight = light * (level < 9.0 ? 0.8 : 0.9);
+        rgb = diffuse.rgb * bodyLight;
+
+        // RENDER_CHROME (Chrome01, Wrap)
+        float2 chromeUv = float2(normal.z * 0.5 + wave, normal.y * 0.5 + wave * 2.0);
+        rgb += tex2D(Chrome01Sampler, chromeUv).rgb * chromeColor;
+
+        // RENDER_METAL (Shiny01, Clamp) from +9
+        if (level >= 9.0)
+        {
+            float2 metalUv = float2(normal.z * 0.5 + 0.2, normal.y * 0.5 + 0.5);
+            rgb += tex2D(Shiny01Sampler, metalUv).rgb * chromeColor;
+        }
+
+        // RENDER_CHROME2 (+11/+12) and RENDER_CHROME4 (+13..+15), both Chrome02
+        if (level >= 11.0)
+        {
+            float2 uv2;
+            if (level >= 13.0)
+            {
+                float3 l = float3(ItemMotion.zw, 1.0);
+                float d = dot(normal, l);
+                uv2 = float2(d + normal.y * 0.5 + l.y * 3.0,
+                             1.0 - d - (normal.z * 0.5 + wave * 3.0));
+            }
+            else
+            {
+                uv2 = float2((normal.z + normal.x) * 0.8 + wave2 * 2.0,
+                             (normal.y + normal.x) * 1.0 + wave2 * 3.0);
+            }
+            float3 chrome2Color = chrome2Tint.w > 0.5 ? chrome2Tint.xyz : bodyLight * chrome2Tint.xyz;
+            rgb += tex2D(Chrome02Sampler, uv2).rgb * chrome2Color;
+        }
+    }
+
+    if (isExcellent)
+    {
+        float e = ItemPulse.y;
+        rgb += diffuse.rgb * float3(e, e * 0.3, 1.0 - e);
+    }
+    else if (isAncient)
+    {
+        float a = ItemPulse.z;
+        float d = dot(normal, LegacyLightVector);
+        rgb += tex2D(Chrome02Sampler, float2(d, 1.0 - d)).rgb * ancientColor * a;
+    }
+
+    rgb += rim * 0.3;
+    return float4(ApplyWorldFog(rgb, worldPos), diffuse.a * Alpha);
 }
 
 float4 MainPS(VertexShaderOutput input) : COLOR
 {
-    float4 color = tex2D(DiffuseSampler, input.TextureCoordinate);
-    
-    if (color.a < 0.1)
-        discard;
-    
-    float optF = max((float)ItemOptions, 0.0);
-    float isExcOpt = step(16.0, optF);
-    float itemLevel = clamp(optF - isExcOpt * 16.0, 0.0, 15.0);
-    
     float3 normal = SafeNormalize(input.Normal);
-    float3 viewDir = SafeNormalize(input.ViewDirection);
-    float lightIntensity = max(0.35, dot(normal, -LightDirection));
-    color.rgb *= lightIntensity;
-    
-    float3 effectColor = GlowColor * GlowIntensityScale;
-    float brightness = 1.0;
-    float ghostIntensity = 0.0;
-    
-    if (itemLevel < 7.0)
-    {    
-        brightness = 1.0;
-        ghostIntensity = 0.0;
-    }
-    else if (itemLevel < 9.0)
+    float overlayMode = (float)ChromeOverlayMode;
+    if (overlayMode > 0.5)
     {
-        effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.6 + (itemLevel - 8.0) * 0.2;
-        ghostIntensity = 0.30;
-    }
-    else if (itemLevel < 10.0)
-    {
-        effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.8 + (itemLevel - 9.0) * 0.2;
-        ghostIntensity = 0.8;
-    }
-    else
-    {
-        effectColor = GlowColor * GlowIntensityScale;
-        brightness = 1.8 + (itemLevel - 10.0) * 0.2;
-        ghostIntensity = 0.7 + (itemLevel / 30.0);
-    }
-    
-    float subtlePulse = (1.0 + sin(Time * 0.8)) * 0.03 + 0.97;
-    float shimmer = (1.0 + sin(Time * 8.0 + normal.x * 12.0)) * 0.15 + 0.85;
-    
-    // Main ghosting offsets
-    float2 ghostOffset1 = float2(sin(Time * 0.8) * 0.035, cos(Time * 0.7) * 0.035) * ghostIntensity;
-    float2 ghostOffset2 = float2(sin(Time * 1.0 + 2.1) * 0.025, cos(Time * 0.9 + 1.8) * 0.025) * ghostIntensity;
-    float2 ghostOffset3 = float2(sin(Time * 1.2 + 4.2) * 0.02, cos(Time * 1.1 + 3.7) * 0.02) * ghostIntensity;
-    float2 ghostOffset4 = float2(sin(Time * 0.6 + 1.1) * 0.015, cos(Time * 1.3 + 2.3) * 0.015) * ghostIntensity;
-    
-    // Ancient offsets
-    float2 ancientOffset1 = float2(sin(Time * 0.5) * 0.02, cos(Time * 0.4) * 0.02);
-    float2 ancientOffset2 = float2(sin(Time * 0.7 + 1.0) * 0.015, cos(Time * 0.6 + 1.5) * 0.015);
-    
-    // Excellent offsets - more layers for richer effect
-    float2 excellentOffset1 = float2(sin(Time * 0.6) * 0.03, cos(Time * 0.5) * 0.03);
-    float2 excellentOffset2 = float2(sin(Time * 0.8 + 1.2) * 0.025, cos(Time * 0.7 + 1.8) * 0.025);
-    float2 excellentOffset3 = float2(sin(Time * 1.0 + 2.4) * 0.02, cos(Time * 0.9 + 2.6) * 0.02);
-    float2 excellentOffset4 = float2(sin(Time * 0.5 + 3.6) * 0.015, cos(Time * 1.1 + 3.2) * 0.015);
-    float2 excellentOffset5 = float2(sin(Time * 0.7 + 4.8) * 0.035, cos(Time * 0.6 + 4.4) * 0.035);
-    float2 excellentOffset6 = float2(sin(Time * 0.9 + 6.0) * 0.028, cos(Time * 0.8 + 5.5) * 0.028);
-    
-    // Sample all textures
-    float4 ghost1 = tex2D(DiffuseSampler, input.TextureCoordinate + ghostOffset1);
-    float4 ghost2 = tex2D(DiffuseSampler, input.TextureCoordinate + ghostOffset2);
-    float4 ghost3 = tex2D(DiffuseSampler, input.TextureCoordinate + ghostOffset3);
-    float4 ghost4 = tex2D(DiffuseSampler, input.TextureCoordinate + ghostOffset4);
-    float4 ancientGhost1 = tex2D(DiffuseSampler, input.TextureCoordinate + ancientOffset1);
-    float4 ancientGhost2 = tex2D(DiffuseSampler, input.TextureCoordinate + ancientOffset2);
-    float4 excellentGhost1 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset1);
-    float4 excellentGhost2 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset2);
-    float4 excellentGhost3 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset3);
-    float4 excellentGhost4 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset4);
-    float4 excellentGhost5 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset5);
-    float4 excellentGhost6 = tex2D(DiffuseSampler, input.TextureCoordinate + excellentOffset6);
-    
-    // Apply effects based on level
-    if (itemLevel >= 7.0)
-    {
-        float3 metallic = effectColor * 0.8;
-        color.rgb = color.rgb * metallic * brightness * subtlePulse;
-        color.rgb += ghost1.rgb * (0.8 * ghostIntensity) * shimmer * GlowIntensityScale;
-        color.rgb += ghost2.rgb * (0.6 * ghostIntensity) * shimmer * GlowIntensityScale;
-        color.rgb += ghost3.rgb * (0.5 * ghostIntensity) * shimmer * GlowIntensityScale;
-        color.rgb += ghost4.rgb * (0.4 * ghostIntensity) * shimmer * GlowIntensityScale;
-    }
-    else
-    {
-        color.rgb = color.rgb * brightness;
-    }
-    
-    // Additional brightness boost for higher levels
-    float level10Mask = step(10.0, itemLevel);
-    float extraGlow = (itemLevel - 9.0) * 0.1;
-    float glowEffect = (1.0 + sin(Time * 1.0)) * 0.03 + 0.2;
-    color.rgb += effectColor * glowEffect * extraGlow * level10Mask;
-    
-    // Ancient item effect - fast blue sweep with pause
-    float ancientEnabled = IsAncient ? 1.0 : 0.0;
-    float3 ancientColor = float3(0.3, 0.5, 1.0); // More blue color
-
-    float cycleSpeed = 0.1;
-    float sweepPortion = 0.15;
-
-    float cycleProgress = frac(Time * cycleSpeed);
-    float sweepProgress = saturate(cycleProgress / sweepPortion);
-
-    float sweepPosition = sweepProgress;
-    float meshPosition = input.TextureCoordinate.x;
-
-    float beamWidth = 0.15;
-    float distFromBeam = abs(meshPosition - sweepPosition);
-    float beamIntensity = 1.0 - saturate(distFromBeam / beamWidth);
-    beamIntensity = (beamIntensity * beamIntensity) * 3.0;
-
-    float fadeOut = 1.0 - smoothstep(0.85, 1.0, sweepProgress);
-    beamIntensity *= fadeOut;
-
-    float wave2 = sin(Time * 3.0 + input.TextureCoordinate.y * 6.0) * 0.3 + 0.7;
-    float combinedWave = beamIntensity * wave2;
-
-    float levelBoost = (itemLevel >= 9.0) ? 2.0 : 1.0;
-    color.rgb += ancientGhost1.rgb * ancientColor * combinedWave * 1.5 * levelBoost * ancientEnabled;
-    color.rgb += ancientGhost2.rgb * ancientColor * combinedWave * 1.1 * levelBoost * ancientEnabled;
-
-    float baseGlow = sin(Time * 0.8) * 0.08 + 0.15;
-    float baseGlowIntensity = (itemLevel >= 9.0) ? 0.5 : 0.25;
-    color.rgb += color.rgb * ancientColor * baseGlow * baseGlowIntensity * ancientEnabled;
-    
-    // ==================== EXCELLENT SWEEP PULSE EFFECT ====================
-    float excellentSweepEnabled = (IsExcellent && itemLevel >= 7.0) ? 1.0 : 0.0;
-    float3 excellentSweepColor = float3(0.5, 0.3, 0.7);
-    
-    float exCycleSpeed = 0.12;
-    float exSweepPortion = 0.15;
-    
-    float exCycleProgress = frac(Time * exCycleSpeed);
-    float exSweepProgress = saturate(exCycleProgress / exSweepPortion);
-    
-    float exSweepPosition = exSweepProgress;
-    float exMeshPosition = input.TextureCoordinate.x;
-    
-    float exBeamWidth = 0.18;
-    float exDistFromBeam = abs(exMeshPosition - exSweepPosition);
-    float exBeamIntensity = 1.0 - saturate(exDistFromBeam / exBeamWidth);
-    exBeamIntensity = (exBeamIntensity * exBeamIntensity) * 2.0;
-    
-    float exFadeOut = 1.0 - smoothstep(0.85, 1.0, exSweepProgress);
-    exBeamIntensity *= exFadeOut;
-    
-    float exWave2 = sin(Time * 3.5 + input.TextureCoordinate.y * 6.0) * 0.3 + 0.7;
-    float exCombinedWave = exBeamIntensity * exWave2;
-    
-    float exLevelBoost = (itemLevel >= 9.0) ? 1.5 : 1.0;
-    color.rgb += excellentGhost1.rgb * excellentSweepColor * exCombinedWave * 1.2 * exLevelBoost * excellentSweepEnabled;
-    color.rgb += excellentGhost2.rgb * excellentSweepColor * exCombinedWave * 0.9 * exLevelBoost * excellentSweepEnabled;
-    
-    float exBaseGlow = sin(Time * 0.9) * 0.08 + 0.12;
-    float exBaseGlowIntensity = (itemLevel >= 9.0) ? 0.4 : 0.2;
-    color.rgb += color.rgb * excellentSweepColor * exBaseGlow * exBaseGlowIntensity * excellentSweepEnabled;
-    
-    // ==================== ENHANCED EXCELLENT EFFECT ====================
-    float excellentEnabled = IsExcellent ? 1.0 : 0.0;
-    
-    // Guard pow() base > 0 so OpenGL ES / Metal never produce NaN (0.0 * NaN == NaN).
-    float fresnel = 1.0 - saturate(dot(viewDir, normal));
-    fresnel = pow(max(fresnel, 0.0001), 2.5);
-    
-    float hueBase = frac(Time * 0.15);
-    float hueSpatial = input.TextureCoordinate.x * 0.3 + input.TextureCoordinate.y * 0.2;
-    float hueNormal = (normal.x + normal.y) * 0.1;
-    
-    float blueScale = (itemLevel >= 7.0) ? 0.01 : 1.0;
-    float exScale = 1.8;
-    
-    float3 rainbow1 = GetCustomSpectrum(hueBase + hueSpatial, blueScale);
-    float3 rainbow2 = GetCustomSpectrum(hueBase + hueSpatial + 0.33, blueScale);
-    float3 rainbow3 = GetCustomSpectrum(hueBase + hueSpatial + 0.66, blueScale);
-    float3 rainbow4 = GetCustomSpectrum(hueBase + hueNormal + 0.5, blueScale);
-    
-    float sweepSpeed1 = Time * 1.5;
-    float sweepSpeed2 = Time * 1.2;
-    float sweepSpeed3 = Time * 0.9;
-    
-    float sweep1 = input.TextureCoordinate.x + input.TextureCoordinate.y * 0.5;
-    float sweep2 = input.TextureCoordinate.x * 0.7 - input.TextureCoordinate.y * 0.3;
-    float sweep3 = input.TextureCoordinate.y + input.TextureCoordinate.x * 0.3;
-    
-    float beam1 = pow(max(sin(sweep1 * 6.0 - sweepSpeed1) * 0.5 + 0.5, 0.0001), 8.0);
-    float beam2 = pow(max(sin(sweep2 * 8.0 + sweepSpeed2) * 0.5 + 0.5, 0.0001), 10.0);
-    float beam3 = pow(max(sin(sweep3 * 5.0 - sweepSpeed3) * 0.5 + 0.5, 0.0001), 6.0);
-    
-    float combinedBeams = beam1 * 0.7 + beam2 * 0.5 + beam3 * 0.4;
-    
-    float pulse1 = sin(Time * 1.2) * 0.5 + 0.5;
-    float pulse2 = sin(Time * 0.8 + 1.5) * 0.5 + 0.5;
-    float pulse3 = sin(Time * 1.5 + 3.0) * 0.5 + 0.5;
-    float combinedPulse = (pulse1 + pulse2 + pulse3) / 3.0;
-    
-    float colorWave1 = sin(Time * 0.6 + input.TextureCoordinate.x * 4.0) * 0.5 + 0.5;
-    float colorWave2 = sin(Time * 0.5 + input.TextureCoordinate.y * 3.0 + 1.0) * 0.5 + 0.5;
-    
-    float3 waveColor = (rainbow1 * colorWave1 + rainbow2 * colorWave2 + rainbow3 * (1.0 - colorWave1 * colorWave2)) * 0.4;
-    
-    float ghostBaseIntensity = 0.2 * combinedPulse + 0.1;
-    
-    color.rgb += excellentGhost1.rgb * rainbow1 * ghostBaseIntensity * (1.0 * exScale) * excellentEnabled;
-    color.rgb += excellentGhost2.rgb * rainbow2 * ghostBaseIntensity * (0.9 * exScale) * excellentEnabled;
-    color.rgb += excellentGhost3.rgb * rainbow3 * ghostBaseIntensity * (0.8 * exScale) * excellentEnabled;
-    color.rgb += excellentGhost4.rgb * rainbow4 * ghostBaseIntensity * (0.7 * exScale) * excellentEnabled;
-    color.rgb += excellentGhost5.rgb * waveColor * ghostBaseIntensity * (0.6 * exScale) * excellentEnabled;
-    color.rgb += excellentGhost6.rgb * rainbow1 * ghostBaseIntensity * (0.5 * exScale) * excellentEnabled;
-    
-    float3 beamColor = lerp(rainbow1, rainbow2, sin(Time * 0.4) * 0.5 + 0.5);
-    color.rgb += beamColor * combinedBeams * 0.05 * excellentEnabled;
-    
-    float3 rimColor = lerp(rainbow3, rainbow4, fresnel);
-    color.rgb += rimColor * fresnel * 0.05 * excellentEnabled;
-    
-    float3 overlayColor = waveColor * 0.015;
-    color.rgb += color.rgb * overlayColor * excellentEnabled;
-    
-    color.rgb *= lerp(1.0, 1.4, excellentEnabled);
-
-    float shadowTerm = SampleShadow(input.WorldPosition, normal);
-    float shadowMix = lerp(1.0 - ShadowStrength, 1.0, shadowTerm);
-    color.rgb *= shadowMix;
-
-    if (RimStrength > 0.001)
-    {
-        float rim = 1.0 - saturate(dot(normal, viewDir));
-        float3 rimLight = RimColor * (rim * rim * RimStrength);
-        color.rgb += color.rgb * rimLight + rimLight * 0.3;
+        // Overlay passes are additive on top of the fogged body: fade using fp16-safe WorldFogFactors.
+        float4 overlay = ShadeOverlay(normal, input.TextureCoordinate, overlayMode);
+        if (FogEnabled > 0.0)
+            overlay.rgb *= 1.0 - WorldFogFactors(input.WorldPosition).x;
+        return overlay;
     }
 
-    color.rgb = clamp(ApplyWorldFog(color.rgb, input.WorldPosition), 0.0, 4.0);
-    return color;
+    float4 diffuse = tex2D(DiffuseSampler, input.TextureCoordinate);
+    clip(diffuse.a - 0.1);
+    return ShadeItemCore(diffuse, input.WorldPosition, normal, (float)ItemOptions,
+                         IsExcellent == true, IsAncient == true,
+                         ItemChromeColor, ItemChrome2Tint, ItemAncientColor);
 }
 
 technique BasicColorDrawing

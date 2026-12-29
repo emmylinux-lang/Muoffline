@@ -713,6 +713,12 @@ namespace Client.Main.Objects
             _itemEffects.Add(effect);
         }
 
+        protected int EffectiveItemLevel =>
+            Core.Utilities.ItemVisualRules.GetRenderLevel(MaterialItemGroup, MaterialItemIndex, ItemLevel);
+
+        protected bool HasExcellentGlow =>
+            IsExcellentItem && Core.Utilities.ItemVisualRules.AllowsExcellentGlow(MaterialItemGroup, MaterialItemIndex);
+
         protected enum ItemOverlayMode
         {
             None = 0,
@@ -725,6 +731,19 @@ namespace Client.Main.Objects
             Chrome5 = 7,
             Chrome7 = 8
         }
+
+        protected enum ItemOverlayBlend
+        {
+            Additive = 0,
+            Opaque = 1,
+            Alpha = 2
+        }
+
+        private ItemOverlayMode _activeOverlayMode;
+        private Vector3 _activeOverlayColor = Vector3.One;
+        private Vector2 _activeOverlayUvOffset = Vector2.Zero;
+        private float _activeOverlayAlpha = 1f;
+        private Texture2D _activeOverlayTexture;
 
         internal void EnsureDynamicBuffers()
         {
@@ -772,27 +791,79 @@ namespace Client.Main.Objects
             // No-op fallback on Muoffline (full RageFighter ghost pass lives in muonline's SM5+ ModelObject.RageFighter).
         }
 
-        protected virtual void DrawMeshItemOverlay(int meshIndex, ItemOverlayMode mode, Vector3 tint, Texture2D overlayTexture = null, Vector2? uvOffset = null)
+        protected virtual void DrawMeshItemOverlay(
+            int meshIndex,
+            ItemOverlayMode mode,
+            Vector3 tint,
+            Texture2D overlayTexture = null,
+            Vector2? uvOffset = null,
+            ItemOverlayBlend blend = ItemOverlayBlend.Additive,
+            float alpha = 1f)
         {
             var gd = GraphicsDevice;
-            if (gd == null)
+            var effect = GraphicsManager.Instance.ItemMaterialEffect;
+            if (gd == null || effect == null || Model?.Meshes == null ||
+                (uint)meshIndex >= (uint)Model.Meshes.Length)
+            {
                 return;
+            }
+
+            if (effect.Parameters["ChromeOverlayMode"] == null)
+            {
+                // Older prebuilt shader fallback (until MGCB rebuilds ItemMaterial.fx).
+                if (blend != ItemOverlayBlend.Additive)
+                    return;
+
+                var prevFallbackBlend = gd.BlendState;
+                var prevFallbackDepth = gd.DepthStencilState;
+                bool swapped = overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture);
+                try
+                {
+                    gd.BlendState = Blendings.OneOneAdditive;
+                    gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                    DrawMesh(meshIndex);
+                }
+                finally
+                {
+                    if (swapped)
+                        ClearMeshTextureOverride(meshIndex);
+                    gd.BlendState = prevFallbackBlend;
+                    gd.DepthStencilState = prevFallbackDepth;
+                }
+                return;
+            }
 
             var prevBlend = gd.BlendState;
             var prevDepth = gd.DepthStencilState;
-            bool swappedTexture = overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture);
+            var prevRaster = gd.RasterizerState;
             try
             {
-                gd.BlendState = Blendings.OneOneAdditive;
-                gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                DrawMesh(meshIndex);
+                _activeOverlayMode = mode;
+                _activeOverlayColor = tint;
+                _activeOverlayUvOffset = uvOffset ?? Vector2.Zero;
+                _activeOverlayAlpha = alpha;
+                _activeOverlayTexture = overlayTexture;
+
+                gd.BlendState = blend switch
+                {
+                    ItemOverlayBlend.Opaque => BlendState.Opaque,
+                    ItemOverlayBlend.Alpha => BlendState.NonPremultiplied,
+                    _ => Blendings.OneOneAdditive,
+                };
+                gd.DepthStencilState = blend == ItemOverlayBlend.Opaque
+                    ? DepthStencilState.Default
+                    : GraphicsManager.ReadOnlyDepth;
+
+                DrawMeshWithItemMaterial(meshIndex);
             }
             finally
             {
-                if (swappedTexture)
-                    ClearMeshTextureOverride(meshIndex);
+                _activeOverlayMode = ItemOverlayMode.None;
+                _activeOverlayTexture = null;
+                effect.Parameters["ChromeOverlayMode"]?.SetValue(0);
                 gd.BlendState = prevBlend;
                 gd.DepthStencilState = prevDepth;
+                gd.RasterizerState = prevRaster;
             }
         }
 

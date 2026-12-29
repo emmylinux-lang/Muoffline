@@ -227,9 +227,15 @@ namespace Client.Main.Objects
             if (this is MonsterObject mo && mo.IsDead)
                 return new ShaderSelection(false, false, false);
 
-            // Item material shader (for excellent/ancient/high level items)
+            // Item material shader (for upgraded, excellent, ancient, or chrome items)
+            bool hasItemVisual = EffectiveItemLevel >= 7 ||
+                                 HasExcellentGlow ||
+                                 IsAncientItem ||
+                                 (GraphicsManager.Instance.ItemMaterialEffect?.Parameters["ItemChromeColor"] != null &&
+                                  (EffectiveItemLevel >= 3 ||
+                                   Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(MaterialItemGroup, MaterialItemIndex) > 0));
             bool useItemMaterial = Constants.ENABLE_ITEM_MATERIAL_SHADER &&
-                                   (ItemLevel >= 7 || IsExcellentItem || IsAncientItem) &&
+                                   hasItemVisual &&
                                    GraphicsManager.Instance.ItemMaterialEffect != null &&
                                    ShouldApplyItemMaterial(mesh);
 
@@ -709,6 +715,7 @@ namespace Client.Main.Objects
 
                 try
                 {
+                    bool isOverlay = _activeOverlayMode != ItemOverlayMode.None;
                     bool isBlendMesh = IsBlendMesh(mesh);
                     var vertexBuffer = _boneVertexBuffers[mesh];
                     var indexBuffer = _boneIndexBuffers[mesh];
@@ -723,22 +730,28 @@ namespace Client.Main.Objects
 
                     gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;
 
-                    if (isBlendMesh)
+                    if (!isOverlay)
                     {
-                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                        depthStateChanged = true;
+                        if (isBlendMesh)
+                        {
+                            gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                            depthStateChanged = true;
+                        }
+                        gd.BlendState = blendState;
                     }
 
-                    gd.BlendState = blendState;
+                    var graphics = GraphicsManager.Instance;
+                    graphics.EnsureItemChromeTextures();
+                    Texture2D fallback = graphics.BlackPixel ?? graphics.Pixel;
 
-                    Vector3 sunDir = GraphicsManager.Instance.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
+                    Vector3 sunDir = graphics.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
                     if (sunDir.LengthSquared() < 0.0001f)
                         sunDir = new Vector3(1f, 0f, -0.6f);
                     sunDir = Vector3.Normalize(sunDir);
                     bool worldAllowsSun = World is WorldControl wc ? wc.IsSunWorld : true;
                     bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
 
-                    // Set world view projection matrix
+                    // Set matrices
                     Matrix worldViewProjection = WorldPosition * Camera.Instance.View * Camera.Instance.Projection;
                     effect.Parameters["WorldViewProjection"]?.SetValue(worldViewProjection);
                     effect.Parameters["World"]?.SetValue(WorldPosition);
@@ -748,27 +761,71 @@ namespace Client.Main.Objects
                     effect.Parameters["LightDirection"]?.SetValue(sunDir);
                     effect.Parameters["ShadowStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
                     effect.Parameters["RimStrength"]?.SetValue(ResolveRimStrength());
+                    effect.Parameters["AmbientLight"]?.SetValue(_ambientLightVector * SunCycleManager.AmbientMultiplier);
+                    effect.Parameters["SunColor"]?.SetValue(_sunColor);
+                    effect.Parameters["SunStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveSunStrength() : 0f);
 
-                    // Set texture
+                    // Bind diffuse + chrome/metal reflection textures
                     effect.Parameters["DiffuseTexture"]?.SetValue(texture);
+                    effect.Parameters["Chrome01Texture"]?.SetValue(graphics.ItemChrome01Texture ?? fallback);
+                    effect.Parameters["Chrome02Texture"]?.SetValue(graphics.ItemChrome02Texture ?? fallback);
+                    effect.Parameters["Shiny01Texture"]?.SetValue(graphics.ItemShiny01Texture ?? fallback);
 
-                    // Set item properties
-                    int itemOptions = ItemLevel & 0x0F;
-                    if (IsExcellentItem)
+                    int group = MaterialItemGroup, index = MaterialItemIndex;
+                    effect.Parameters["ItemChromeColor"]?.SetValue(Core.Utilities.ItemVisualRules.GetChromeColor(group, index));
+                    effect.Parameters["ItemChrome2Tint"]?.SetValue(Core.Utilities.ItemVisualRules.GetChrome2Tint(group, index));
+                    effect.Parameters["ItemAncientColor"]?.SetValue(Core.Utilities.ItemVisualRules.GetAncientColor(group, index));
+
+                    // Pack item level, excellent flag, and low-level chrome mode into ItemOptions
+                    int effectiveLevel = EffectiveItemLevel;
+                    bool hasExc = HasExcellentGlow;
+                    int itemOptions = effectiveLevel & 0x0F;
+                    if (hasExc)
                         itemOptions |= 0x10;
+                    itemOptions |= Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(group, index) << 5;
 
-                    // Tone down high-level GlowColor so +11..+15 gear keeps crisp metallic detail
-                    // instead of blowing out to flat white-yellow under ItemMaterial.fx brightness (up to 2.8x).
-                    float glowScale = ItemLevel >= 13 ? 0.42f
-                                    : ItemLevel >= 10 ? 0.54f
-                                    : ItemLevel >= 7 ? 0.72f
+                    float shaderTime = GetCachedTime();
+                    graphics.SetItemAnimation(shaderTime);
+
+                    // Fallback GlowColor for older prebuilt shaders (until MGCB rebuilds ItemMaterial.fx).
+                    float glowScale = effectiveLevel >= 13 ? 0.42f
+                                    : effectiveLevel >= 10 ? 0.54f
+                                    : effectiveLevel >= 7 ? 0.72f
                                     : 1.0f;
                     effect.Parameters["ItemOptions"]?.SetValue(itemOptions);
                     effect.Parameters["GlowColor"]?.SetValue(GlowColor * glowScale);
-                    effect.Parameters["Time"]?.SetValue(GetCachedTime());
+                    effect.Parameters["Time"]?.SetValue(shaderTime);
                     effect.Parameters["IsAncient"]?.SetValue(IsAncientItem);
-                    effect.Parameters["IsExcellent"]?.SetValue(IsExcellentItem);
+                    effect.Parameters["IsExcellent"]?.SetValue(hasExc);
                     effect.Parameters["Alpha"]?.SetValue(TotalAlpha);
+
+                    effect.Parameters["ChromeOverlayMode"]?.SetValue((int)_activeOverlayMode);
+                    if (isOverlay)
+                    {
+                        effect.Parameters["ChromeOverlayColor"]?.SetValue(_activeOverlayColor);
+                        effect.Parameters["ChromeOverlayUvOffset"]?.SetValue(_activeOverlayUvOffset);
+                        effect.Parameters["ChromeOverlayAlpha"]?.SetValue(_activeOverlayAlpha);
+                        if (_activeOverlayTexture != null)
+                        {
+                            switch (_activeOverlayMode)
+                            {
+                                case ItemOverlayMode.Chrome:
+                                    effect.Parameters["Chrome01Texture"]?.SetValue(_activeOverlayTexture);
+                                    break;
+                                case ItemOverlayMode.Metal:
+                                    effect.Parameters["Shiny01Texture"]?.SetValue(_activeOverlayTexture);
+                                    break;
+                                case ItemOverlayMode.Chrome6:
+                                case ItemOverlayMode.ClampedTexture:
+                                    effect.Parameters["Chrome02Texture"]?.SetValue(_activeOverlayTexture);
+                                    break;
+                                case ItemOverlayMode.Chrome7:
+                                case ItemOverlayMode.Texture:
+                                    effect.Parameters["DiffuseTexture"]?.SetValue(_activeOverlayTexture);
+                                    break;
+                            }
+                        }
+                    }
 
                     gd.SetVertexBuffer(vertexBuffer);
                     gd.Indices = indexBuffer;
@@ -781,8 +838,15 @@ namespace Client.Main.Objects
                         gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
                     }
 
-                    gd.BlendState = prevBlend;
-                    gd.RasterizerState = prevCull;
+                    if (!isOverlay)
+                    {
+                        gd.BlendState = prevBlend;
+                        gd.RasterizerState = prevCull;
+                    }
+                    else
+                    {
+                        gd.RasterizerState = prevCull;
+                    }
                 }
                 finally
                 {
@@ -1058,6 +1122,8 @@ namespace Client.Main.Objects
             GraphicsManager.Instance.AlphaTestEffect3D.World = WorldPosition;
 
             DrawModel(true);    // RGBA / blend mesh
+            DrawSpecialItemPasses(gameTime);
+            DrawPcRoomPasses();
             base.DrawAfter(gameTime);
 
             var itemEffects = _itemEffects;
