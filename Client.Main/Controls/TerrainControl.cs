@@ -575,6 +575,7 @@ namespace Client.Main.Controls
 
         public override void Dispose()
         {
+            _renderer?.Dispose();
             base.Dispose();
             _data = null; // Allow GC to collect all data
             GC.SuppressFinalize(this);

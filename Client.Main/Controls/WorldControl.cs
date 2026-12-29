@@ -855,9 +855,10 @@ namespace Client.Main.Controls
             // Silence looping object sounds tied to the previous map before releasing its objects
             SoundController.Instance.StopAllManagedLoops();
 
-            // Dispose and remove all objects except the local player
-            foreach (var obj in Objects.ToArray())
+            // Dispose and remove all objects except the local player without allocating a snapshot array
+            for (int i = Objects.Count - 1; i >= 0; i--)
             {
+                var obj = Objects[i];
                 if (this is WalkableWorldControl wc &&
                     obj is PlayerObject player &&
                     wc.Walker == player)

@@ -12,12 +12,13 @@ namespace Client.Main.Controls.Terrain
     /// <summary>
     /// Handles the rendering of terrain tiles, including opaque and alpha-blended layers.
     /// </summary>
-    public class TerrainRenderer
+    public class TerrainRenderer : IDisposable
     {
         private const float SpecialHeight = 1200f;
         private const int BlockSize = 4;
         private const int TileBatchVerts = 16384 * 6;
         private const int TileBatchIndices = 16384 * 6;
+        private const int InitialTileBatchIndices = 2048;
         private const float LodSkirtDepth = Constants.TERRAIN_SCALE * 1.5f;
 
         private const byte LodEdgeNorth = 1;
@@ -36,12 +37,24 @@ namespace Client.Main.Controls.Terrain
         private readonly int[] _tileBatchCounts = new int[256];
         private readonly TerrainVertexPositionColorNormalTexture[][] _tileAlphaBatches = new TerrainVertexPositionColorNormalTexture[256][];
         private readonly int[] _tileAlphaCounts = new int[256];
+        private readonly bool[] _tileBatchActive = new bool[256];
+        private readonly bool[] _tileAlphaBatchActive = new bool[256];
+        private readonly List<int> _activeTileBatchTextures = new(32);
+        private readonly List<int> _activeTileAlphaBatchTextures = new(32);
 
         // Per-texture tile index batches (used when terrain can be rendered from a static VB)
         private readonly ushort[][] _tileIndexBatches = new ushort[256][];
         private readonly int[] _tileIndexCounts = new int[256];
         private readonly ushort[][] _tileAlphaIndexBatches = new ushort[256][];
         private readonly int[] _tileAlphaIndexCounts = new int[256];
+        private readonly bool[] _tileIndexActive = new bool[256];
+        private readonly bool[] _tileAlphaIndexActive = new bool[256];
+        private readonly List<int> _activeTileIndexTextures = new(32);
+        private readonly List<int> _activeTileAlphaIndexTextures = new(32);
+
+        // Reusable per-texture GPU index buffers (avoids DynamicBufferPool rent/return churn per flush)
+        private readonly DynamicIndexBuffer[] _reusableTileIndexBuffers = new DynamicIndexBuffer[256];
+        private readonly DynamicIndexBuffer[] _reusableTileAlphaIndexBuffers = new DynamicIndexBuffer[256];
 
         // Buffers for a single terrain tile quad
         private readonly TerrainVertexPositionColorNormalTexture[] _terrainVertices = new TerrainVertexPositionColorNormalTexture[6];
@@ -1385,14 +1398,25 @@ namespace Client.Main.Controls.Terrain
 
         private void AddTileToIndexBatch(int texIndex, ushort i1, ushort i2, ushort i3, ushort i4, bool alphaLayer)
         {
-            var batch = GetTileIndexBatchBuffer(texIndex, alphaLayer);
             var counters = alphaLayer ? _tileAlphaIndexCounts : _tileIndexCounts;
-
             int dstOff = counters[texIndex];
+            var batch = GetTileIndexBatchBuffer(texIndex, alphaLayer, dstOff + 6);
+
             if (dstOff + 6 > TileBatchIndices)
             {
                 FlushSingleTextureIndexed(texIndex, alphaLayer);
                 dstOff = 0;
+                batch = GetTileIndexBatchBuffer(texIndex, alphaLayer, 6);
+            }
+
+            if (dstOff == 0)
+            {
+                var active = alphaLayer ? _tileAlphaIndexActive : _tileIndexActive;
+                if (!active[texIndex])
+                {
+                    active[texIndex] = true;
+                    (alphaLayer ? _activeTileAlphaIndexTextures : _activeTileIndexTextures).Add(texIndex);
+                }
             }
 
             batch[dstOff + 0] = i1;
@@ -1404,13 +1428,30 @@ namespace Client.Main.Controls.Terrain
             counters[texIndex] = dstOff + 6;
         }
 
+        private DynamicIndexBuffer GetReusableIndexBuffer(int texIndex, bool alphaLayer, int requiredIndices)
+        {
+            var buffers = alphaLayer ? _reusableTileAlphaIndexBuffers : _reusableTileIndexBuffers;
+            var ib = buffers[texIndex];
+            if (ib != null && !ib.IsDisposed && ib.IndexCount >= requiredIndices)
+                return ib;
+
+            int capacity = ib != null && !ib.IsDisposed ? ib.IndexCount : InitialTileBatchIndices;
+            while (capacity < requiredIndices)
+                capacity = Math.Min(TileBatchIndices, capacity * 2);
+
+            ib?.Dispose();
+            ib = new DynamicIndexBuffer(_graphicsDevice, IndexElementSize.SixteenBits, capacity, BufferUsage.WriteOnly);
+            buffers[texIndex] = ib;
+            return ib;
+        }
+
         private void FlushSingleTextureIndexed(int texIndex, bool alphaLayer)
         {
             int indexCount = alphaLayer ? _tileAlphaIndexCounts[texIndex] : _tileIndexCounts[texIndex];
             if (indexCount == 0)
                 return;
 
-            var batch = GetTileIndexBatchBuffer(texIndex, alphaLayer);
+            var batch = GetTileIndexBatchBuffer(texIndex, alphaLayer, indexCount);
             var texture = _data.Textures[texIndex];
             if (texture == null)
             {
@@ -1447,8 +1488,8 @@ namespace Client.Main.Controls.Terrain
             if (vb == null || vb.IsDisposed)
                 return;
 
-            var indexBuffer = DynamicBufferPool.RentIndexBuffer(indexCount, prefer16Bit: true);
-            if (indexBuffer == null)
+            var indexBuffer = GetReusableIndexBuffer(texIndex, alphaLayer, indexCount);
+            if (indexBuffer == null || indexBuffer.IsDisposed)
             {
                 if (alphaLayer) _tileAlphaIndexCounts[texIndex] = 0;
                 else _tileIndexCounts[texIndex] = 0;
@@ -1475,7 +1516,6 @@ namespace Client.Main.Controls.Terrain
             {
                 _graphicsDevice.SetVertexBuffer(null);
                 _graphicsDevice.Indices = null;
-                DynamicBufferPool.ReturnIndexBuffer(indexBuffer);
             }
 
             if (alphaLayer) _tileAlphaIndexCounts[texIndex] = 0;
@@ -1484,19 +1524,25 @@ namespace Client.Main.Controls.Terrain
 
         private void FlushAllTileIndexBatches()
         {
-            // First pass: render all opaque batches
-            for (int t = 0; t < 256; t++)
+            // First pass: render all active opaque batches
+            for (int i = 0; i < _activeTileIndexTextures.Count; i++)
             {
+                int t = _activeTileIndexTextures[i];
+                _tileIndexActive[t] = false;
                 if (_tileIndexCounts[t] > 0)
                     FlushSingleTextureIndexed(t, alphaLayer: false);
             }
+            _activeTileIndexTextures.Clear();
 
-            // Second pass: render all alpha batches
-            for (int t = 0; t < 256; t++)
+            // Second pass: render all active alpha batches
+            for (int i = 0; i < _activeTileAlphaIndexTextures.Count; i++)
             {
+                int t = _activeTileAlphaIndexTextures[i];
+                _tileAlphaIndexActive[t] = false;
                 if (_tileAlphaIndexCounts[t] > 0)
                     FlushSingleTextureIndexed(t, alphaLayer: true);
             }
+            _activeTileAlphaIndexTextures.Clear();
 
             if (_lastBlendState != BlendState.Opaque)
             {
@@ -1515,6 +1561,16 @@ namespace Client.Main.Controls.Terrain
             {
                 FlushSingleTexture(texIndex, alphaLayer);
                 dstOff = 0;
+            }
+
+            if (dstOff == 0)
+            {
+                var active = alphaLayer ? _tileAlphaBatchActive : _tileBatchActive;
+                if (!active[texIndex])
+                {
+                    active[texIndex] = true;
+                    (alphaLayer ? _activeTileAlphaBatchTextures : _activeTileBatchTextures).Add(texIndex);
+                }
             }
 
             // Manual unroll for better performance than Array.Copy
@@ -1638,19 +1694,25 @@ namespace Client.Main.Controls.Terrain
             // IMPORTANT: For proper terrain blending, we must render ALL opaque layers first,
             // then ALL alpha layers. This preserves the correct depth/blend order.
 
-            // First pass: render all opaque batches
-            for (int t = 0; t < 256; t++)
+            // First pass: render all active opaque batches
+            for (int i = 0; i < _activeTileBatchTextures.Count; i++)
             {
+                int t = _activeTileBatchTextures[i];
+                _tileBatchActive[t] = false;
                 if (_tileBatchCounts[t] > 0)
                     FlushSingleTexture(t, alphaLayer: false);
             }
+            _activeTileBatchTextures.Clear();
 
-            // Second pass: render all alpha batches
-            for (int t = 0; t < 256; t++)
+            // Second pass: render all active alpha batches
+            for (int i = 0; i < _activeTileAlphaBatchTextures.Count; i++)
             {
+                int t = _activeTileAlphaBatchTextures[i];
+                _tileAlphaBatchActive[t] = false;
                 if (_tileAlphaCounts[t] > 0)
                     FlushSingleTexture(t, alphaLayer: true);
             }
+            _activeTileAlphaBatchTextures.Clear();
 
             if (_lastBlendState != BlendState.Opaque)
             {
@@ -1674,16 +1736,46 @@ namespace Client.Main.Controls.Terrain
             return buffer;
         }
 
-        private ushort[] GetTileIndexBatchBuffer(int texIndex, bool alphaLayer)
+        private ushort[] GetTileIndexBatchBuffer(int texIndex, bool alphaLayer, int requiredCount)
         {
             var batches = alphaLayer ? _tileAlphaIndexBatches : _tileIndexBatches;
             var buffer = batches[texIndex];
-            if (buffer == null || buffer.Length != TileBatchIndices)
+            if (buffer == null)
             {
-                buffer = new ushort[TileBatchIndices];
+                int capacity = InitialTileBatchIndices;
+                while (capacity < requiredCount)
+                    capacity = Math.Min(TileBatchIndices, capacity * 2);
+                buffer = new ushort[capacity];
+                batches[texIndex] = buffer;
+                return buffer;
+            }
+
+            if (buffer.Length < requiredCount && buffer.Length < TileBatchIndices)
+            {
+                int newCapacity = buffer.Length;
+                while (newCapacity < requiredCount)
+                    newCapacity = Math.Min(TileBatchIndices, newCapacity * 2);
+                Array.Resize(ref buffer, newCapacity);
                 batches[texIndex] = buffer;
             }
             return buffer;
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _reusableTileIndexBuffers.Length; i++)
+            {
+                _reusableTileIndexBuffers[i]?.Dispose();
+                _reusableTileIndexBuffers[i] = null;
+                _reusableTileAlphaIndexBuffers[i]?.Dispose();
+                _reusableTileAlphaIndexBuffers[i] = null;
+            }
+
+            _terrainVertexBufferBase?.Dispose();
+            _terrainVertexBufferBase = null;
+            _terrainVertexBufferAlpha?.Dispose();
+            _terrainVertexBufferAlpha = null;
+            GC.SuppressFinalize(this);
         }
     }
 }

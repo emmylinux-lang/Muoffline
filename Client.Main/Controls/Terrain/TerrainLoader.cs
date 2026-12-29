@@ -68,7 +68,7 @@ namespace Client.Main.Controls.Terrain
             string heightPath = GetActualPath(Path.Combine(fullPathWorldFolder, "TerrainHeight.OZB"));
             if (!string.IsNullOrEmpty(heightPath))
                 tasks.Add(ozbReader.Load(heightPath)
-                    .ContinueWith(t => _terrainData.HeightMap = t.Result.Data.Select(x => new Color(x.R, x.G, x.B)).ToArray()));
+                    .ContinueWith(t => _terrainData.HeightMap = ConvertOzbColors(t.Result.Data)));
 
             // Load terrain mapping (.map)
             string mapPath = GetActualPath(Path.Combine(fullPathWorldFolder, $"EncTerrain{_worldIndex}.map"));
@@ -106,11 +106,13 @@ namespace Client.Main.Controls.Terrain
             if (!string.IsNullOrEmpty(textureLightPath) && File.Exists(textureLightPath))
             {
                 tasks.Add(ozbReader.Load(textureLightPath)
-                    .ContinueWith(ozb => _terrainData.LightData = ozb.Result.Data.Select(x => new Color(x.R, x.G, x.B)).ToArray()));
+                    .ContinueWith(ozb => _terrainData.LightData = ConvertOzbColors(ozb.Result.Data)));
             }
             else
             {
-                _terrainData.LightData = Enumerable.Repeat(Microsoft.Xna.Framework.Color.White, Constants.TERRAIN_SIZE * Constants.TERRAIN_SIZE).ToArray();
+                var defaultLights = new Color[Constants.TERRAIN_SIZE * Constants.TERRAIN_SIZE];
+                Array.Fill(defaultLights, Color.White);
+                _terrainData.LightData = defaultLights;
             }
 
             await Task.WhenAll(tasks);
@@ -118,6 +120,20 @@ namespace Client.Main.Controls.Terrain
             _terrainData.GrassWind = new float[Constants.TERRAIN_SIZE * Constants.TERRAIN_SIZE];
 
             return _terrainData;
+        }
+
+        private static Color[] ConvertOzbColors(System.Drawing.Color[] source)
+        {
+            if (source == null || source.Length == 0)
+                return Array.Empty<Color>();
+
+            var result = new Color[source.Length];
+            for (int i = 0; i < source.Length; i++)
+            {
+                var c = source[i];
+                result[i] = new Color(c.R, c.G, c.B);
+            }
+            return result;
         }
 
         private async Task LoadTerrainTextureAsync(string path, int textureIndex)
