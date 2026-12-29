@@ -9,12 +9,14 @@ using Client.Main.Core.Utilities;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Controls.UI.Mobile;
 using Client.Main.Controls.UI;
 using Client.Main.Models;
 using Client.Main.Helpers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Game
 {
@@ -133,6 +135,41 @@ namespace Client.Main.Controls.UI.Game
         private ShopMode _shopMode = ShopMode.BuyAndSell;
         private bool _isRepairShop = false;
 
+        // Mobile docked ornate mode (matches MobileInventoryPanel side-by-side layout from photo-1.png)
+        private bool _mobileDockedMode;
+        private InventoryItem _selectedItem;
+        private List<(string text, Color color)> _selectedTooltipLines = new();
+        private int _selectedBuyPrice;
+        private bool _wasTouchPressed;
+        private int? _activeTouchId;
+        private Point _pressStartActual;
+        private bool _buyBtnPressed;
+        private bool _closeBtnPressed;
+        private bool _repairBtnPressed;
+        private bool _repairAllBtnPressed;
+        private Rectangle _lastMobileTooltipRect;
+        private readonly List<(InventoryItem Item, Rectangle Rect)> _mobileJewelShineScratch = new(16);
+        private static Texture2D _cachedCloseCircleTex;
+        private static GraphicsDevice _cachedCloseCircleDevice;
+
+        private struct MobileShopLayout
+        {
+            public Rectangle Panel;
+            public Rectangle Header;
+            public Rectangle CloseBtn;
+            public Rectangle TaxRect;
+            public Rectangle GridOuter;
+            public Rectangle GridRect;
+            public int CellW;
+            public int CellH;
+            public Rectangle PriceRect;
+            public Rectangle BuyBtn;
+            public Rectangle RepairBtn;
+            public Rectangle RepairAllBtn;
+            public Rectangle TooltipRect;
+            public float Scale;
+        }
+
         private NpcShopControl()
         {
             BuildLayoutMetrics();
@@ -150,6 +187,49 @@ namespace Client.Main.Controls.UI.Game
         public override bool NonDisposable => true;
         public static NpcShopControl Instance => _instance ??= new NpcShopControl();
         public static bool IsOpen => _instance?.Visible == true;
+        public bool MobileDockedMode => _mobileDockedMode;
+
+        public void ConfigureMobileDockedMode()
+        {
+            _mobileDockedMode = true;
+            Align = ControlAlign.None;
+            InventoryFrameArt.Preload();
+        }
+
+        public void ClearSelection()
+        {
+            _selectedItem = null;
+            _selectedBuyPrice = 0;
+            _selectedTooltipLines = new List<(string text, Color color)>();
+            _lastMobileTooltipRect = Rectangle.Empty;
+        }
+
+        public static Rectangle ComputeMobileActualBounds(Point virtualSize)
+        {
+            Rectangle bag = MobileInventoryPanel.ComputeActualBounds(virtualSize);
+            int gap = Math.Max(4, (int)MathF.Round(bag.Width * 0.016f));
+            int x = Math.Max(6, bag.X - bag.Width - gap);
+            return new Rectangle(x, bag.Y, bag.Width, bag.Height);
+        }
+
+        public bool ContainsScreenPoint(Vector2 screenPoint)
+        {
+            if (!Visible)
+                return false;
+
+            if (_mobileDockedMode)
+            {
+                Point actualPt = new((int)MathF.Round(screenPoint.X), (int)MathF.Round(screenPoint.Y));
+                if (ComputeMobileActualBounds(UiScaler.VirtualSize).Contains(actualPt))
+                    return true;
+                if (_selectedItem != null && !_lastMobileTooltipRect.IsEmpty && _lastMobileTooltipRect.Contains(actualPt))
+                    return true;
+                return false;
+            }
+
+            Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
+            return DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
+        }
 
         /// <summary>
         /// Forces immediate position calculation based on Align property.
@@ -242,8 +322,11 @@ namespace Client.Main.Controls.UI.Game
                 {
                     // Do warmup this frame, show next frame
                     WarmupTexturesSync();
-                    InvalidateStaticSurface();
-                    EnsureStaticSurface();
+                    if (!_mobileDockedMode)
+                    {
+                        InvalidateStaticSurface();
+                        EnsureStaticSurface();
+                    }
                     _warmupComplete = true;
                 }
             }
@@ -258,6 +341,14 @@ namespace Client.Main.Controls.UI.Game
                     Visible = false;
                     HandleVisibilityLost();
                     _wasVisible = false;
+                    return;
+                }
+
+                if (_mobileDockedMode)
+                {
+                    SyncMobileVirtualBounds();
+                    HandleMobileShopInput();
+                    _wasVisible = Visible;
                     return;
                 }
 
@@ -396,6 +487,12 @@ namespace Client.Main.Controls.UI.Game
         {
             if (!Visible) return;
 
+            if (_mobileDockedMode)
+            {
+                DrawMobileShop(gameTime);
+                return;
+            }
+
             EnsureStaticSurface();
 
             var gm = GraphicsManager.Instance;
@@ -433,7 +530,16 @@ namespace Client.Main.Controls.UI.Game
 
         public override void DrawAfter(GameTime gameTime)
         {
-            if (!Visible || _hoveredItem == null) return;
+            if (!Visible) return;
+
+            if (_mobileDockedMode)
+            {
+                if (_selectedItem != null && _selectedTooltipLines.Count > 0)
+                    DrawMobileShopTooltip();
+                return;
+            }
+
+            if (_hoveredItem == null) return;
 
             var gm = GraphicsManager.Instance;
             var spriteBatch = gm?.Sprite;
@@ -1216,6 +1322,13 @@ namespace Client.Main.Controls.UI.Game
             _bmdPreviewCache.Clear();
             _hoveredItem = null;
             _hoveredSlot = new Point(-1, -1);
+            ClearSelection();
+            _wasTouchPressed = false;
+            _activeTouchId = null;
+            _buyBtnPressed = false;
+            _closeBtnPressed = false;
+            _repairBtnPressed = false;
+            _repairAllBtnPressed = false;
             _isDragging = false;
             _pendingShow = false;
 
@@ -1316,8 +1429,16 @@ namespace Client.Main.Controls.UI.Game
 
             if (_items.Count > 0)
             {
-                // Align left with padding before showing, then freeze position to avoid auto realignment
-                ForceAlignNow();
+                if (_mobileDockedMode)
+                {
+                    ClearSelection();
+                    SyncMobileVirtualBounds();
+                }
+                else
+                {
+                    // Align left with padding before showing, then freeze position to avoid auto realignment
+                    ForceAlignNow();
+                }
                 Align = ControlAlign.None;
                 // Use deferred show - warmup happens in Update(), window shows one frame later
                 // to avoid black screen flicker from render target switches during Draw().
@@ -1441,6 +1562,615 @@ namespace Client.Main.Controls.UI.Game
 
             // TODO: Notify inventory control of mode change
             // InventoryControl.Instance?.SetRepairMode(_shopMode == ShopMode.Repair);
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // MOBILE DOCKED ORNATE MODE (matches MobileInventoryPanel & photo-1.png)
+        // ═══════════════════════════════════════════════════════════════
+
+        private void SyncMobileVirtualBounds()
+        {
+            Rectangle actual = ComputeMobileActualBounds(UiScaler.VirtualSize);
+            if (!UiScaler.IsConfigured || UiScaler.ScaleX <= 0.001f || UiScaler.ScaleY <= 0.001f)
+            {
+                X = actual.X;
+                Y = actual.Y;
+                ViewSize = new Point(actual.Width, actual.Height);
+                ControlSize = ViewSize;
+                return;
+            }
+
+            Vector2 tl = UiScaler.ToVirtual(new Vector2(actual.X, actual.Y));
+            Vector2 br = UiScaler.ToVirtual(new Vector2(actual.Right, actual.Bottom));
+            X = (int)MathF.Round(tl.X);
+            Y = (int)MathF.Round(tl.Y);
+            ViewSize = new Point(Math.Max(1, (int)MathF.Round(br.X) - X), Math.Max(1, (int)MathF.Round(br.Y) - Y));
+            ControlSize = ViewSize;
+        }
+
+        private MobileShopLayout ComputeMobileShopLayout(Rectangle pPanel)
+        {
+            MobileShopLayout l = default;
+            l.Panel = pPanel;
+
+            float sx = pPanel.Width / MobileHudMetrics.BagPanelRefWidth;
+            float sy = pPanel.Height / MobileHudMetrics.BagPanelRefHeight;
+            l.Scale = sy;
+
+            int Rw(float w) => Math.Max(6, (int)MathF.Round(w * sx));
+            int Rh(float h) => Math.Max(6, (int)MathF.Round(h * sy));
+
+            l.Header = new Rectangle(pPanel.X, pPanel.Y, pPanel.Width, Rh(82f));
+
+            // Circular yellow-rimmed close button at top-right of the shop header (matching photo-1.png)
+            int closeSize = Math.Max(22, Math.Min(l.Header.Height - Rh(18f), Rw(54f)));
+            l.CloseBtn = new Rectangle(
+                pPanel.Right - Rw(20f) - closeSize,
+                l.Header.Y + (l.Header.Height - closeSize) / 2 + Rh(2f),
+                closeSize,
+                closeSize);
+
+            // Tax line centered below header
+            int taxTop = l.Header.Bottom + Rh(6f);
+            int taxH = Rh(28f);
+            int sidePad = Rw(34f);
+            l.TaxRect = new Rectangle(pPanel.X + sidePad, taxTop, Math.Max(40, pPanel.Width - sidePad * 2), taxH);
+
+            // Footer space for price label + wide centered "Mua" button (and repair buttons when applicable)
+            int footerH = _isRepairShop ? Rh(220f) : Rh(168f);
+            int gridOuterPad = Math.Clamp((int)MathF.Round(5f * sy), 3, 7);
+            int gridAvailX = pPanel.X + sidePad;
+            int gridAvailY = l.TaxRect.Bottom + Rh(6f);
+            int gridAvailW = Math.Max(80, pPanel.Width - sidePad * 2);
+            int gridAvailH = Math.Max(120, pPanel.Bottom - Rh(34f) - footerH - gridAvailY);
+
+            int cellW = Math.Max(8, (gridAvailW - gridOuterPad * 2) / SHOP_COLUMNS);
+            int cellH = Math.Max(8, (gridAvailH - gridOuterPad * 2) / SHOP_ROWS);
+            l.CellW = cellW;
+            l.CellH = cellH;
+
+            int gridW = cellW * SHOP_COLUMNS;
+            int gridH = cellH * SHOP_ROWS;
+            int gridX = pPanel.X + (pPanel.Width - gridW) / 2;
+            int gridY = gridAvailY + Math.Max(0, (gridAvailH - gridH - gridOuterPad * 2) / 2) + gridOuterPad;
+            l.GridRect = new Rectangle(gridX, gridY, gridW, gridH);
+            l.GridOuter = new Rectangle(gridX - gridOuterPad, gridY - gridOuterPad, gridW + gridOuterPad * 2, gridH + gridOuterPad * 2);
+
+            int bottomTop = l.GridOuter.Bottom + Rh(12f);
+            int btnH = Math.Max(30, Rh(66f));
+            int buyW = Math.Max(120, (int)MathF.Round(gridW * 0.56f));
+
+            if (_isRepairShop)
+            {
+                int repGap = Rw(12f);
+                int repBtnW = (gridW - repGap) / 2;
+                int repH = Math.Max(26, Rh(50f));
+                l.RepairBtn = new Rectangle(gridX, bottomTop, repBtnW, repH);
+                l.RepairAllBtn = new Rectangle(l.RepairBtn.Right + repGap, bottomTop, gridW - repBtnW - repGap, repH);
+                l.PriceRect = new Rectangle(gridX, l.RepairBtn.Bottom + Rh(10f), gridW, Rh(30f));
+                l.BuyBtn = new Rectangle(pPanel.X + (pPanel.Width - buyW) / 2, l.PriceRect.Bottom + Rh(8f), buyW, btnH);
+            }
+            else
+            {
+                l.PriceRect = new Rectangle(gridX, bottomTop + Rh(6f), gridW, Rh(34f));
+                l.BuyBtn = new Rectangle(pPanel.X + (pPanel.Width - buyW) / 2, l.PriceRect.Bottom + Rh(10f), buyW, btnH);
+            }
+
+            // Floating compact tooltip card to the LEFT of the shop header (matching photo-1.png)
+            if (_selectedItem != null && _selectedTooltipLines.Count > 0)
+            {
+                int screenW = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.X));
+                int screenH = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.Y));
+                int padX = Math.Max(10, Rw(16f));
+                int padY = Math.Max(8, Rh(12f));
+                int gapX = Math.Max(8, Rw(12f));
+                int maxW = Math.Min(Math.Max(210, Rw(380f)), Math.Max(160, pPanel.X - gapX - 8));
+                int maxH = Math.Min(Math.Max(160, Rh(660f)), Math.Max(130, screenH - 24));
+                SpriteFont tipFont = GraphicsManager.Instance?.Font;
+                float tipScale = Math.Clamp(18.5f * sy / MathF.Max(tipFont?.LineSpacing ?? 20f, 1f), 0.28f, 1.0f);
+
+                Point tipSz = MobileItemTooltipHelper.MeasureTooltipCardSize(
+                    tipFont,
+                    _selectedTooltipLines,
+                    tipScale,
+                    padX,
+                    padY,
+                    Math.Max(175, Rw(240f)),
+                    maxW,
+                    Math.Max(70, Rh(90f)),
+                    maxH,
+                    reservedBottomHeight: 0);
+
+                int tipX = Math.Clamp(pPanel.X - tipSz.X - gapX, 8, Math.Max(8, screenW - tipSz.X - 8));
+                int tipY = Math.Clamp(pPanel.Y + Rh(6f), 8, Math.Max(8, screenH - tipSz.Y - 12));
+                l.TooltipRect = new Rectangle(tipX, tipY, tipSz.X, tipSz.Y);
+            }
+            else
+            {
+                l.TooltipRect = Rectangle.Empty;
+            }
+
+            return l;
+        }
+
+        private InventoryItem GetMobileShopItemAt(Point actualPt, in MobileShopLayout l)
+        {
+            if (!l.GridRect.Contains(actualPt) || l.CellW <= 0 || l.CellH <= 0)
+                return null;
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i];
+                if (item?.Definition == null) continue;
+                var rect = new Rectangle(
+                    l.GridRect.X + item.GridPosition.X * l.CellW,
+                    l.GridRect.Y + item.GridPosition.Y * l.CellH,
+                    Math.Max(1, item.Definition.Width) * l.CellW,
+                    Math.Max(1, item.Definition.Height) * l.CellH);
+                if (rect.Contains(actualPt))
+                    return item;
+            }
+
+            return null;
+        }
+
+        private void SelectShopItem(InventoryItem item)
+        {
+            if (item == null)
+            {
+                ClearSelection();
+                return;
+            }
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            if (Scene is Scenes.GameScene gs)
+                gs.ClearMobileInventorySelection();
+
+            _selectedItem = item;
+            _selectedBuyPrice = GetEffectiveBuyPrice(item);
+            _selectedTooltipLines = MobileItemTooltipHelper.BuildVietnameseTooltipLines(
+                item,
+                _characterState ?? MuGame.Network?.GetCharacterState(),
+                buyPrice: _selectedBuyPrice,
+                isRepairMode: false,
+                isShopItem: true);
+        }
+
+        private void BuySelectedMobileItem()
+        {
+            if (_selectedItem == null)
+                return;
+
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                TryBuyItemOffline(_selectedItem);
+                // Refresh tooltip price affordability tint after Zen changes
+                SelectShopItem(_selectedItem);
+                return;
+            }
+
+            byte slot = (byte)(_selectedItem.GridPosition.Y * SHOP_COLUMNS + _selectedItem.GridPosition.X);
+            var svc = MuGame.Network?.GetCharacterService();
+            if (svc != null)
+            {
+                _ = svc.SendBuyItemFromNpcRequestAsync(slot);
+                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            }
+        }
+
+        private void HandleMobileShopInput()
+        {
+            if (IsModalDialogOpen() || TextFieldControl.ShouldBlockGameTouch)
+            {
+                _wasTouchPressed = false;
+                _activeTouchId = null;
+                _buyBtnPressed = false;
+                _closeBtnPressed = false;
+                _repairBtnPressed = false;
+                _repairAllBtnPressed = false;
+                return;
+            }
+
+            MobileShopLayout l = ComputeMobileShopLayout(ComputeMobileActualBounds(UiScaler.VirtualSize));
+            _lastMobileTooltipRect = l.TooltipRect;
+
+            bool pressed = false;
+            Point pointerActual = Point.Zero;
+            int? touchId = null;
+
+            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
+            if (touches.Count > 0)
+            {
+                for (int i = 0; i < touches.Count; i++)
+                {
+                    TouchLocation t = touches[i];
+                    if (t.State != TouchLocationState.Pressed && t.State != TouchLocationState.Moved)
+                        continue;
+                    if (MobileInputGuard.IsTouchBlocked(t.Id))
+                        continue;
+
+                    Point pt = new((int)MathF.Round(t.Position.X), (int)MathF.Round(t.Position.Y));
+                    if (_activeTouchId == t.Id || l.Panel.Contains(pt) || (_selectedItem != null && l.TooltipRect.Contains(pt)))
+                    {
+                        pressed = true;
+                        pointerActual = pt;
+                        touchId = t.Id;
+                        break;
+                    }
+                }
+            }
+            else if (!MobileInputGuard.IsMouseBlocked)
+            {
+                MouseState mouse = Mouse.GetState();
+                if (mouse.LeftButton == ButtonState.Pressed)
+                {
+                    Point pt = new(mouse.X, mouse.Y);
+                    if (_wasTouchPressed || l.Panel.Contains(pt) || (_selectedItem != null && l.TooltipRect.Contains(pt)))
+                    {
+                        pressed = true;
+                        pointerActual = pt;
+                    }
+                }
+            }
+
+            if (pressed && !_wasTouchPressed)
+            {
+                _activeTouchId = touchId;
+                _pressStartActual = pointerActual;
+                _closeBtnPressed = l.CloseBtn.Contains(pointerActual);
+                _buyBtnPressed = _selectedItem != null && l.BuyBtn.Contains(pointerActual);
+                _repairBtnPressed = _isRepairShop && l.RepairBtn.Contains(pointerActual);
+                _repairAllBtnPressed = _isRepairShop && l.RepairAllBtn.Contains(pointerActual);
+            }
+            else if (pressed && _wasTouchPressed)
+            {
+                _closeBtnPressed = l.CloseBtn.Contains(pointerActual) && l.CloseBtn.Contains(_pressStartActual);
+                _buyBtnPressed = _selectedItem != null && l.BuyBtn.Contains(pointerActual) && l.BuyBtn.Contains(_pressStartActual);
+                _repairBtnPressed = _isRepairShop && l.RepairBtn.Contains(pointerActual) && l.RepairBtn.Contains(_pressStartActual);
+                _repairAllBtnPressed = _isRepairShop && l.RepairAllBtn.Contains(pointerActual) && l.RepairAllBtn.Contains(_pressStartActual);
+            }
+            else if (!pressed && _wasTouchPressed)
+            {
+                if (_activeTouchId.HasValue)
+                    MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                else
+                    MobileInputGuard.ConsumeFrame(Scene);
+
+                if (_closeBtnPressed)
+                {
+                    CloseWindow();
+                    SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+                }
+                else if (_buyBtnPressed && _selectedItem != null)
+                {
+                    BuySelectedMobileItem();
+                }
+                else if (_repairBtnPressed && _isRepairShop)
+                {
+                    ToggleRepairMode();
+                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                }
+                else if (_repairAllBtnPressed && _isRepairShop)
+                {
+                    if (MuGame.AppSettings?.OfflineMode == true)
+                    {
+                        var state = _characterState ?? MuGame.Network?.GetCharacterState();
+                        bool ok = ItemPriceCalculator.TryRepairAllItemsOffline(state, npcDiscount: true, out _, out _, out string msg);
+                        if (ok && state != null)
+                            MuGame.OfflineSaveService?.RequestAutoSave(state);
+                        NotifyPlayer(msg);
+                    }
+                    else
+                    {
+                        var svc = MuGame.Network?.GetCharacterService();
+                        if (svc != null)
+                            _ = svc.SendRepairItemRequestAsync(0xFF, false);
+                    }
+                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
+                }
+                else if (l.GridRect.Contains(_pressStartActual))
+                {
+                    InventoryItem hitItem = GetMobileShopItemAt(_pressStartActual, in l);
+                    if (hitItem != null)
+                        SelectShopItem(hitItem);
+                    else
+                        ClearSelection();
+                }
+
+                _activeTouchId = null;
+                _closeBtnPressed = false;
+                _buyBtnPressed = false;
+                _repairBtnPressed = false;
+                _repairAllBtnPressed = false;
+            }
+
+            _wasTouchPressed = pressed;
+        }
+
+        private static void EnsureCloseCircleTexture(GraphicsDevice device)
+        {
+            if (device == null || device.IsDisposed)
+                return;
+            if (_cachedCloseCircleDevice == device && _cachedCloseCircleTex != null && !_cachedCloseCircleTex.IsDisposed)
+                return;
+
+            _cachedCloseCircleTex?.Dispose();
+            const int sz = 64;
+            var pixels = new Color[sz * sz];
+            float half = (sz - 1) * 0.5f;
+            float outerR = half - 1f;
+            float ringInner = outerR - 5f;
+            Color bg = Color.FromNonPremultiplied(54, 42, 22, 245);
+            Color rim = Color.FromNonPremultiplied(228, 186, 76, 255);
+
+            for (int y = 0; y < sz; y++)
+            {
+                for (int x = 0; x < sz; x++)
+                {
+                    float dx = x - half;
+                    float dy = y - half;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    if (dist > outerR + 1f)
+                    {
+                        pixels[y * sz + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    float aa = Math.Clamp(outerR + 0.6f - dist, 0f, 1f);
+                    Color c = dist >= ringInner ? rim : bg;
+                    pixels[y * sz + x] = new Color(
+                        (byte)(c.R * aa),
+                        (byte)(c.G * aa),
+                        (byte)(c.B * aa),
+                        (byte)(255 * aa));
+                }
+            }
+
+            _cachedCloseCircleTex = MobileHudTheme.CreateMipmappedTexture(device, sz, sz, pixels);
+            _cachedCloseCircleDevice = device;
+        }
+
+        private void DrawMobileShop(GameTime gameTime)
+        {
+            var gd = GraphicsManager.Instance?.GraphicsDevice;
+            var sb = GraphicsManager.Instance?.Sprite;
+            var pixel = GraphicsManager.Instance?.Pixel;
+            var font = _font ?? GraphicsManager.Instance?.Font;
+            if (gd == null || sb == null || pixel == null)
+                return;
+
+            InventoryFrameArt.Preload();
+            EnsureCloseCircleTexture(gd);
+
+            Rectangle pPanel = ComputeMobileActualBounds(UiScaler.VirtualSize);
+            MobileShopLayout l = ComputeMobileShopLayout(pPanel);
+            _lastMobileTooltipRect = l.TooltipRect;
+            float scale = l.Scale;
+
+            using var scope = new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                effect: null,
+                transform: UiScaler.GetNativeUiTransform(gd));
+
+            // 1. Ornate gothic dark-iron frame matching MobileInventoryPanel (photo-1.png)
+            var invPanelTex = InventoryFrameArt.Panel;
+            var invTitleTex = InventoryFrameArt.Title;
+            var invRectTex = InventoryFrameArt.Rect;
+            const string title = "Cửa hàng";
+
+            if (invPanelTex != null)
+            {
+                sb.Draw(pixel, new Rectangle(pPanel.X + 4, pPanel.Y + 6, pPanel.Width, pPanel.Height), Color.Black * 0.42f);
+                sb.Draw(invPanelTex, pPanel, Color.White);
+                if (invTitleTex != null)
+                {
+                    int titlePadX = Math.Max(6, (int)MathF.Round(16f * scale));
+                    var titleRect = new Rectangle(
+                        pPanel.X + titlePadX,
+                        l.Header.Y + Math.Max(2, (int)MathF.Round(8f * scale)),
+                        Math.Max(20, pPanel.Width - titlePadX * 2),
+                        Math.Max(20, l.Header.Height - Math.Max(2, (int)MathF.Round(6f * scale))));
+                    sb.Draw(invTitleTex, titleRect, Color.White);
+                }
+                if (font != null)
+                {
+                    float tScale = Math.Clamp(22f * scale / MathF.Max(font.LineSpacing, 1f), 0.34f, 1.15f);
+                    Vector2 tSz = font.MeasureString(title) * tScale;
+                    Vector2 tPos = new(
+                        MathF.Round(l.Header.X + (l.Header.Width - tSz.X) * 0.5f),
+                        MathF.Round(l.Header.Y + (l.Header.Height - tSz.Y) * 0.5f + 2f * scale));
+                    sb.DrawString(font, title, tPos + Vector2.One, Color.Black * 0.92f, 0f, Vector2.Zero, tScale, SpriteEffects.None, 0f);
+                    sb.DrawString(font, title, tPos, Color.FromNonPremultiplied(238, 232, 218, 255), 0f, Vector2.Zero, tScale, SpriteEffects.None, 0f);
+                }
+            }
+            else
+            {
+                MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pPanel, l.Header, title, scale, drawHeaderRibbon: true, drawShadow: true);
+            }
+
+            // 2. Circular yellow-rimmed close button (matching photo-1.png)
+            if (_cachedCloseCircleTex != null)
+                sb.Draw(_cachedCloseCircleTex, l.CloseBtn, _closeBtnPressed ? new Color(210, 210, 210) : Color.White);
+            if (font != null)
+            {
+                float xScale = Math.Clamp(20f * scale / MathF.Max(font.LineSpacing, 1f), 0.32f, 1.0f);
+                Vector2 xSz = font.MeasureString("X") * xScale;
+                Vector2 xPos = new(MathF.Round(l.CloseBtn.X + (l.CloseBtn.Width - xSz.X) * 0.5f), MathF.Round(l.CloseBtn.Y + (l.CloseBtn.Height - xSz.Y) * 0.5f));
+                sb.DrawString(font, "X", xPos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, xScale, SpriteEffects.None, 0f);
+                sb.DrawString(font, "X", xPos, Color.FromNonPremultiplied(255, 224, 118, 255), 0f, Vector2.Zero, xScale, SpriteEffects.None, 0f);
+            }
+
+            // 3. Subtle Tax line below header
+            if (font != null)
+            {
+                const string taxText = "Tax: 0%";
+                float taxScale = Math.Clamp(16.5f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 0.92f);
+                Vector2 taxSz = font.MeasureString(taxText) * taxScale;
+                Vector2 taxPos = new(MathF.Round(l.TaxRect.X + (l.TaxRect.Width - taxSz.X) * 0.5f), MathF.Round(l.TaxRect.Y + (l.TaxRect.Height - taxSz.Y) * 0.5f));
+                sb.DrawString(font, taxText, taxPos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, taxScale, SpriteEffects.None, 0f);
+                sb.DrawString(font, taxText, taxPos, MobileItemTooltipHelper.TextMuted, 0f, Vector2.Zero, taxScale, SpriteEffects.None, 0f);
+            }
+
+            // 4. Recessed 8x15 shop item grid (exact inv_rect border + crisp cell lines)
+            sb.Draw(pixel, l.GridOuter, Color.FromNonPremultiplied(8, 9, 12, 244));
+            if (invRectTex != null)
+                InventoryFrameArt.DrawNineSlice(sb, invRectTex, l.GridOuter, 14, Color.White);
+            else
+                MuClassicSkin.DrawRecessedTrough(sb, pixel, l.GridOuter, Color.FromNonPremultiplied(7, 8, 11, 255), 3, drawCornerRivets: true);
+
+            Color gridLine = Color.FromNonPremultiplied(48, 52, 60, 155);
+            for (int x = 1; x < SHOP_COLUMNS; x++)
+                sb.Draw(pixel, new Rectangle(l.GridRect.X + x * l.CellW, l.GridRect.Y, 1, l.GridRect.Height), gridLine);
+            for (int y = 1; y < SHOP_ROWS; y++)
+                sb.Draw(pixel, new Rectangle(l.GridRect.X, l.GridRect.Y + y * l.CellH, l.GridRect.Width, 1), gridLine);
+
+            // 5. Shop items with selection highlight matching photo-1.png
+            _mobileJewelShineScratch.Clear();
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i];
+                if (item?.Definition == null) continue;
+                int iw = Math.Max(1, item.Definition.Width);
+                int ih = Math.Max(1, item.Definition.Height);
+                var rect = new Rectangle(
+                    l.GridRect.X + item.GridPosition.X * l.CellW,
+                    l.GridRect.Y + item.GridPosition.Y * l.CellH,
+                    iw * l.CellW,
+                    ih * l.CellH);
+
+                bool isSelected = ReferenceEquals(item, _selectedItem);
+                if (isSelected)
+                {
+                    sb.Draw(pixel, rect, Color.FromNonPremultiplied(195, 172, 92, 95));
+                    UiDrawHelper.DrawBorder(sb, rect, Color.FromNonPremultiplied(228, 200, 112, 225), Math.Max(1, (int)MathF.Round(1.5f * scale)));
+                }
+                else
+                {
+                    Color glowColor = ItemUiHelper.GetItemGlowColor(item, GlowPalette);
+                    if (glowColor.A > 0)
+                        ItemUiHelper.DrawItemGlow(sb, pixel, rect, glowColor, 2);
+                }
+
+                Texture2D tex = ResolveItemTexture(item, rect.Width, rect.Height, isSelected);
+                if (tex != null && !tex.IsDisposed)
+                {
+                    int pad = Math.Max(1, (int)MathF.Round(1.5f * scale));
+                    var dest = new Rectangle(rect.X + pad, rect.Y + pad, Math.Max(1, rect.Width - pad * 2), Math.Max(1, rect.Height - pad * 2));
+                    float fit = MathF.Min((float)dest.Width / Math.Max(1, tex.Width), (float)dest.Height / Math.Max(1, tex.Height));
+                    int dw = Math.Max(1, (int)MathF.Round(tex.Width * fit));
+                    int dh = Math.Max(1, (int)MathF.Round(tex.Height * fit));
+                    var fitted = new Rectangle(dest.X + (dest.Width - dw) / 2, dest.Y + (dest.Height - dh) / 2, dw, dh);
+                    sb.Draw(tex, fitted, Color.White);
+
+                    if (JewelShineOverlay.ShouldShine(item))
+                        _mobileJewelShineScratch.Add((item, fitted));
+                }
+                else
+                {
+                    ItemGridRenderHelper.DrawItemPlaceholder(sb, pixel, font, rect, item, Theme.BgLight, Theme.TextGray * 0.8f);
+                }
+
+                if (font != null && item.Definition.BaseDurability == 0 && item.Definition.MagicDurability == 0 && item.Durability > 1)
+                {
+                    string cnt = item.Durability.ToString();
+                    float cScale = Math.Clamp(16f * scale / MathF.Max(font.LineSpacing, 1f), 0.25f, 0.82f);
+                    Vector2 cSz = font.MeasureString(cnt) * cScale;
+                    Vector2 cPos = new(MathF.Round(rect.Right - cSz.X - 2f), MathF.Round(rect.Top + 1f));
+                    sb.DrawString(font, cnt, cPos + Vector2.One, Color.Black * 0.92f, 0f, Vector2.Zero, cScale, SpriteEffects.None, 0f);
+                    sb.DrawString(font, cnt, cPos, MobileItemTooltipHelper.TextGold, 0f, Vector2.Zero, cScale, SpriteEffects.None, 0f);
+                }
+
+                if (item.Details.Level > 0)
+                {
+                    ItemGridRenderHelper.DrawItemLevelBadge(
+                        sb, pixel, font, rect, item.Details.Level,
+                        lvl => lvl >= 9 ? Theme.AccentBright : lvl >= 7 ? Theme.Accent : lvl >= 4 ? Theme.AccentDim : Theme.TextGray,
+                        new Color(0, 0, 0, 180));
+                }
+            }
+
+            if (_mobileJewelShineScratch.Count > 0)
+                JewelShineOverlay.DrawBatch(sb, _mobileJewelShineScratch, gameTime, Alpha, UiScaler.GetNativeUiTransform(gd));
+
+            // 6. Footer price label + wide centered "Mua" button (matching photo-1.png)
+            float btnTextScale = Math.Clamp(22f * scale / MathF.Max(font?.LineSpacing ?? 20f, 1f), 0.34f, 1.15f);
+            if (_isRepairShop)
+            {
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, l.RepairBtn, _shopMode == ShopMode.Repair ? "Đang sửa" : "Sửa đồ",
+                    _repairBtnPressed, btnTextScale * 0.85f, enabled: true, isPrimary: _shopMode == ShopMode.Repair);
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, l.RepairAllBtn, "Sửa hết",
+                    _repairAllBtnPressed, btnTextScale * 0.85f, enabled: true, isPrimary: false);
+            }
+
+            if (font != null && _selectedItem != null && _selectedBuyPrice > 0)
+            {
+                var state = _characterState ?? MuGame.Network?.GetCharacterState();
+                bool canAfford = state == null || state.InventoryZen >= (uint)_selectedBuyPrice;
+                string priceText = $"Buy Price: {_selectedBuyPrice:N0} Zen";
+                float pScale = Math.Clamp(18.5f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.0f);
+                Vector2 pSz = font.MeasureString(priceText) * pScale;
+                Vector2 pPos = new(MathF.Round(l.PriceRect.X + (l.PriceRect.Width - pSz.X) * 0.5f), MathF.Round(l.PriceRect.Y + (l.PriceRect.Height - pSz.Y) * 0.5f));
+                sb.DrawString(font, priceText, pPos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, pScale, SpriteEffects.None, 0f);
+                sb.DrawString(font, priceText, pPos, canAfford ? MobileItemTooltipHelper.TextGold : MobileItemTooltipHelper.TextRed, 0f, Vector2.Zero, pScale, SpriteEffects.None, 0f);
+            }
+
+            bool buyEnabled = _selectedItem != null;
+            Texture2D buyBtnTex = _buyBtnPressed ? InventoryFrameArt.ButtonGold : InventoryFrameArt.ButtonDark;
+            if (buyBtnTex != null && buyEnabled)
+            {
+                InventoryFrameArt.DrawNineSlice(sb, buyBtnTex, l.BuyBtn, 10, _buyBtnPressed ? Color.White : new Color(235, 235, 235));
+                if (font != null)
+                {
+                    Vector2 sz = font.MeasureString("Mua") * btnTextScale;
+                    Vector2 pos = new(MathF.Round(l.BuyBtn.X + (l.BuyBtn.Width - sz.X) * 0.5f), MathF.Round(l.BuyBtn.Y + (l.BuyBtn.Height - sz.Y) * 0.5f));
+                    sb.DrawString(font, "Mua", pos + Vector2.One, Color.Black * 0.9f, 0f, Vector2.Zero, btnTextScale, SpriteEffects.None, 0f);
+                    sb.DrawString(font, "Mua", pos, MobileItemTooltipHelper.TextWhite, 0f, Vector2.Zero, btnTextScale, SpriteEffects.None, 0f);
+                }
+            }
+            else
+            {
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, l.BuyBtn, "Mua", _buyBtnPressed, btnTextScale, enabled: buyEnabled, isPrimary: false);
+            }
+        }
+
+        private void DrawMobileShopTooltip()
+        {
+            var gd = GraphicsManager.Instance?.GraphicsDevice;
+            var sb = GraphicsManager.Instance?.Sprite;
+            var pixel = GraphicsManager.Instance?.Pixel;
+            var font = _font ?? GraphicsManager.Instance?.Font;
+            if (gd == null || sb == null || pixel == null || _selectedItem == null || _selectedTooltipLines.Count == 0)
+                return;
+
+            MobileShopLayout l = ComputeMobileShopLayout(ComputeMobileActualBounds(UiScaler.VirtualSize));
+            _lastMobileTooltipRect = l.TooltipRect;
+            if (l.TooltipRect.IsEmpty)
+                return;
+
+            int padX = Math.Max(10, (int)MathF.Round(16f * l.Scale));
+            int padY = Math.Max(8, (int)MathF.Round(12f * l.Scale));
+            float tipScale = Math.Clamp(18.5f * l.Scale / MathF.Max(font?.LineSpacing ?? 20f, 1f), 0.28f, 1.0f);
+
+            using var scope = new SpriteBatchScope(
+                sb,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                effect: null,
+                transform: UiScaler.GetNativeUiTransform(gd));
+
+            MobileItemTooltipHelper.DrawTooltipCard(
+                sb, pixel, font, l.TooltipRect, _selectedTooltipLines, tipScale, padX, padY, reservedBottomHeight: 0);
         }
 
     }

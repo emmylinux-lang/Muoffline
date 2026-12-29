@@ -409,7 +409,7 @@ namespace Client.Main.Controls.UI.Mobile
                 ShowPanel();
         }
 
-        private void ClearSelection()
+        public void ClearSelection()
         {
             _selectedItem = null;
             _selectedSlot = 0;
@@ -761,41 +761,52 @@ namespace Client.Main.Controls.UI.Mobile
             l.BtnVault = new Rectangle(Rx(2416f), btnY, Rw(2505f - 2416f), btnH);
             l.BtnExpand = new Rectangle(Rx(2526f), btnY, Rw(2615f - 2526f), btnH);
 
-            // Compact floating item tooltip positioned HIGH UP to the LEFT of the panel (matching photo-1.jpg)
+            // Compact floating item tooltip positioned HIGH UP to the LEFT of the panel (matching photo-2.jpg),
+            // or to the left of NpcShopControl when both are open side-by-side (matching photo-1.png).
             int screenW = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.X));
             int screenH = Math.Max(1, (int)MathF.Round(UiScaler.ActualSize.Y));
-            int popPad = Math.Max(8, Rw(14f));
-            int popBtnH = Math.Max(28, Rh(44f));
-            int popBtnGap = Math.Max(6, Rw(10f));
-            int popGapX = Math.Max(8, Rw(14f));
-            int maxPopW = Math.Min(Math.Max(200, Rw(340f)), Math.Max(160, pPanel.X - popGapX - 8));
-            int maxPopH = Math.Min(Math.Max(160, Rh(680f)), Math.Max(140, screenH - 28));
-            int popW = Math.Min(maxPopW, Math.Max(175, Rw(285f)));
-            int lineCount = _selectedTooltipLines?.Count ?? 0;
+            int anchorLeftX = pPanel.X;
+            int anchorTopY = pPanel.Y;
+            if (NpcShopControl.IsOpen && NpcShopControl.Instance.MobileDockedMode)
+            {
+                Rectangle shopBounds = NpcShopControl.ComputeMobileActualBounds(UiScaler.VirtualSize);
+                if (shopBounds.X > 120)
+                {
+                    anchorLeftX = shopBounds.X;
+                    anchorTopY = shopBounds.Y;
+                }
+            }
+
+            int popPadX = Math.Max(10, Rw(16f));
+            int popPadY = Math.Max(8, Rh(12f));
+            int popBtnH = Math.Max(26, Rh(38f));
+            int popBtnGap = Math.Max(6, Rw(8f));
+            int popGapX = Math.Max(8, Rw(12f));
+            int maxPopW = Math.Min(Math.Max(210, Rw(360f)), Math.Max(160, anchorLeftX - popGapX - 8));
+            int maxPopH = Math.Min(Math.Max(150, Rh(660f)), Math.Max(130, screenH - 24));
             SpriteFont? tipFont = GraphicsManager.Instance?.Font;
             float tipScale = Math.Clamp(18.5f * sy / MathF.Max(tipFont?.LineSpacing ?? 20f, 1f), 0.28f, 1.0f);
-            float estLineH = (tipFont?.LineSpacing ?? 20f) * tipScale + 3f * sy;
-            float measuredMaxW = 0f;
-            if (tipFont != null && lineCount > 0)
-            {
-                for (int i = 0; i < lineCount; i++)
-                {
-                    float ls = i == 0 ? tipScale * 1.12f : tipScale;
-                    float w = tipFont.MeasureString(_selectedTooltipLines![i].text).X * ls;
-                    if (w > measuredMaxW) measuredMaxW = w;
-                }
-                popW = Math.Clamp((int)MathF.Ceiling(measuredMaxW) + popPad * 2 + 8, Math.Max(175, Rw(235f)), maxPopW);
-            }
-            float estTextH = lineCount > 0 ? lineCount * estLineH + popPad * 0.6f : Rh(60f);
-            int popH = Math.Clamp((int)MathF.Ceiling(popPad * 2 + estTextH + popBtnH + popBtnGap), Math.Max(105, Rh(140f)), maxPopH);
-            int popX = Math.Clamp(pPanel.X - popW - popGapX, 8, Math.Max(8, screenW - popW - 8));
-            int popY = Math.Clamp(pPanel.Y + Rh(8f), 10, Math.Max(10, screenH - popH - 12));
+            Point popSize = MobileItemTooltipHelper.MeasureTooltipCardSize(
+                tipFont,
+                _selectedTooltipLines,
+                tipScale,
+                popPadX,
+                popPadY,
+                Math.Max(170, Rw(225f)),
+                maxPopW,
+                Math.Max(80, Rh(110f)),
+                maxPopH,
+                popBtnH + popBtnGap);
+            int popW = popSize.X;
+            int popH = popSize.Y;
+            int popX = Math.Clamp(anchorLeftX - popW - popGapX, 8, Math.Max(8, screenW - popW - 8));
+            int popY = Math.Clamp(anchorTopY + Rh(6f), 8, Math.Max(8, screenH - popH - 12));
             l.PopupRect = new Rectangle(popX, popY, popW, popH);
 
-            int popBtnY = l.PopupRect.Bottom - popPad - popBtnH;
-            int halfBtnW = (l.PopupRect.Width - popPad * 2 - popBtnGap) / 2;
-            l.PopupActionBtn = new Rectangle(l.PopupRect.X + popPad, popBtnY, halfBtnW, popBtnH);
-            l.PopupCloseBtn = new Rectangle(l.PopupActionBtn.Right + popBtnGap, popBtnY, l.PopupRect.Width - popPad * 2 - halfBtnW - popBtnGap, popBtnH);
+            int popBtnY = l.PopupRect.Bottom - popPadY - popBtnH;
+            int halfBtnW = (l.PopupRect.Width - popPadX * 2 - popBtnGap) / 2;
+            l.PopupActionBtn = new Rectangle(l.PopupRect.X + popPadX, popBtnY, halfBtnW, popBtnH);
+            l.PopupCloseBtn = new Rectangle(l.PopupActionBtn.Right + popBtnGap, popBtnY, l.PopupRect.Width - popPadX * 2 - halfBtnW - popBtnGap, popBtnH);
 
             // Confirmation dialog centered left of panel (or viewport center if narrow)
             int cfW = Math.Min(Math.Max(260, Rw(480f)), Math.Max(220, screenW - 24));
@@ -805,10 +816,10 @@ namespace Client.Main.Controls.UI.Mobile
             int cfY = Math.Clamp((screenH - cfH) / 2, 12, Math.Max(12, screenH - cfH - 12));
             l.ConfirmRect = new Rectangle(cfX, cfY, cfW, cfH);
             int cfBtnH = Math.Max(34, Rh(60f));
-            int cfBtnY = l.ConfirmRect.Bottom - popPad - cfBtnH;
-            int cfHalfW = (l.ConfirmRect.Width - popPad * 2 - popBtnGap) / 2;
-            l.ConfirmOkBtn = new Rectangle(l.ConfirmRect.X + popPad, cfBtnY, cfHalfW, cfBtnH);
-            l.ConfirmCancelBtn = new Rectangle(l.ConfirmOkBtn.Right + popBtnGap, cfBtnY, l.ConfirmRect.Width - popPad * 2 - cfHalfW - popBtnGap, cfBtnH);
+            int cfBtnY = l.ConfirmRect.Bottom - popPadY - cfBtnH;
+            int cfHalfW = (l.ConfirmRect.Width - popPadX * 2 - popBtnGap) / 2;
+            l.ConfirmOkBtn = new Rectangle(l.ConfirmRect.X + popPadX, cfBtnY, cfHalfW, cfBtnH);
+            l.ConfirmCancelBtn = new Rectangle(l.ConfirmOkBtn.Right + popBtnGap, cfBtnY, l.ConfirmRect.Width - popPadX * 2 - cfHalfW - popBtnGap, cfBtnH);
 
             return l;
         }
@@ -1684,11 +1695,17 @@ namespace Client.Main.Controls.UI.Mobile
         private void SelectItem(InventoryItem item, byte slotIndex, bool isEquipped)
         {
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            NpcShopControl.Instance?.ClearSelection();
             _selectedItem = item;
             _selectedSlot = slotIndex;
             _selectedIsEquipped = isEquipped;
-            _selectedTooltipLines = ItemUiHelper.BuildSourceTooltipLines(item);
-            if (_selectedTooltipLines == null || _selectedTooltipLines.Count == 0)
+            _selectedTooltipLines = MobileItemTooltipHelper.BuildVietnameseTooltipLines(
+                item,
+                MuGame.Network?.GetCharacterState(),
+                buyPrice: null,
+                isRepairMode: _repairMode,
+                isShopItem: false);
+            if (_selectedTooltipLines.Count == 0)
                 _selectedTooltipLines = ItemUiHelper.BuildTooltipLines(item);
 
             bool isJewel = item.Definition?.IsJewel() == true;
@@ -2404,35 +2421,30 @@ namespace Client.Main.Controls.UI.Mobile
         private void DrawItemDetailPopup(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)
         {
             Rectangle pop = l.PopupRect;
-            MuClassicSkin.DrawClassicWindowFrame(sb, pixel, font, pop, Rectangle.Empty, title: null, scale, drawHeaderRibbon: false, drawShadow: true);
+            int padX = Math.Max(10, (int)MathF.Round(16f * scale));
+            int padY = Math.Max(8, (int)MathF.Round(12f * scale));
+            int btnGap = Math.Max(6, (int)MathF.Round(8f * scale));
+            int reservedBottom = l.PopupActionBtn.Height + btnGap;
+            float lineScale = Math.Clamp(18.5f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.0f);
 
-            int pad = Math.Max(12, (int)MathF.Round(22f * scale));
-            float textY = pop.Y + pad;
-            float maxY = l.PopupActionBtn.Y - pad * 0.5f;
-            float lineScale = Math.Clamp(22f * scale / MathF.Max(font.LineSpacing, 1f), 0.32f, 1.15f);
-            float lineH = font.LineSpacing * lineScale + 3f * scale;
+            MobileItemTooltipHelper.DrawTooltipCard(
+                sb, pixel, font, pop, _selectedTooltipLines, lineScale, padX, padY, reservedBottom);
 
-            for (int i = 0; i < _selectedTooltipLines.Count && textY + lineH <= maxY; i++)
-            {
-                var (text, color) = _selectedTooltipLines[i];
-                float useScale = i == 0 ? lineScale * 1.12f : lineScale;
-                Vector2 sz = font.MeasureString(text) * useScale;
-                float fitScale = sz.X > pop.Width - pad * 2 ? useScale * ((pop.Width - pad * 2) / sz.X) : useScale;
-                Vector2 pos = new(MathF.Round(pop.X + pad), MathF.Round(textY));
-                sb.DrawString(font, text, pos + Vector2.One, Color.Black * 0.85f, 0f, Vector2.Zero, fitScale, SpriteEffects.None, 0f);
-                sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, fitScale, SpriteEffects.None, 0f);
-                textY += font.LineSpacing * fitScale + 4f * scale;
-            }
-
-            if (_selectedCanUse || _selectedCanEquipToggle || _selectedIsJewel)
+            bool hasAction = _selectedCanUse || _selectedCanEquipToggle || _selectedIsJewel;
+            if (hasAction)
             {
                 bool pressed = _pressedHit.Kind == HitKind.PopupAction;
-                DrawDialogButton(sb, pixel, l.PopupActionBtn, pressed, isPrimary: true, scale);
-                DrawCenteredText(sb, font, _selectedActionLabel, l.PopupActionBtn, lineScale * 1.05f, MobileHudTheme.White);
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, l.PopupActionBtn, _selectedActionLabel, pressed, lineScale * 1.02f, enabled: true, isPrimary: false);
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, l.PopupCloseBtn, "Đóng", _pressedHit.Kind == HitKind.PopupClose, lineScale * 1.02f, enabled: true, isPrimary: false);
             }
-
-            DrawDialogButton(sb, pixel, l.PopupCloseBtn, _pressedHit.Kind == HitKind.PopupClose, isPrimary: false, scale);
-            DrawCenteredText(sb, font, "Đóng", l.PopupCloseBtn, lineScale * 1.05f, MobileHudTheme.WhiteSoft);
+            else
+            {
+                var fullBtn = new Rectangle(l.PopupActionBtn.X, l.PopupActionBtn.Y, l.PopupCloseBtn.Right - l.PopupActionBtn.X, l.PopupActionBtn.Height);
+                MobileItemTooltipHelper.DrawFlatButton(
+                    sb, pixel, font, fullBtn, "Đóng", _pressedHit.Kind == HitKind.PopupClose, lineScale * 1.02f, enabled: true, isPrimary: false);
+            }
         }
 
         private void DrawConfirmDialog(SpriteBatch sb, Texture2D pixel, SpriteFont font, in PanelLayout l, float scale)

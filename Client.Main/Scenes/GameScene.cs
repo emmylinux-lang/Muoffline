@@ -382,6 +382,7 @@ namespace Client.Main.Scenes
                 };
                 _mobileInventoryPanel.QuickSlotAssignRequested = OnMobileQuickSlotAssignedFromInventory;
                 Controls.Add(_mobileInventoryPanel);
+                NpcShopControl.Instance?.ConfigureMobileDockedMode();
 
                 _mobileHelperSettingsModal = new Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal();
                 _mobileHelperSettingsModal.SaveRequested += OnMobileHelperSettingsSaved;
@@ -2183,6 +2184,11 @@ namespace Client.Main.Scenes
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
+        public void ClearMobileInventorySelection()
+        {
+            _mobileInventoryPanel?.ClearSelection();
+        }
+
         private void OnMobileShopPressed()
         {
             SetMouseInputConsumed();
@@ -2191,7 +2197,16 @@ namespace Client.Main.Scenes
                 VaultControl.Instance.CloseWindow();
             }
 
-            NpcShopControl.Instance?.ToggleWindow();
+            if (NpcShopControl.Instance != null)
+            {
+                bool opening = !NpcShopControl.Instance.Visible;
+                NpcShopControl.Instance.ToggleWindow();
+                if (opening && _mobileInventoryPanel != null && !_mobileInventoryPanel.Visible)
+                {
+                    _mobileInventoryPanel.ShowPanel();
+                    SyncMobileInventoryVisibility();
+                }
+            }
             SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
         }
 
@@ -3448,12 +3463,8 @@ namespace Client.Main.Scenes
                     return true;
             }
 
-            if (NpcShopControl.Instance != null && NpcShopControl.Instance.Visible)
-            {
-                Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(screenPoint);
-                if (NpcShopControl.Instance.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
-                    return true;
-            }
+            if (NpcShopControl.Instance != null && NpcShopControl.Instance.Visible && NpcShopControl.Instance.ContainsScreenPoint(screenPoint))
+                return true;
 
             if (_moveCommandWindow != null && _moveCommandWindow.Visible)
             {
