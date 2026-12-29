@@ -46,6 +46,7 @@ namespace Client.Main.Controls.UI.Mobile
         }
 
         private static Texture2D _cachedBaseTexture;
+        private static Texture2D _cachedActiveGlowTexture;
         private static Texture2D _cachedKnobTexture;
         private static GraphicsDevice _cachedGraphicsDevice;
 
@@ -54,6 +55,7 @@ namespace Client.Main.Controls.UI.Mobile
         private bool _prevMouseLeftDown;
         private Vector2 _knobOffset;
         private bool _lastTouchStartedInside;
+        private float _activeGlowBlend;
 
         // Temporary debug overlay state
         private int _debugTouchCount;
@@ -358,10 +360,16 @@ namespace Client.Main.Controls.UI.Mobile
             if (!Visible || !IsSupportedPlatform)
                 return;
 
+            float dt = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+            float targetGlow = IsActive ? 1f : 0f;
+            float glowSpeed = IsActive ? 22f : 8f;
+            _activeGlowBlend = MathHelper.Lerp(_activeGlowBlend, targetGlow, Math.Clamp(glowSpeed * dt, 0f, 1f));
+            if (MathF.Abs(_activeGlowBlend - targetGlow) < 0.005f)
+                _activeGlowBlend = targetGlow;
+
             // Smoothly ease knob back to center when released.
             if (!IsActive && _knobOffset.LengthSquared() > 0.01f)
             {
-                float dt = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
                 float lerp = Math.Clamp(16f * dt, 0f, 1f);
                 _knobOffset = Vector2.Lerp(_knobOffset, Vector2.Zero, lerp);
                 if (_knobOffset.LengthSquared() <= 0.25f)
@@ -408,7 +416,10 @@ namespace Client.Main.Controls.UI.Mobile
                 Math.Max(1, (int)MathF.Round(knobDiameter)),
                 Math.Max(1, (int)MathF.Round(knobDiameter)));
 
-            bool active = IsActive;
+            // Nearly transparent when idle so the world shows through; bright & glowing on all 4 sides when used.
+            float g = _activeGlowBlend;
+            float baseAlpha = MathHelper.Lerp(0.32f, 1.0f, g);
+            float knobAlpha = MathHelper.Lerp(0.36f, 1.0f, g);
 
             // Always draw joystick with LinearClamp + mipmaps in native actual pixels so rings and chevrons stay razor-sharp.
             using (new SpriteBatchScope(
@@ -421,8 +432,15 @@ namespace Client.Main.Controls.UI.Mobile
                 null,
                 UiScaler.GetNativeUiTransform(GraphicsDevice)))
             {
-                sb.Draw(_cachedBaseTexture, baseRect, Color.White);
-                sb.Draw(_cachedKnobTexture, knobRect, Color.White * (active ? 1.0f : 0.96f));
+                if (g > 0.01f && _cachedActiveGlowTexture != null)
+                {
+                    int pad = Math.Max(4, (int)MathF.Round(baseDiameter * 0.04f));
+                    var glowRect = new Rectangle(baseRect.X - pad, baseRect.Y - pad, baseRect.Width + pad * 2, baseRect.Height + pad * 2);
+                    sb.Draw(_cachedActiveGlowTexture, glowRect, Color.White * g);
+                }
+
+                sb.Draw(_cachedBaseTexture, baseRect, Color.White * baseAlpha);
+                sb.Draw(_cachedKnobTexture, knobRect, Color.White * knobAlpha);
             }
         }
 
@@ -430,17 +448,73 @@ namespace Client.Main.Controls.UI.Mobile
         {
             if (_cachedGraphicsDevice == device &&
                 _cachedBaseTexture != null && !_cachedBaseTexture.IsDisposed &&
+                _cachedActiveGlowTexture != null && !_cachedActiveGlowTexture.IsDisposed &&
                 _cachedKnobTexture != null && !_cachedKnobTexture.IsDisposed)
             {
                 return;
             }
 
             _cachedBaseTexture?.Dispose();
+            _cachedActiveGlowTexture?.Dispose();
             _cachedKnobTexture?.Dispose();
 
             _cachedBaseTexture = CreateBaseTexture(device, BaseTextureSize);
+            _cachedActiveGlowTexture = CreateActiveGlowTexture(device, BaseTextureSize);
             _cachedKnobTexture = CreateKnobTexture(device, KnobTextureSize);
             _cachedGraphicsDevice = device;
+        }
+
+        private static Texture2D CreateActiveGlowTexture(GraphicsDevice device, int size)
+        {
+            var pixels = new Color[size * size];
+            float half = (size - 1) * 0.5f;
+            float ringR = half * 0.92f;
+            float haloSpan = size * 0.075f;
+            const float glowR = 255f;
+            const float glowG = 236f;
+            const float glowB = 165f;
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - half;
+                    float dy = y - half;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    if (dist > half)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    // Soft bright halo around all 4 sides of the circular border
+                    float dRing = MathF.Abs(dist - ringR);
+                    float ringHalo = Math.Clamp(1f - dRing / haloSpan, 0f, 1f);
+                    ringHalo *= ringHalo;
+
+                    // Crisp glowing 4-way chevrons
+                    float normX = dx / ringR;
+                    float normY = dy / ringR;
+                    float dChev = GetChevronDistance(normX, normY);
+                    float chevHalo = Math.Clamp(1f - dChev / 0.095f, 0f, 1f);
+                    chevHalo = chevHalo * chevHalo * 0.95f;
+
+                    float a = Math.Clamp(MathF.Max(ringHalo * 0.85f, chevHalo), 0f, 1f);
+                    if (a <= 0.002f)
+                    {
+                        pixels[y * size + x] = Color.Transparent;
+                        continue;
+                    }
+
+                    pixels[y * size + x] = new Color(
+                        (byte)Math.Clamp(MathF.Round(glowR * a), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(glowG * a), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(glowB * a), 0f, 255f),
+                        (byte)Math.Clamp(MathF.Round(a * 255f), 0f, 255f));
+                }
+            }
+
+            return MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
         }
 
         private static float DistanceToSegment(float px, float py, float ax, float ay, float bx, float by)

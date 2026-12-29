@@ -26,29 +26,32 @@ namespace Client.Main.Controls.UI.Game.Hud
         private const float MIN_VISIBLE_FILL_ACTUAL_PX = 8f;
 
         // Dark EXP bar palette (10 equal segments) with bright green fill matching reference.
-        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 16, 10, 240);
+        private static readonly Color TrackColor = Color.FromNonPremultiplied(8, 14, 12, 240);
         private static readonly Color TopBorderColor = Color.FromNonPremultiplied(0, 0, 0, 245);
-        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(92, 180, 102, 130);
-        private static readonly Color FillTopColor = Color.FromNonPremultiplied(84, 232, 96, 255);
-        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(28, 152, 48, 255);
-        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(178, 255, 186, 200);
-        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(222, 255, 228, 240);
+        private static readonly Color SubtleRimColor = Color.FromNonPremultiplied(255, 255, 255, 34);
+        private static readonly Color FillTopColor = Color.FromNonPremultiplied(88, 236, 98, 255);
+        private static readonly Color FillBottomColor = Color.FromNonPremultiplied(32, 162, 52, 255);
+        private static readonly Color FillHighlightColor = Color.FromNonPremultiplied(186, 255, 192, 210);
+        private static readonly Color FillEdgeGlow = Color.FromNonPremultiplied(228, 255, 232, 245);
         private static readonly Color TickDark = Color.FromNonPremultiplied(0, 0, 0, 225);
-        private static readonly Color TickLight = Color.FromNonPremultiplied(255, 255, 255, 42);
+        private static readonly Color TickLight = Color.FromNonPremultiplied(255, 255, 255, 48);
 
         // Info strip text & icon colors from MobileHudTheme.
         private static Color TextGold => MobileHudTheme.GoldText;
         private static Color TextMuted => MobileHudTheme.MutedGray;
         private static readonly Color TextShadow = Color.FromNonPremultiplied(0, 0, 0, 225);
-        private static readonly Color FpsGoodColor = Color.Yellow;
+        private static Color FpsGoodColor => MobileHudTheme.StatusGood;
+        private static Color FpsWarnColor => Color.Yellow;
         private static Color GoodColor => MobileHudTheme.StatusGood;
-        private static Color WarnColor => MobileHudTheme.StatusWarn;
+        private static Color WarnColor => Color.Yellow;
         private static Color BadColor => MobileHudTheme.StatusBad;
         private static Color OfflineIconColor => MobileHudTheme.StatusOfflineIcon;
 
         private static Texture2D? _cachedWifiTexture;
         private static Texture2D? _cachedBatteryTexture;
         private static GraphicsDevice? _cachedGraphicsDevice;
+        private static long _lastNetPollTick;
+        private static bool _lastNetAvailable = true;
 
         private readonly CharacterState _characterState;
         private float _displayRatio;
@@ -463,14 +466,30 @@ namespace Client.Main.Controls.UI.Game.Hud
                         var chatV = MobileHudControl.ComputeMobileChatLayout(viewSize);
                         Rectangle pChat = UiScaler.ToActual(new Rectangle(chatV.X, chatV.BottomY - 10, chatV.Width, 10));
 
-                        float pStripH = MathF.Max(18f, MobileHudMetrics.BottomInfoStripRefHeight * scaleRef);
+                        float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+                        float pStripH = MathF.Max(22f, MobileHudMetrics.BottomInfoStripRefHeight * scaleRef * MathHelper.Lerp(0.88f, 1.24f, (hudFontMul - 0.75f) / 0.65f));
                         float pStripTop = pBar.Y - pStripH;
-                        float pScale = Math.Clamp((pStripH * 0.70f) / MathF.Max(_zeroTextHeight, 1f), 0.32f, 1.55f);
+                        float pScale = Math.Clamp((pStripH * 0.76f) / MathF.Max(_zeroTextHeight, 1f), 0.36f, 1.85f);
                         float edgePad = MathF.Round(18f * scaleRef);
-                        float chatGap = MathF.Round(12f * scaleRef);
-                        float boldOff = MathF.Max(0.55f, 0.7f * scaleRef);
+                        float chatGap = MathF.Round(14f * scaleRef);
+                        float boldOff = MathF.Max(0.6f, 0.75f * scaleRef);
 
-                        // Far left: EXP ("0 / 100") compact bold gold.
+                        // Poll device network availability at most once every 3s (zero per-frame allocs).
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - _lastNetPollTick >= 3000)
+                        {
+                            _lastNetPollTick = nowTick;
+                            try
+                            {
+                                _lastNetAvailable = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable();
+                            }
+                            catch
+                            {
+                                _lastNetAvailable = true;
+                            }
+                        }
+
+                        // Far left: EXP ("0 / 100") bold gold.
                         Vector2 expSize = _expTextSize * pScale;
                         Vector2 expPos = new(MathF.Round(edgePad), MathF.Round(pStripTop + (pStripH - expSize.Y) * 0.5f));
                         DrawShadowedText(sb, font, _expText, expPos, TextGold, pScale, Alpha);
@@ -486,7 +505,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                         float fpsY = MathF.Round(pStripTop + (pStripH - (showFps ? fpsSize.Y : pingSize.Y)) * 0.5f);
                         if (showFps)
                         {
-                            Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? WarnColor : BadColor;
+                            Color fpsColor = _lastFps >= 50 ? FpsGoodColor : _lastFps >= 30 ? FpsWarnColor : BadColor;
                             DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX, fpsY), fpsColor, pScale, Alpha);
                             DrawShadowedText(sb, font, _fpsText, new Vector2(fpsX + boldOff, fpsY), fpsColor, pScale, Alpha);
                             DrawShadowedText(sb, font, SepText, new Vector2(MathF.Round(fpsX + fpsSize.X), fpsY), TextMuted, pScale, Alpha);
@@ -500,7 +519,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                             DrawShadowedText(sb, font, _pingText, new Vector2(fpsX + boldOff, fpsY), TextGold, pScale, Alpha);
                         }
 
-                        // Far right: "S10 | Lv 1 | 0.0%" compact bold gold.
+                        // Far right: "Offline | Lv 400 | 0.9%" synchronized height & baseline with FPS/WiFi/Battery.
                         Vector2 rightSize = _rightStatusTextSize * pScale;
                         Vector2 rightPos = new(
                             MathF.Round(MathF.Max(0f, UiScaler.ActualSize.X - edgePad - rightSize.X)),
@@ -509,18 +528,30 @@ namespace Client.Main.Controls.UI.Game.Hud
                         DrawShadowedText(sb, font, _rightStatusText, rightPos + new Vector2(boldOff, 0f), TextGold, pScale, Alpha);
 
                         // Left-aligned directly against RIGHT edge of chat box: WiFi | Battery %.
-                        int iconSz = Math.Max(14, (int)MathF.Round(pStripH * 0.84f));
-                        int sepGap = Math.Max(4, (int)MathF.Round(6f * scaleRef));
-                        int divW = Math.Max(1, (int)MathF.Round(1.5f * scaleRef));
-                        int divH = Math.Max(8, (int)MathF.Round(iconSz * 0.76f));
+                        int iconSz = Math.Max(18, (int)MathF.Round(pStripH * 0.88f));
+                        int sepGap = Math.Max(5, (int)MathF.Round(7f * scaleRef));
+                        int divW = Math.Max(2, (int)MathF.Round(1.8f * scaleRef));
+                        int divH = Math.Max(10, (int)MathF.Round(iconSz * 0.78f));
                         int iconsX = (int)MathF.Round(pChat.Right + chatGap);
                         int iconsY = (int)MathF.Round(pStripTop + (pStripH - iconSz) * 0.5f);
 
-                        Color wifiTint = !_pingMs.HasValue
-                            ? GoodColor
-                            : _pingMs.Value < 120
+                        // Real-time WiFi/network signal color (Green: strong/connected, Yellow: fair ping, Red: high ping/disconnected).
+                        Color wifiTint = !_lastNetAvailable
+                            ? BadColor
+                            : !_pingMs.HasValue
                                 ? GoodColor
-                                : _pingMs.Value < 250
+                                : _pingMs.Value < 120
+                                    ? GoodColor
+                                    : _pingMs.Value < 250
+                                        ? WarnColor
+                                        : BadColor;
+
+                        // Real-time Battery level color (Green >= 50%, Yellow 20..49%, Red < 20%, Gray unknown).
+                        Color batteryTint = _lastBatteryKey < 0
+                            ? OfflineIconColor
+                            : _lastBatteryKey >= 50
+                                ? GoodColor
+                                : _lastBatteryKey >= 20
                                     ? WarnColor
                                     : BadColor;
 
@@ -529,11 +560,11 @@ namespace Client.Main.Controls.UI.Game.Hud
 
                         int divX = iconsX + iconSz + sepGap;
                         int divY = (int)MathF.Round(pStripTop + (pStripH - divH) * 0.5f);
-                        sb.Draw(pixel, new Rectangle(divX, divY, divW, divH), GoodColor * (0.75f * Alpha));
+                        sb.Draw(pixel, new Rectangle(divX, divY, divW, divH), TextMuted * (0.75f * Alpha));
 
                         int battX = divX + divW + sepGap;
                         if (_cachedBatteryTexture != null)
-                            sb.Draw(_cachedBatteryTexture, new Rectangle(battX, iconsY, iconSz, iconSz), GoodColor * Alpha);
+                            sb.Draw(_cachedBatteryTexture, new Rectangle(battX, iconsY, iconSz, iconSz), batteryTint * Alpha);
 
                         if (!string.IsNullOrEmpty(_batteryText))
                         {
@@ -541,8 +572,8 @@ namespace Client.Main.Controls.UI.Game.Hud
                             Vector2 battPos = new(
                                 MathF.Round(battX + iconSz + sepGap),
                                 MathF.Round(pStripTop + (pStripH - battTextSize.Y) * 0.5f));
-                            DrawShadowedText(sb, font, _batteryText, battPos, GoodColor, pScale, Alpha);
-                            DrawShadowedText(sb, font, _batteryText, battPos + new Vector2(boldOff, 0f), GoodColor, pScale, Alpha);
+                            DrawShadowedText(sb, font, _batteryText, battPos, batteryTint, pScale, Alpha);
+                            DrawShadowedText(sb, font, _batteryText, battPos + new Vector2(boldOff, 0f), batteryTint, pScale, Alpha);
                         }
                     }
                 }

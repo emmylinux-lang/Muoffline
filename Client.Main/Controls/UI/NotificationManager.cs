@@ -26,7 +26,7 @@ namespace Client.Main.Controls.UI
             Visible = true;
             Interactive = false;
 
-            _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.75f);
+            _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
         }
 
         // ────────────────────────── Public API ──────────────────────────
@@ -57,7 +57,7 @@ namespace Client.Main.Controls.UI
 
             lock (_sync)
             {
-                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.75f);
+                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
 
                 FloatingText existing = null;
                 for (int i = _active.Count - 1; i >= 0; i--)
@@ -109,6 +109,7 @@ namespace Client.Main.Controls.UI
 
             lock (_sync)
             {
+                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
                 var note = new FloatingText(text, color, _spawnCenter, creationTime);
                 _active.Insert(0, note);
 

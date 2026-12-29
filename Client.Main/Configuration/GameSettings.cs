@@ -33,6 +33,10 @@ namespace Client.Main.Configuration
         public const int MaxChatFontPercent = 150;
         public const int ChatFontStepPercent = 5;
 
+        public const int MinHudFontPercent = 75;
+        public const int MaxHudFontPercent = 140;
+        public const int HudFontStepPercent = 5;
+
         public const int MinSoundEffectsLevel = 0;
         public const int MaxSoundEffectsLevel = 10;
 
@@ -65,6 +69,7 @@ namespace Client.Main.Configuration
         public int QuickSlotScalePercent { get; set; } = 100;
         public int QuickSlotCount { get; set; } = 4;
         public int ChatFontSizePercent { get; set; } = 100;
+        public int HudFontSizePercent { get; set; } = 100;
 
         // ─── Audio / Âm thanh tab ────────────────────────────────────
         public bool SoundEffectsEnabled { get; set; } = true;
@@ -101,6 +106,7 @@ namespace Client.Main.Configuration
                 QuickSlotScalePercent = QuickSlotScalePercent,
                 QuickSlotCount = QuickSlotCount,
                 ChatFontSizePercent = ChatFontSizePercent,
+                HudFontSizePercent = HudFontSizePercent,
                 SoundEffectsEnabled = SoundEffectsEnabled,
                 SoundEffectsVolumeLevel = SoundEffectsVolumeLevel,
                 BackgroundMusicEnabled = BackgroundMusicEnabled,
@@ -124,6 +130,7 @@ namespace Client.Main.Configuration
             QuickSlotScalePercent = SnapClamp(QuickSlotScalePercent, MinHudScalePercent, MaxHudScalePercent, HudScaleStepPercent);
             QuickSlotCount = Math.Clamp(QuickSlotCount, MinQuickSlotCount, MaxQuickSlotCount);
             ChatFontSizePercent = SnapClamp(ChatFontSizePercent, MinChatFontPercent, MaxChatFontPercent, ChatFontStepPercent);
+            HudFontSizePercent = SnapClamp(HudFontSizePercent, MinHudFontPercent, MaxHudFontPercent, HudFontStepPercent);
 
             SoundEffectsVolumeLevel = Math.Clamp(SoundEffectsVolumeLevel, MinSoundEffectsLevel, MaxSoundEffectsLevel);
             BackgroundMusicVolumePercent = SnapClamp(BackgroundMusicVolumePercent, MinMusicVolumePercent, MaxMusicVolumePercent, MusicVolumeStepPercent);

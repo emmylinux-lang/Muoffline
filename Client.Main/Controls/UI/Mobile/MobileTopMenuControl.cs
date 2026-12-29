@@ -571,12 +571,14 @@ namespace Client.Main.Controls.UI.Mobile
             float botRowH = innerH * 0.50f;
             float botRowY = helperMain.Y + padTop + innerH - botRowH;
 
+            float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+
             if (font != null)
             {
                 const string tag = "Helper";
                 Vector2 tagRaw = MeasureLabelCached(font, tag);
-                float tagScale = MathF.Min(topRowH / MathF.Max(tagRaw.Y, 1f), innerW / MathF.Max(tagRaw.X, 1f));
-                tagScale = Math.Clamp(tagScale, 0.12f, 1.25f);
+                float tagScale = MathF.Min((topRowH * hudFontMul) / MathF.Max(tagRaw.Y, 1f), innerW / MathF.Max(tagRaw.X, 1f));
+                tagScale = Math.Clamp(tagScale, 0.12f, 1.35f);
                 Vector2 tagSize = tagRaw * tagScale;
                 Vector2 tagPos = new(
                     MathF.Round(helperMain.X + (helperMain.Width - tagSize.X) * 0.5f),
@@ -592,9 +594,9 @@ namespace Client.Main.Controls.UI.Mobile
             {
                 Vector2 lvRaw = MeasureLabelCached(font, _helperLevelText);
                 float maxLvW = MathF.Max(8f, innerW - (_cachedPlayIcon != null ? playSize + gapPlayLv : 0f));
-                float maxLvH = MathF.Max(8f, botRowH * 0.86f);
-                float lvScale = MathF.Min(maxLvW / MathF.Max(lvRaw.X, 1f), maxLvH / MathF.Max(lvRaw.Y, 1f));
-                lvScale = Math.Clamp(lvScale, 0.10f, 1.15f);
+                float maxLvH = MathF.Max(8f, botRowH * 0.90f);
+                float lvScale = MathF.Min(maxLvW / MathF.Max(lvRaw.X, 1f), MathF.Min((maxLvH * hudFontMul) / MathF.Max(lvRaw.Y, 1f), maxLvH / MathF.Max(lvRaw.Y, 1f)));
+                lvScale = Math.Clamp(lvScale, 0.10f, 1.25f);
                 Vector2 lvSize = lvRaw * lvScale;
 
                 float totalRowW = (_cachedPlayIcon != null ? playSize + gapPlayLv : 0f) + lvSize.X;
@@ -650,15 +652,17 @@ namespace Client.Main.Controls.UI.Mobile
             int iconZoneH = Math.Max(18, (int)MathF.Round(sampleRect.Height * 0.58f));
             float labelZoneH = MathF.Max(14f, sampleRect.Height - iconZoneH - bottomPad);
 
+            float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+
             // Compute ONE shared uniform compact font scale across all 5 labels so "Cửa\nhàng"
             // fits comfortably on 2 lines without clipping or crowding the icon.
             float sharedScale = 0.5f;
             float lineStepFactor = 0.88f;
             if (font != null)
             {
-                float maxSingleW = MathF.Max(12f, sampleRect.Width - MathF.Max(6f, sampleRect.Width * 0.12f));
-                float maxTwoLineH = MathF.Max(12f, labelZoneH * 0.96f);
-                sharedScale = MathF.Min(1.25f, (sampleRect.Height * 0.18f) / MathF.Max(font.LineSpacing, 1f));
+                float maxSingleW = MathF.Max(12f, sampleRect.Width - MathF.Max(6f, sampleRect.Width * 0.08f));
+                float maxTwoLineH = MathF.Max(12f, labelZoneH * 1.0f);
+                sharedScale = MathF.Min(1.45f, ((sampleRect.Height * 0.18f) * hudFontMul) / MathF.Max(font.LineSpacing, 1f));
 
                 for (int i = 0; i < MenuButtonCount; i++)
                 {
@@ -1260,15 +1264,15 @@ namespace Client.Main.Controls.UI.Mobile
                     float nx = (x - half) / half;
                     float ny = (y - half) / half;
 
-                    // 3x3 bold solid filled rounded squares occupying ~80% of canvas.
+                    // 3x2 bold solid filled rounded squares (6 squares total).
                     float d = float.MaxValue;
-                    for (int row = -1; row <= 1; row++)
+                    for (int row = 0; row < 2; row++)
                     {
-                        float cy = row * 0.58f;
+                        float cy = row == 0 ? -0.34f : 0.34f;
                         for (int col = -1; col <= 1; col++)
                         {
-                            float cx = col * 0.58f;
-                            float cell = SdRoundedBox(nx - cx, ny - cy, 0.215f, 0.215f, 0.055f);
+                            float cx = col * 0.60f;
+                            float cell = SdRoundedBox(nx - cx, ny - cy, 0.225f, 0.225f, 0.055f);
                             d = MathF.Min(d, cell);
                         }
                     }

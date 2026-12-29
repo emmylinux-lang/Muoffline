@@ -39,6 +39,9 @@ namespace Client.Main.Controls.UI
         private const float JUMP_PIXELS = -25f;  // Jump offset (negative = upward)
         private const float FONT_SCALE = 0.6f;  // Scale relative to original font size
 
+        private static float EffectiveFontScale =>
+            FONT_SCALE * Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+
         // ─────────────────────────── Constructors ───────────────────────────
         public FloatingText(string text, Color color, Vector2 spawnCenter, float creationTime)
             : this(text, color, spawnCenter, creationTime, LIFETIME_SECONDS, key: null)
@@ -57,7 +60,7 @@ namespace Client.Main.Controls.UI
             CreationTime = creationTime;
 
             _rawSize = _font.MeasureString(Text);
-            ControlSize = (_rawSize * FONT_SCALE).ToPoint();
+            ControlSize = (_rawSize * EffectiveFontScale).ToPoint();
             ViewSize = ControlSize;
 
             _center = spawnCenter;
@@ -80,7 +83,7 @@ namespace Client.Main.Controls.UI
             _jumpsDone = 0;
             _alpha = 1f;
             _rawSize = _font.MeasureString(Text);
-            ControlSize = (_rawSize * FONT_SCALE).ToPoint();
+            ControlSize = (_rawSize * EffectiveFontScale).ToPoint();
             ViewSize = ControlSize;
             UpdatePosition();
             Visible = true;
@@ -110,7 +113,7 @@ namespace Client.Main.Controls.UI
             Y = (int)(_center.Y - ControlSize.Y * 0.5f);
         }
 
-        public float ScaledHeight => _rawSize.Y * FONT_SCALE;
+        public float ScaledHeight => _rawSize.Y * EffectiveFontScale;
 
         // ─────────────────────────── Overrides ───────────────────────────
         public override void Update(GameTime gameTime)
@@ -178,9 +181,10 @@ namespace Client.Main.Controls.UI
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
 
+            float scale = EffectiveFontScale;
             Vector2 drawPos = new Vector2(
-                _center.X - _rawSize.X * FONT_SCALE * 0.5f,
-                _center.Y - _rawSize.Y * FONT_SCALE * 0.5f);
+                _center.X - _rawSize.X * scale * 0.5f,
+                _center.Y - _rawSize.Y * scale * 0.5f);
 
             spriteBatch.DrawString(
                 _font,
@@ -189,7 +193,7 @@ namespace Client.Main.Controls.UI
                 TextColor * _alpha,
                 0f,
                 Vector2.Zero,
-                FONT_SCALE,
+                scale,
                 SpriteEffects.None,
                 0f);
         }

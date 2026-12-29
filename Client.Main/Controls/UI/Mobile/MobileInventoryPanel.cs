@@ -1966,7 +1966,8 @@ namespace Client.Main.Controls.UI.Mobile
             // 3. Status message strip (or divider bar when idle)
             if (!string.IsNullOrEmpty(_statusMessage) && font != null)
             {
-                float sScale = Math.Clamp(19f * scale / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.1f);
+                float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+                float sScale = Math.Clamp(19f * scale * hudFontMul / MathF.Max(font.LineSpacing, 1f), 0.26f, 1.35f);
                 Vector2 sSize = font.MeasureString(_statusMessage) * sScale;
                 if (sSize.X > l.StatusRect.Width)
                     sScale *= l.StatusRect.Width / sSize.X;

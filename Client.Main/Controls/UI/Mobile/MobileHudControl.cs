@@ -1743,7 +1743,10 @@ using Client.Main.Helpers;
             SpriteFont font = GraphicsManager.Instance.Font;
             Texture2D pixel = GraphicsManager.Instance.Pixel;
 
-            // Left quick-slot bar
+            bool joystickActive = _joystick?.IsActive == true;
+            float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
+
+            // Left quick-slot bar (translucent when idle; brightens & glows when pressed or while using joystick)
             for (int i = 0; i < 4; i++)
             {
                 Rectangle vSlotRect = layout.GetQuickSlot(i);
@@ -1758,6 +1761,9 @@ using Client.Main.Helpers;
                     side,
                     side);
                 bool quickPressed = _activeQuickTouchIds[i] != null;
+                bool lit = quickPressed || joystickActive || HighlightQuickSlotIndex == i;
+                float frameAlpha = lit ? 1.0f : 0.34f;
+                float contentAlpha = lit ? 1.0f : 0.56f;
 
                 QuickSlotIconType iconType = _quickSlotIcons[i];
                 bool isRealItemSlot = iconType == QuickSlotIconType.HealthPotion || iconType == QuickSlotIconType.ManaPotion;
@@ -1765,8 +1771,16 @@ using Client.Main.Helpers;
                 int count = _quickSlotCounts[i];
                 Color borderColor = HighlightQuickSlotIndex == i
                     ? new Color(110, 240, 145)
-                    : GetQuickSlotBorderColor(iconType, count);
+                    : (lit && joystickActive && !quickPressed ? new Color(255, 236, 170) : GetQuickSlotBorderColor(iconType, count));
                 Color fillTint = quickPressed ? new Color(220, 220, 220) : Color.White;
+
+                if (lit && pixel != null)
+                {
+                    // Soft glow around all 4 edges when active / joystick engaged
+                    var outerGlow = rect;
+                    outerGlow.Inflate(Math.Max(2, (int)MathF.Round(3f * scaleRef)), Math.Max(2, (int)MathF.Round(3f * scaleRef)));
+                    UiDrawHelper.DrawBorder(sb, outerGlow, new Color(255, 236, 165) * 0.55f, Math.Max(2, (int)MathF.Round(2f * scaleRef)));
+                }
 
                 bool modern = OrnateHudSkin.IsModernEnabled;
                 if (modern)
@@ -1778,13 +1792,13 @@ using Client.Main.Helpers;
                 }
                 else if (_cachedSlotFillTexture != null && _cachedSlotBorderTexture != null)
                 {
-                    sb.Draw(_cachedSlotFillTexture, rect, fillTint);
-                    sb.Draw(_cachedSlotBorderTexture, rect, borderColor);
+                    sb.Draw(_cachedSlotFillTexture, rect, fillTint * frameAlpha);
+                    sb.Draw(_cachedSlotBorderTexture, rect, borderColor * frameAlpha);
                 }
                 else if (pixel != null)
                 {
-                    sb.Draw(pixel, rect, quickPressed ? BtnFillPressed : Color.Black * (140f / 255f));
-                    UiDrawHelper.DrawBorder(sb, rect, borderColor, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
+                    sb.Draw(pixel, rect, (quickPressed ? BtnFillPressed : Color.Black * (140f / 255f)) * frameAlpha);
+                    UiDrawHelper.DrawBorder(sb, rect, borderColor * frameAlpha, Math.Max(2, (int)MathF.Round(4f * scaleRef)));
                 }
 
                 if (count > 0 && (itemIcon != null || isRealItemSlot))
@@ -1807,26 +1821,26 @@ using Client.Main.Helpers;
                                 iconRect.Y + (iconRect.Height - dh) / 2,
                                 dw,
                                 dh);
-                            sb.Draw(itemIcon, fittedRect, Color.White);
+                            sb.Draw(itemIcon, fittedRect, Color.White * contentAlpha);
                         }
                         else
                         {
-                            sb.Draw(itemIcon, iconRect, Color.White);
+                            sb.Draw(itemIcon, iconRect, Color.White * contentAlpha);
                         }
                     }
 
                     if (font != null)
                     {
                         string countText = _quickSlotCountTexts[i];
-                        float countScale = Math.Clamp((rect.Height * 0.28f) / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.15f);
+                        float countScale = Math.Clamp(((rect.Height * 0.28f) * hudFontMul) / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.35f);
                         Vector2 countSize = MeasureLabelCached(font, countText) * countScale;
-                        float padX = MathF.Max(6f, rect.Width * 0.10f);
-                        float padY = MathF.Max(5f, rect.Height * 0.08f);
+                        float padX = MathF.Max(5f, rect.Width * 0.10f);
+                        float padY = MathF.Max(4f, rect.Height * 0.08f);
                         Vector2 countPos = new Vector2(
                             MathF.Round(rect.Right - countSize.X - padX),
                             MathF.Round(rect.Bottom - countSize.Y - padY));
-                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * 0.95f, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
-                        sb.DrawString(font, countText, countPos, IconColorPressed, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos + new Vector2(1f, 1f), Color.Black * (0.95f * contentAlpha), 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, countText, countPos, IconColorPressed * contentAlpha, 0f, Vector2.Zero, countScale, SpriteEffects.None, 0f);
                     }
                 }
                 else if (font != null)
@@ -1835,19 +1849,19 @@ using Client.Main.Helpers;
                     if (string.IsNullOrEmpty(qLabel))
                     {
                         const string plusLabel = "+";
-                        float plusScale = Math.Clamp((rect.Height * 0.42f) / MathF.Max(font.LineSpacing, 1f), 0.35f, 1.5f);
+                        float plusScale = Math.Clamp(((rect.Height * 0.42f) * hudFontMul) / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.65f);
                         Vector2 textSize = MeasureLabelCached(font, plusLabel) * plusScale;
                         Vector2 textPos = new Vector2(
                             MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
                             MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f - 1f * scaleRef));
-                        sb.DrawString(font, plusLabel, textPos, PlusLabelColor, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, plusLabel, textPos, PlusLabelColor * contentAlpha, 0f, Vector2.Zero, plusScale, SpriteEffects.None, 0f);
                     }
                     else
                     {
                         Vector2 rawSize = MeasureLabelCached(font, qLabel);
                         float maxW = rect.Width - 10f * scaleRef;
                         float maxH = rect.Height - 10f * scaleRef;
-                        float pref = Math.Clamp((rect.Height * 0.30f) / MathF.Max(font.LineSpacing, 1f), 0.30f, 1.15f);
+                        float pref = Math.Clamp(((rect.Height * 0.30f) * hudFontMul) / MathF.Max(font.LineSpacing, 1f), 0.28f, 1.35f);
                         float labelScale = MathF.Min(
                             pref,
                             MathF.Min(maxW / MathF.Max(rawSize.X, 1f), maxH / MathF.Max(rawSize.Y, 1f)));
@@ -1855,7 +1869,7 @@ using Client.Main.Helpers;
                         Vector2 textPos = new Vector2(
                             MathF.Round(rect.X + (rect.Width - textSize.X) * 0.5f),
                             MathF.Round(rect.Y + (rect.Height - textSize.Y) * 0.5f));
-                        sb.DrawString(font, qLabel, textPos, IconColorNormal, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                        sb.DrawString(font, qLabel, textPos, IconColorNormal * contentAlpha, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
                     }
                 }
             }
@@ -1873,7 +1887,7 @@ using Client.Main.Helpers;
 
             // Large ATK button (d128 at 2481,964 on 2778x1284)
             float atkRawHeight = font != null ? MathF.Max(MeasureLabelCached(font, "ATK").Y, 1f) : 1f;
-            float atkLabelScale = (MobileHudMetrics.AtkLabelRefHeight * scaleRef) / atkRawHeight;
+            float atkLabelScale = (MobileHudMetrics.AtkLabelRefHeight * scaleRef * hudFontMul) / atkRawHeight;
             Color atkBorder = _isAttacking ? BtnBorderPressed : (modernHud ? OrnateHudSkin.GoldRim : BtnBorderGray);
             DrawRoundButton(sb, in atkBtn, _isAttacking ? BtnFillPressed : (modernHud ? OrnateHudSkin.PanelTint : BtnFillAtkNormal), atkBorder, useThickRing: true);
             DrawCenteredLabel(sb, font, in atkBtn, "ATK", _isAttacking ? Color.White : (modernHud ? MobileHudTheme.GoldTextActive : IconColorNormal), atkLabelScale);
@@ -1926,7 +1940,7 @@ using Client.Main.Helpers;
                 else
                 {
                     string fallback = string.IsNullOrEmpty(slotState.FallbackLabel) ? $"#{slotState.SkillId}" : slotState.FallbackLabel;
-                    DrawCenteredLabel(sb, font, in skBtn, fallback, isUsable ? IconColorNormal : MobileHudTheme.MutedGray, (skBtn.RadiusY * 0.50f) / lineH);
+                    DrawCenteredLabel(sb, font, in skBtn, fallback, isUsable ? IconColorNormal : MobileHudTheme.MutedGray, (skBtn.RadiusY * 0.50f * hudFontMul) / lineH);
                 }
 
                 if (isOnCooldown)
@@ -1939,7 +1953,7 @@ using Client.Main.Helpers;
                         string cdText = slotState.CooldownRemaining >= 1f
                             ? $"{slotState.CooldownRemaining:F1}s"
                             : $"{slotState.CooldownRemaining:F1}";
-                        DrawCenteredLabel(sb, font, in skBtn, cdText, MobileHudTheme.GoldTextActive, (skBtn.RadiusY * 0.52f) / lineH);
+                        DrawCenteredLabel(sb, font, in skBtn, cdText, MobileHudTheme.GoldTextActive, (skBtn.RadiusY * 0.52f * hudFontMul) / lineH);
                     }
                 }
             }
@@ -1971,7 +1985,7 @@ using Client.Main.Helpers;
             bool pageActive = _activePageTouchId != null;
             float pageLineH = font != null ? MathF.Max(font.LineSpacing, 1f) : 20f;
             DrawRoundButton(sb, in pageBtn, pageActive ? BtnFillPressed : (modernHud ? OrnateHudSkin.PanelTint : BtnFillNormal), pageActive ? BtnBorderPressed : (modernHud ? OrnateHudSkin.GoldDim : BtnBorderGray), useThickRing: false);
-            DrawCenteredLabel(sb, font, in pageBtn, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : (modernHud ? MobileHudTheme.GoldText : IconColorNormal), (pageBtn.RadiusY * 0.62f) / pageLineH);
+            DrawCenteredLabel(sb, font, in pageBtn, _skillPageIndex == 0 ? "1/2" : "2/2", pageActive ? IconColorPressed : (modernHud ? MobileHudTheme.GoldText : IconColorNormal), (pageBtn.RadiusY * 0.62f * hudFontMul) / pageLineH);
 
             // Target lock button (d91 at 2638,1119 on 2778x1284): NO dark disc behind crosshair icon.
             // Subtle drop shadow keeps it crisp over bright terrain; active state shows a glowing ring only.

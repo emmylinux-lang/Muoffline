@@ -39,7 +39,6 @@ namespace Client.Main.Controls.UI
         private static Color MobileHeaderFill => MobileHudTheme.ChatHeaderBg;
         private static Color MobileBgFill => MobileHudTheme.ChatBodyBg;
         private static Color MobileToggleIconColor => MobileHudTheme.White;
-        private static Color MobileUnreadDotColor => MobileHudTheme.GoldText;
         private readonly Dictionary<string, float> _measuredWidthCache = new(128, StringComparer.Ordinal);
         private SpriteFont _cachedWidthFont;
 
@@ -79,7 +78,6 @@ namespace Client.Main.Controls.UI
         private int _mobileBottomY;
         private int _mobileTargetHeight;
         private bool _hasMobileBottomAnchor;
-        private bool _hasUnreadWhileCollapsed;
         private int? _activeToggleTouchId;
         private int? _activeBodyTouchId;
         private bool _prevToggleMouseDown;
@@ -242,11 +240,6 @@ namespace Client.Main.Controls.UI
                 UpdateScrollbar();
             }
 
-            if (_mobileLayoutEnabled && _isCollapsed)
-            {
-                _hasUnreadWhileCollapsed = true;
-            }
-
             MessageAdded?.Invoke(rawMsg);
         }
 
@@ -293,7 +286,6 @@ namespace Client.Main.Controls.UI
             _mobileBottomY = bottomY;
             _mobileTargetHeight = Math.Max(0, targetHeight);
             _hasMobileBottomAnchor = true;
-            _hasUnreadWhileCollapsed = false;
             Width = Math.Max(MIN_WIDTH, width);
             X = x;
             UpdateLayout();
@@ -351,7 +343,6 @@ namespace Client.Main.Controls.UI
             _isCollapsed = collapsed;
             if (!collapsed)
             {
-                _hasUnreadWhileCollapsed = false;
                 ScrollToBottom();
             }
             UpdateLayout();
@@ -869,13 +860,6 @@ namespace Client.Main.Controls.UI
                 int cx = headerRect.Center.X;
                 int cy = headerRect.Center.Y;
                 DrawMobileChevron(spriteBatch, pixel, cx, cy, pointUp: _isCollapsed, MobileToggleIconColor);
-
-                if (_isCollapsed && _hasUnreadWhileCollapsed)
-                {
-                    int dotX = cx + 12;
-                    int dotY = headerRect.Y + (headerRect.Height - 6) / 2;
-                    spriteBatch.Draw(pixel, new Rectangle(dotX, dotY, 6, 6), MobileUnreadDotColor);
-                }
 
                 if (_isCollapsed)
                     return;

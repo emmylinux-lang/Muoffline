@@ -339,6 +339,13 @@ namespace Client.Main.Controls.UI.Mobile
                     gs.ChatFontSizePercent > GameSettings.MinChatFontPercent,
                     gs.ChatFontSizePercent < GameSettings.MaxChatFontPercent);
 
+                AddStepper(
+                    "HudFontScale",
+                    "Cỡ chữ HUD",
+                    $"{gs.HudFontSizePercent}%",
+                    gs.HudFontSizePercent > GameSettings.MinHudFontPercent,
+                    gs.HudFontSizePercent < GameSettings.MaxHudFontPercent);
+
                 int huntRange = Math.Clamp(GetHuntRange?.Invoke() ?? 6, MuHelperConfig.MinRange, MuHelperConfig.MaxRange);
                 AddStepper(
                     "HuntRange",
@@ -871,6 +878,17 @@ namespace Client.Main.Controls.UI.Mobile
                     if (next != gs.ChatFontSizePercent)
                     {
                         gs.ChatFontSizePercent = next;
+                        changedGameSettings = true;
+                    }
+                    break;
+                }
+                case "HudFontScale":
+                {
+                    int step = hit.Kind == HitKind.StepInc ? GameSettings.HudFontStepPercent : -GameSettings.HudFontStepPercent;
+                    int next = Math.Clamp(gs.HudFontSizePercent + step, GameSettings.MinHudFontPercent, GameSettings.MaxHudFontPercent);
+                    if (next != gs.HudFontSizePercent)
+                    {
+                        gs.HudFontSizePercent = next;
                         changedGameSettings = true;
                     }
                     break;
