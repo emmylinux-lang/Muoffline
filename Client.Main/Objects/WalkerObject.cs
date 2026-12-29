@@ -1017,6 +1017,20 @@ namespace Client.Main.Objects
             UpdateCameraFollow(0f, snap: snapCamera);
         }
 
+        /// <summary>
+        /// Immediately snaps the follow camera and its smoothing state to the walker's current world position.
+        /// Used after map warps so the camera never drags from (0,0,0) or the previous map.
+        /// </summary>
+        public void SnapCameraToCurrentPosition()
+        {
+            if (MoveTargetPosition == Vector3.Zero)
+                MoveTargetPosition = Position;
+            _cameraFollowInitialized = false;
+            _smoothedCameraHeight = float.NaN;
+            _cameraHeightFrame = int.MinValue;
+            UpdateCameraFollow(0f, snap: true);
+        }
+
         private void UpdateCameraFollow(float deltaTime, bool snap)
         {
             if (!IsMainWalker) return;

@@ -85,7 +85,8 @@ namespace Client.Main.Controls
             if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
-            HeroTile = World.Terrain.GetHeroTile(Walker.Position.X, Walker.Position.Y);
+            if (World?.Terrain != null && Walker != null)
+                HeroTile = World.Terrain.GetHeroTile(Walker.Position.X, Walker.Position.Y);
 
             // some UI overlay has the mouse, skip click-to-move this frame.
             if (Scene != null && Scene.MouseHoverControl != null && Scene.MouseHoverControl != Scene.World)

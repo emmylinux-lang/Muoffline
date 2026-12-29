@@ -285,9 +285,9 @@ namespace Client.Main.Controls.UI.Mobile
 
             if (touches.Count > 0)
             {
-                if (_activeTouchId.HasValue)
+                if (_activeTouchId is int activeTouchId)
                 {
-                    if (MobileInputGuard.TryFindActiveTouch(touches, _activeTouchId.Value, out TouchLocation activeTouch))
+                    if (MobileInputGuard.TryFindActiveTouch(touches, activeTouchId, out TouchLocation activeTouch))
                     {
                         Vector2 vPos = VirtualJoystickControl.ScreenToVirtual(activeTouch.Position);
                         if (_touchStartedInside)
@@ -309,7 +309,7 @@ namespace Client.Main.Controls.UI.Mobile
                     }
                     else
                     {
-                        int releasedTouchId = _activeTouchId.Value;
+                        int releasedTouchId = activeTouchId;
                         Vector2 relPos = Vector2.Zero;
                         bool haveRel = false;
                         for (int i = 0; i < touches.Count; i++)
@@ -379,9 +379,9 @@ namespace Client.Main.Controls.UI.Mobile
             }
             else
             {
-                if (_activeTouchId.HasValue)
+                if (_activeTouchId is int lingeringTouchId)
                 {
-                    MobileInputGuard.ConsumeTouchUntilRelease(_activeTouchId.Value, Scene);
+                    MobileInputGuard.ConsumeTouchUntilRelease(lingeringTouchId, Scene);
                     _activeTouchId = null;
                     _pressedRowIndex = -1;
                     _isDragging = false;

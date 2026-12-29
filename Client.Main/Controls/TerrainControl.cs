@@ -250,7 +250,14 @@ namespace Client.Main.Controls
 
 
         // --- Public Query Methods (Facade) ---
-        public int GetHeroTile(float xf, float yf) => _data.Mapping.Layer1[TerrainPhysics.GetTerrainIndex(xf, yf)];
+        public int GetHeroTile(float xf, float yf)
+        {
+            var layer1 = _data != null ? _data.Mapping.Layer1 : null;
+            if (layer1 == null || layer1.Length == 0)
+                return 0;
+            int idx = TerrainPhysics.GetTerrainIndex(xf, yf);
+            return (uint)idx < (uint)layer1.Length ? layer1[idx] : 0;
+        }
         public TWFlags RequestTerrainFlag(int x, int y) => _physics?.RequestTerrainFlag(x, y) ?? 0f;
         public float RequestTerrainHeight(float xf, float yf) => _physics?.RequestTerrainHeight(xf, yf) ?? 0f;
         public Vector3 EvaluateTerrainLight(float xf, float yf) => _physics?.RequestTerrainLight(xf, yf, AmbientLight) ?? Vector3.Zero;

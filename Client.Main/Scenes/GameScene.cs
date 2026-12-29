@@ -2320,6 +2320,9 @@ namespace Client.Main.Scenes
                 return;
             }
 
+            if (_mapController?.IsChangingWorld == true)
+                return;
+
             try
             {
                 bool sameWorld = World != null && World.GetType() == worldType && World.Status == GameControlStatus.Ready;
@@ -2454,8 +2457,8 @@ namespace Client.Main.Scenes
             Hero.StopMovement();
             Hero.Location = new Vector2(tx, ty);
             Hero.Position = new Vector3(wx, wy, wz);
-            Hero.MoveTargetPosition = Vector3.Zero;
-            Camera.Instance.Target = Hero.Position + new Vector3(0f, 0f, 100f);
+            Hero.MoveTargetPosition = Hero.Position;
+            Hero.SnapCameraToCurrentPosition();
         }
 
         private static bool TryPickGateSpawnTile(

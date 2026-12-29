@@ -1063,10 +1063,13 @@ namespace Client.Main.Controls
             _worldGlow = null;
             _ssao?.Dispose();
             _ssao = null;
-            Graphics.WorldFog.Height = Graphics.HeightFogPreset.None;
-            Graphics.WorldFog.DistanceFogEnabled = false;
-            Graphics.WorldFog.SetOnSharedEffects(false);
-            Graphics.GroundShadowMask.Reset();
+            if (Scene?.World == null || ReferenceEquals(Scene.World, this))
+            {
+                Graphics.WorldFog.Height = Graphics.HeightFogPreset.None;
+                Graphics.WorldFog.DistanceFogEnabled = false;
+                Graphics.WorldFog.SetOnSharedEffects(false);
+                Graphics.GroundShadowMask.Reset();
+            }
 
             base.Dispose();
 
