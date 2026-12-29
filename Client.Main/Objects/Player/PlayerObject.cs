@@ -936,10 +936,10 @@ namespace Client.Main.Objects.Player
                 var mappedIndex = TryMapWingAppearanceToItemIndex(Appearance.WingInfo, CharacterClass);
                 if (mappedIndex.HasValue)
                 {
+                    EquippedWings.LinkParentAnimation = false;
                     EquippedWings.Hidden = false;
                     EquippedWings.Type = 0;
                     EquippedWings.ItemIndex = mappedIndex.Value;
-                    EquippedWings.LinkParentAnimation = false;
                 }
                 else
                 {
@@ -1564,7 +1564,11 @@ namespace Client.Main.Objects.Player
             UpdateEquipmentAnimationStride();
 
             if (World is not WalkableWorldControl world)
+            {
+                if (HasEquippedWings)
+                    UpdateWingAnimationSpeed();
                 return;
+            }
 
             if (IsMainWalker)
                 UpdateLocalPlayer(world, gameTime);
@@ -1862,7 +1866,35 @@ namespace Client.Main.Objects.Player
         {
             if (!IsMainWalker || _networkManager == null)
             {
-                // Remote players: use class defaults to avoid incorrect local-inventory mapping.
+                if (!Appearance.RawData.IsEmpty)
+                {
+                    ItemDefinition appLeft = null;
+                    ItemDefinition appRight = null;
+                    byte appLeftGroup = 0;
+                    byte appRightGroup = 0;
+
+                    short leftNum = Appearance.LeftHandItemNumber;
+                    if (leftNum >= 0 && leftNum != 0xFF && leftNum != 0x1FF && Appearance.LeftHandItemGroup != 0xFF)
+                    {
+                        appLeftGroup = Appearance.LeftHandItemGroup;
+                        appLeft = ItemDatabase.GetItemDefinition(appLeftGroup, leftNum);
+                    }
+
+                    short rightNum = Appearance.RightHandItemNumber;
+                    if (rightNum >= 0 && rightNum != 0xFF && rightNum != 0x1FF && Appearance.RightHandItemGroup != 0xFF)
+                    {
+                        appRightGroup = Appearance.RightHandItemGroup;
+                        appRight = ItemDatabase.GetItemDefinition(appRightGroup, rightNum);
+                    }
+
+                    bool appLeftIsAmmo = IsAmmo(appLeft);
+                    bool appRightIsAmmo = IsAmmo(appRight);
+                    var appLeftKind = appLeftIsAmmo ? WeaponKind.None : GetWeaponKind(appLeft, appLeftGroup);
+                    var appRightKind = appRightIsAmmo ? WeaponKind.None : GetWeaponKind(appRight, appRightGroup);
+                    return new WeaponContext(appRight, appLeft, appRightGroup, appLeftGroup, appRightKind, appLeftKind, appRightIsAmmo, appLeftIsAmmo);
+                }
+
+                // Fallback when no appearance bytes were supplied.
                 var defaultWeapon = Equipment.GetDefaultWeaponTypeForClass(CharacterClass);
                 WeaponKind kind = defaultWeapon switch
                 {
@@ -3149,6 +3181,34 @@ namespace Client.Main.Objects.Player
                 return (ushort)(_isFemale ? PlayerAction.PlayerStopFemale : PlayerAction.PlayerStopMale);
 
             return (ushort)GetIdleAction(world);
+        }
+
+        /// <summary>
+        /// Applies the character-selection idle stance without random emotes:
+        /// weapons stay unholstered in hand; wingless characters stand holding their weapon,
+        /// and winged characters use the outside-town flying armed stance.
+        /// </summary>
+        public void ApplySelectionIdlePose()
+        {
+            _weaponsHolstered = false;
+            RefreshWeaponAttachment(Weapon1, isLeftHand: true);
+            RefreshWeaponAttachment(Weapon2, isLeftHand: false);
+
+            var weapons = GetWeaponContext();
+            PlayerAction desired;
+            if (HasEquippedWings)
+            {
+                desired = weapons.PrimaryKind == WeaponKind.Crossbow
+                    ? PlayerAction.PlayerStopFlyCrossbow
+                    : PlayerAction.PlayerStopFly;
+                UpdateWingAnimationSpeed();
+            }
+            else
+            {
+                desired = GetIdleActionForWeapon(weapons, isInChaosCastle: false);
+            }
+
+            PlayAction((ushort)desired);
         }
 
         // ────────────────────────────── ATTACKS (unchanged) ──────────────────────────────

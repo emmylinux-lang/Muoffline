@@ -119,6 +119,12 @@ namespace Client.Main.Scenes.SelectCharacter
 
             // Note: Cursor.BringToFront() is handled by the scene after creation
 
+            // Ensure initial idle stance matches equipped weapon/wings (no waving or laughing emotes).
+            for (int i = 0; i < _characters.Count; i++)
+            {
+                _characters[i].ApplySelectionIdlePose();
+            }
+
             _logger.LogInformation("Finished creating and loading character objects and labels.");
 
             if (_characters.Count > 0)
@@ -171,6 +177,7 @@ namespace Client.Main.Scenes.SelectCharacter
                 world.Objects.Add(player);
                 await player.Load(appearanceConfig.PlayerClass);
                 await player.UpdateEquipmentAppearanceFromConfig(appearanceConfig);
+                player.ApplySelectionIdlePose();
 
                 var label = new LabelControl
                 {
@@ -212,11 +219,6 @@ namespace Client.Main.Scenes.SelectCharacter
                 return;
             }
 
-            if (_activeIndex == index)
-            {
-                return;
-            }
-
             for (int i = 0; i < _characters.Count; i++)
             {
                 var player = _characters[i];
@@ -233,11 +235,10 @@ namespace Client.Main.Scenes.SelectCharacter
 
             _activeIndex = index;
 
-            // Play a random emote animation when character is selected
             var activePlayer = _characters[index];
-            if (activePlayer != null && !activePlayer.Hidden)
+            if (activePlayer != null)
             {
-                PlayRandomEmote(activePlayer);
+                activePlayer.ApplySelectionIdlePose();
             }
         }
 

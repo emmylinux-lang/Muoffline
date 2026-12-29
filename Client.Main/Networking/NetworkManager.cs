@@ -241,11 +241,7 @@ namespace Client.Main.Networking
                 // character selection is not rejected before the player clicks ENTER GAME.
                 UpdateState(ClientConnectionState.ConnectedToGameServer);
                 var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
-                var c = save.Character;
-                var list = new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>
-                {
-                    (c.Name, Core.OfflineSaveService.ParseClass(c.Class), c.Level, Array.Empty<byte>())
-                };
+                var list = Core.OfflineSaveService.ToCharacterList(save);
                 ProcessCharacterList(list);
                 return;
             }
@@ -409,6 +405,7 @@ namespace Client.Main.Networking
                 _offlineEnterInProgress = true;
                 _logger.LogInformation("OfflineMode: bypassing state check (CurrentState={State}) and entering game as '{CharacterName}'.", _currentState, characterName);
                 _selectedCharacterNameForLogin = characterName;
+                MuGame.OfflineSaveService?.SelectActiveCharacter(characterName);
                 _characterState.Name = characterName;
                 UpdateState(ClientConnectionState.InGame);
                 try

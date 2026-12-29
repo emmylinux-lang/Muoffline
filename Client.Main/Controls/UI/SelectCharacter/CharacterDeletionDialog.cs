@@ -1,303 +1,262 @@
-using Client.Main.Controls.UI.Common;
+#nullable enable
+using System;
+using System.Threading.Tasks;
 using Client.Main.Controllers;
+using Client.Main.Controls.UI.Common;
 using Client.Main.Graphics;
 using Client.Main.Helpers;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
-using System;
+using Microsoft.Xna.Framework.Input;
 
 namespace Client.Main.Controls.UI.SelectCharacter
 {
     /// <summary>
-    /// Dialog for confirming character deletion with security code input.
+    /// Season 6 character deletion confirmation dialog.
+    /// In offline mode it confirms directly with DELETE / CANCEL;
+    /// in online mode it collects the account security code.
     /// </summary>
     public class CharacterDeletionDialog : UIControl
     {
-        // ═══════════════════════════════════════════════════════════════
-        // MODERN DARK THEME - Matching SelectCharacterScene
-        // ═══════════════════════════════════════════════════════════════
-        private static class Theme
-        {
-            // Background layers
-            public static readonly Color BgDarkest = new(8, 10, 14, 252);
-            public static readonly Color BgDark = new(16, 20, 26, 250);
-            public static readonly Color BgMid = new(24, 30, 38, 248);
-            public static readonly Color BgLight = new(35, 42, 52, 245);
-            public static readonly Color BgLighter = new(48, 56, 68, 240);
+        private static readonly Rectangle PanelSource = new(0, 0, 344, 358);
+        private static readonly Rectangle DarkLabelSource = new(0, 0, 220, 46);
+        private static readonly Rectangle NameInputSource = new(0, 0, 220, 58);
+        private static readonly Rectangle OkSource = new(0, 0, 233, 80);
+        private static readonly Rectangle OkHoverSource = new(234, 0, 233, 80);
 
-            // Accent - Warm Gold
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color AccentBright = new(255, 215, 120);
-            public static readonly Color AccentDim = new(140, 115, 55);
-            public static readonly Color AccentGlow = new(255, 200, 80, 40);
-
-            // Secondary accent - Cool Blue
-            public static readonly Color Secondary = new(90, 140, 200);
-            public static readonly Color SecondaryBright = new(130, 180, 240);
-            public static readonly Color SecondaryDim = new(50, 80, 120);
-
-            // Borders
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color BorderHighlight = new(100, 110, 130, 120);
-
-            // Text
-            public static readonly Color TextWhite = new(240, 240, 245);
-            public static readonly Color TextGold = new(255, 220, 130);
-            public static readonly Color TextGray = new(160, 165, 175);
-            public static readonly Color TextDark = new(100, 105, 115);
-
-            // Status colors
-            public static readonly Color Success = new(80, 200, 120);
-            public static readonly Color Warning = new(240, 180, 60);
-            public static readonly Color Danger = new(220, 80, 80);
-        }
-
-        private RenderTarget2D _backgroundSurface;
-        private bool _surfaceNeedsRedraw = true;
         private readonly string _characterName;
-        private LabelControl _titleLabel;
-        private LabelControl _messageLabel;
-        private LabelControl _securityCodeLabel;
-        private TextBoxControl _securityCodeInput;
-        private ButtonControl _confirmButton;
-        private ButtonControl _cancelButton;
+        private readonly bool _requireSecurityCode;
+        private TextBoxControl? _securityCodeInput;
+        private Rectangle _panelRect;
+        private Rectangle _messageRect;
+        private Rectangle _inputRect;
+        private Rectangle _confirmRect;
+        private Rectangle _cancelRect;
+        private bool _pressedConfirm;
+        private bool _pressedCancel;
 
-        public event EventHandler<string> DeleteConfirmed;
-        public event EventHandler CancelRequested;
+        public event EventHandler<string>? DeleteConfirmed;
+        public event EventHandler? CancelRequested;
 
         public CharacterDeletionDialog(string characterName)
         {
             _characterName = characterName;
-            
+            _requireSecurityCode = MuGame.AppSettings?.OfflineMode != true;
+
             AutoViewSize = false;
-            ViewSize = new Point(550, 400);
-            Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter;
+            Align = ControlAlign.None;
+            X = 0;
+            Y = 0;
+            ViewSize = UiScaler.VirtualSize;
+            ControlSize = ViewSize;
             Interactive = true;
 
-            InitializeControls();
-            
-            // Ensure dialog appears on top of character cards
+            CharCreateArt.Preload();
+            if (_requireSecurityCode)
+            {
+                _securityCodeInput = new TextBoxControl
+                {
+                    AutoViewSize = false,
+                    MaxLength = 20,
+                    Label = "Security Code",
+                    MaskValue = true,
+                    PlaceholderText = "Enter security code...",
+                    FontSize = 13f,
+                    BackgroundColor = Color.Transparent,
+                    TextColor = Color.White,
+                    BorderColor = Color.Transparent,
+                    BorderThickness = 0,
+                    Interactive = true
+                };
+                Controls.Add(_securityCodeInput);
+                _securityCodeInput.Focus();
+            }
+
+            LayoutRects();
             BringToFront();
         }
 
-        private void InitializeControls()
+        public override Task Load()
         {
-            // Title
-            _titleLabel = new LabelControl
-            {
-                Text = "DELETE CHARACTER",
-                FontSize = 20f,
-                TextColor = Theme.Danger,
-                Align = ControlAlign.Top | ControlAlign.HorizontalCenter,
-                Margin = new Margin { Top = 10 }
-            };
-            Controls.Add(_titleLabel);
-
-            // Warning message
-            _messageLabel = new LabelControl
-            {
-                Text = $"Are you sure you want to delete '{_characterName}'?\n\nThis action cannot be undone!\n\nEnter your security code to confirm:",
-                FontSize = 13f,
-                TextColor = Theme.TextWhite,
-                Align = ControlAlign.Top | ControlAlign.HorizontalCenter,
-                Margin = new Margin { Top = 70 },
-                ViewSize = new Point(450, 120),
-                X = 50
-            };
-            Controls.Add(_messageLabel);
-
-            // Security code label
-            _securityCodeLabel = new LabelControl
-            {
-                Text = "Security Code:",
-                FontSize = 13f,
-                TextColor = Theme.TextWhite,
-                X = 50,
-                Y = 200
-            };
-            Controls.Add(_securityCodeLabel);
-
-            // Security code input
-            _securityCodeInput = new TextBoxControl
-            {
-                X = 50,
-                Y = 230,
-                ViewSize = new Point(450, 36),
-                MaxLength = 20,
-                Label = "Security Code",
-                MaskValue = true,
-                PlaceholderText = "Enter security code...",
-                FontSize = 14f,
-                BackgroundColor = Theme.BgDark,
-                TextColor = Theme.TextWhite,
-                BorderColor = Theme.BorderInner,
-                BorderThickness = 1
-            };
-            Controls.Add(_securityCodeInput);
-            _securityCodeInput.Focus();
-
-            // Delete button
-            _confirmButton = CreateModernButton("DELETE CHARACTER", Theme.Danger);
-            _confirmButton.X = 50;
-            _confirmButton.Y = 300;
-            _confirmButton.ViewSize = new Point(220, 40);
-            _confirmButton.Click += OnConfirmClick;
-            Controls.Add(_confirmButton);
-
-            // Cancel button
-            _cancelButton = CreateModernButton("CANCEL", Theme.BgLight);
-            _cancelButton.X = 280;
-            _cancelButton.Y = 300;
-            _cancelButton.ViewSize = new Point(220, 40);
-            _cancelButton.Click += OnCancelClick;
-            Controls.Add(_cancelButton);
-        }
-
-        private ButtonControl CreateModernButton(string text, Color baseColor)
-        {
-            return new ButtonControl
-            {
-                Text = text,
-                FontSize = 13f,
-                AutoViewSize = false,
-                BackgroundColor = baseColor,
-                HoverBackgroundColor = Color.Lerp(baseColor, Color.White, 0.2f),
-                PressedBackgroundColor = Color.Lerp(baseColor, Color.Black, 0.2f),
-                TextColor = Theme.TextWhite,
-                HoverTextColor = Theme.TextWhite,
-                DisabledTextColor = Theme.TextDark,
-                Interactive = true,
-                BorderThickness = 1,
-                BorderColor = Theme.BorderInner
-            };
-        }
-
-        private void OnConfirmClick(object sender, EventArgs e)
-        {
-            string securityCode = _securityCodeInput.Text.Trim();
-            DeleteConfirmed?.Invoke(this, securityCode);
-        }
-
-        private void OnCancelClick(object sender, EventArgs e)
-        {
-            CancelRequested?.Invoke(this, EventArgs.Empty);
-        }
-
-        private void RegenerateBackgroundSurface()
-        {
-            _backgroundSurface?.Dispose();
-
-            int width = ViewSize.X;
-            int height = ViewSize.Y;
-
-            _backgroundSurface = new RenderTarget2D(
-                GraphicsDevice,
-                width,
-                height,
-                false,
-                SurfaceFormat.Color,
-                DepthFormat.None);
-
-            // Render background to surface
-            var oldTargets = GraphicsDevice.GetRenderTargets();
-            GraphicsDevice.SetRenderTarget(_backgroundSurface);
-            GraphicsDevice.Clear(Color.Transparent);
-
-            // Create a new SpriteBatch instance to avoid conflicts with shared instance
-            using var batch = new SpriteBatch(GraphicsDevice);
-            batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend);
-
-            var pixel = UiDrawHelper.GetPixelTexture(GraphicsDevice);
-            var dialogRect = new Rectangle(0, 0, width, height);
-
-            // Main panel background with gradient
-            UiDrawHelper.DrawVerticalGradient(batch, dialogRect, Theme.BgMid, Theme.BgDark);
-
-            // Outer border
-            batch.Draw(pixel, new Rectangle(0, 0, dialogRect.Width, 1), Theme.BorderOuter);
-            batch.Draw(pixel, new Rectangle(0, dialogRect.Height - 1, dialogRect.Width, 1), Theme.BorderOuter);
-            batch.Draw(pixel, new Rectangle(0, 0, 1, dialogRect.Height), Theme.BorderOuter);
-            batch.Draw(pixel, new Rectangle(dialogRect.Width - 1, 0, 1, dialogRect.Height), Theme.BorderOuter);
-
-            // Header section with danger accent - aligned with dialog (no offset)
-            var headerRect = new Rectangle(0, 0, dialogRect.Width, 50);
-            UiDrawHelper.DrawHorizontalGradient(batch, headerRect, Theme.BgLighter, Theme.BgMid);
-            
-            // Danger accent on header (top stripe)
-            batch.Draw(pixel, new Rectangle(0, 0, dialogRect.Width, 3), Theme.Danger * 0.6f);
-            
-            // Corner accents aligned with header
-            UiDrawHelper.DrawCornerAccents(batch, headerRect, Theme.Danger, 12, 2);
-
-            // Header separator (aligned with header width)
-            batch.Draw(pixel, new Rectangle(0, headerRect.Bottom - 1, headerRect.Width, 1), Theme.BorderInner);
-            batch.Draw(pixel, new Rectangle(0, headerRect.Bottom - 2, headerRect.Width, 1), Theme.Danger * 0.3f);
-
-            batch.End();
-
-            GraphicsDevice.SetRenderTargets(oldTargets);
-        }
-
-        public override void Update(GameTime gameTime)
-        {
-            base.Update(gameTime);
-        }
-
-        public override void Draw(GameTime gameTime)
-        {
-            if (Status == GameControlStatus.Ready)
-            {
-                if (_backgroundSurface == null || _surfaceNeedsRedraw ||
-                    _backgroundSurface.Width != ViewSize.X || _backgroundSurface.Height != ViewSize.Y)
-                {
-                    RegenerateBackgroundSurface();
-                    _surfaceNeedsRedraw = false;
-                }
-
-                if (_backgroundSurface != null)
-                {
-                    var sb = GraphicsManager.Instance.Sprite;
-                    using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend,
-                        SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, UiScaler.SpriteTransform))
-                    {
-                        var destRect = new Rectangle(
-                            DisplayPosition.X,
-                            DisplayPosition.Y,
-                            ViewSize.X,
-                            ViewSize.Y);
-
-                        sb.Draw(_backgroundSurface, destRect, Color.White);
-                    }
-                }
-            }
-
-            base.Draw(gameTime);
-        }
-
-        public override void Dispose()
-        {
-            _backgroundSurface?.Dispose();
-            _backgroundSurface = null;
-
-            if (_confirmButton != null)
-            {
-                _confirmButton.Click -= OnConfirmClick;
-            }
-
-            if (_cancelButton != null)
-            {
-                _cancelButton.Click -= OnCancelClick;
-            }
-
-            base.Dispose();
+            CharCreateArt.Preload();
+            return base.Load();
         }
 
         protected override void OnScreenSizeChanged()
         {
             base.OnScreenSizeChanged();
-            _surfaceNeedsRedraw = true;
+            ViewSize = UiScaler.VirtualSize;
+            ControlSize = ViewSize;
+            LayoutRects();
+        }
+
+        private void LayoutRects()
+        {
+            Point vs = UiScaler.VirtualSize;
+            int w = 460;
+            int h = _requireSecurityCode ? 300 : 230;
+            _panelRect = new Rectangle((vs.X - w) / 2, (vs.Y - h) / 2, w, h);
+            _messageRect = new Rectangle(_panelRect.X + 28, _panelRect.Y + 62, w - 56, 86);
+            _inputRect = new Rectangle(_panelRect.X + 38, _panelRect.Y + 162, w - 76, 40);
+
+            int btnW = 152;
+            int btnH = 44;
+            int btnY = _panelRect.Bottom - btnH - 22;
+            _confirmRect = new Rectangle(_panelRect.X + 54, btnY, btnW, btnH);
+            _cancelRect = new Rectangle(_panelRect.Right - 54 - btnW, btnY, btnW, btnH);
+
+            if (_securityCodeInput != null)
+            {
+                _securityCodeInput.X = _inputRect.X + 10;
+                _securityCodeInput.Y = _inputRect.Y + 4;
+                _securityCodeInput.ViewSize = new Point(_inputRect.Width - 20, _inputRect.Height - 8);
+                _securityCodeInput.ControlSize = _securityCodeInput.ViewSize;
+            }
+        }
+
+        public override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (!Visible)
+                return;
+
+            KeyboardState keys = MuGame.Instance.Keyboard;
+            KeyboardState prev = MuGame.Instance.PrevKeyboard;
+            if (keys.IsKeyDown(Keys.Escape) && prev.IsKeyUp(Keys.Escape))
+            {
+                CancelRequested?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+            if (keys.IsKeyDown(Keys.Enter) && prev.IsKeyUp(Keys.Enter))
+            {
+                Confirm();
+                return;
+            }
+
+            MouseState current = MuGame.Instance.UiMouseState;
+            MouseState previous = MuGame.Instance.PrevUiMouseState;
+            Point mouse = current.Position;
+            bool pressed = current.LeftButton == ButtonState.Pressed;
+            bool wasPressed = previous.LeftButton == ButtonState.Pressed;
+
+            if (pressed && !wasPressed)
+            {
+                _pressedConfirm = _confirmRect.Contains(mouse);
+                _pressedCancel = _cancelRect.Contains(mouse);
+            }
+            else if (!pressed && wasPressed)
+            {
+                if (_pressedConfirm && _confirmRect.Contains(mouse))
+                    Confirm();
+                else if (_pressedCancel && _cancelRect.Contains(mouse))
+                    CancelRequested?.Invoke(this, EventArgs.Empty);
+
+                _pressedConfirm = false;
+                _pressedCancel = false;
+            }
+        }
+
+        private void Confirm()
+        {
+            string code = _securityCodeInput?.Text?.Trim() ?? string.Empty;
+            DeleteConfirmed?.Invoke(this, code);
+        }
+
+        public override void Draw(GameTime gameTime)
+        {
+            if (!Visible)
+                return;
+
+            SpriteBatch? sprite = GraphicsManager.Instance.Sprite;
+            Texture2D? pixel = GraphicsManager.Instance.Pixel;
+            SpriteFont? font = GraphicsManager.Instance.Font;
+            if (sprite == null || pixel == null || font == null)
+                return;
+
+            Point mouse = MuGame.Instance.UiMouseState.Position;
+            using (var scope = new SpriteBatchScope(
+                sprite, SpriteSortMode.Deferred, BlendState.AlphaBlend,
+                SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone,
+                null, UiScaler.SpriteTransform))
+            {
+                sprite.Draw(pixel, new Rectangle(0, 0, UiScaler.VirtualSize.X, UiScaler.VirtualSize.Y), Color.Black * 0.58f);
+
+                DrawFrame(sprite, pixel, CharCreateArt.PanelFrame, _panelRect, PanelSource);
+
+                // Title
+                DrawCentered(sprite, font, "DELETE CHARACTER",
+                    new Rectangle(_panelRect.X, _panelRect.Y + 18, _panelRect.Width, 32),
+                    new Color(235, 92, 86), 0.52f);
+
+                // Message box
+                DrawFrame(sprite, pixel, CharCreateArt.DarkLabel, _messageRect, DarkLabelSource);
+                string message = _requireSecurityCode
+                    ? $"Delete '{_characterName}' permanently?\nEnter your security code to confirm:"
+                    : $"Delete '{_characterName}' permanently?\nThis action cannot be undone.";
+                DrawCenteredMultiline(sprite, font, message, _messageRect, new Color(240, 240, 245), 0.40f);
+
+                if (_requireSecurityCode)
+                    DrawFrame(sprite, pixel, CharCreateArt.NameInput, _inputRect, NameInputSource);
+
+                DrawButton(sprite, pixel, font, _confirmRect, "DELETE", _confirmRect.Contains(mouse) || _pressedConfirm, new Color(155, 42, 42));
+                DrawButton(sprite, pixel, font, _cancelRect, "CANCEL", _cancelRect.Contains(mouse) || _pressedCancel, new Color(55, 62, 74));
+            }
+
+            base.Draw(gameTime);
+        }
+
+        private static void DrawButton(SpriteBatch sprite, Texture2D pixel, SpriteFont font, Rectangle rect, string text, bool hover, Color fallback)
+        {
+            Texture2D? tex = CharCreateArt.OkCancel;
+            if (CharCreateArt.IsUsable(tex))
+                sprite.Draw(tex!, rect, hover ? OkHoverSource : OkSource, Color.White);
+            else
+                DrawFallbackBox(sprite, pixel, rect, hover ? Color.Lerp(fallback, Color.White, 0.2f) : fallback);
+
+            DrawCentered(sprite, font, text, rect, hover ? new Color(255, 232, 165) : Color.White, 0.42f);
+        }
+
+        private static void DrawFrame(SpriteBatch sprite, Texture2D pixel, Texture2D? tex, Rectangle rect, Rectangle source)
+        {
+            if (CharCreateArt.IsUsable(tex))
+                sprite.Draw(tex!, rect, source, Color.White);
+            else
+                DrawFallbackBox(sprite, pixel, rect, new Color(16, 18, 24, 242));
+        }
+
+        private static void DrawFallbackBox(SpriteBatch sprite, Texture2D pixel, Rectangle rect, Color fill)
+        {
+            sprite.Draw(pixel, rect, fill);
+            Color border = new(142, 118, 68, 225);
+            sprite.Draw(pixel, new Rectangle(rect.X, rect.Y, rect.Width, 1), border);
+            sprite.Draw(pixel, new Rectangle(rect.X, rect.Bottom - 1, rect.Width, 1), border);
+            sprite.Draw(pixel, new Rectangle(rect.X, rect.Y, 1, rect.Height), border);
+            sprite.Draw(pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), border);
+        }
+
+        private static void DrawCentered(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect, Color color, float scale)
+        {
+            Vector2 size = font.MeasureString(text) * scale;
+            Vector2 pos = new(rect.X + (rect.Width - size.X) * 0.5f, rect.Y + (rect.Height - size.Y) * 0.5f);
+            sprite.DrawString(font, text, pos + Vector2.One, Color.Black * 0.75f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            sprite.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private static void DrawCenteredMultiline(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect, Color color, float scale)
+        {
+            string[] lines = text.Split('\n');
+            float lineH = font.LineSpacing * scale * 1.15f;
+            float totalH = lines.Length * lineH;
+            float y = rect.Y + (rect.Height - totalH) * 0.5f;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                Vector2 size = font.MeasureString(lines[i]) * scale;
+                Vector2 pos = new(rect.X + (rect.Width - size.X) * 0.5f, y);
+                sprite.DrawString(font, lines[i], pos + Vector2.One, Color.Black * 0.7f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                sprite.DrawString(font, lines[i], pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                y += lineH;
+            }
         }
     }
 }

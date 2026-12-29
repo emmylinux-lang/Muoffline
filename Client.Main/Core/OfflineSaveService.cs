@@ -14,7 +14,9 @@ namespace Client.Main.Core
     {
         public int Version { get; set; } = 1;
         public string LastSavedUtc { get; set; } = string.Empty;
+        public string ActiveCharacterName { get; set; } = string.Empty;
         public OfflineCharacterData Character { get; set; } = new();
+        public List<OfflineCharacterData> Characters { get; set; } = new();
     }
 
     public sealed class OfflineCharacterData
@@ -73,6 +75,7 @@ namespace Client.Main.Core
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(OfflineSaveData))]
     [JsonSerializable(typeof(OfflineCharacterData))]
+    [JsonSerializable(typeof(List<OfflineCharacterData>))]
     [JsonSerializable(typeof(OfflineItemData))]
     [JsonSerializable(typeof(OfflineSkillData))]
     [JsonSerializable(typeof(List<OfflineItemData>))]
@@ -91,6 +94,7 @@ namespace Client.Main.Core
         public const byte DefaultPositionX = 130;
         public const byte DefaultPositionY = 130;
         public const uint DefaultZen = 10000;
+        public const int MaxCharacters = 5;
 
         private const int AutoSaveDebounceMs = 1500;
 
@@ -140,7 +144,7 @@ namespace Client.Main.Core
                     {
                         string json = File.ReadAllText(SaveFilePath);
                         var loaded = JsonSerializer.Deserialize(json, OfflineSaveJsonContext.Default.OfflineSaveData);
-                        if (loaded?.Character != null)
+                        if (loaded != null && (loaded.Character != null || (loaded.Characters != null && loaded.Characters.Count > 0)))
                         {
                             bool upgraded = NormalizeSaveData(loaded);
                             Current = loaded;
@@ -154,9 +158,10 @@ namespace Client.Main.Core
                             else
                             {
                                 _isDirty = false;
-                                _logger?.LogInformation("Loaded offline save from {Path} ({Name}, Lv {Level}, Map {MapId} {X},{Y}).",
-                                    SaveFilePath, loaded.Character.Name, loaded.Character.Level,
-                                    loaded.Character.MapId, loaded.Character.PositionX, loaded.Character.PositionY);
+                                var c = loaded.Character;
+                                _logger?.LogInformation("Loaded offline save from {Path} ({Name}, Lv {Level}, Map {MapId} {X},{Y}, Roster {Count}).",
+                                    SaveFilePath, c?.Name ?? "-", c?.Level ?? 0,
+                                    c?.MapId ?? 0, c?.PositionX ?? 0, c?.PositionY ?? 0, loaded.Characters?.Count ?? 0);
                                 return Current;
                             }
                         }
@@ -200,19 +205,254 @@ namespace Client.Main.Core
             uint maxAg = derived.MaxAbility;
             uint maxSd = Utilities.CharacterStatCalculator.CalculateMaxShield(DefaultLevel, str, agi, vit, ene, cmd, totalDef);
 
+            var hero = new OfflineCharacterData
+            {
+                Name = DefaultCharacterName,
+                Class = FormatClass(defaultClass),
+                Level = DefaultLevel,
+                Resets = 0,
+                Experience = 0,
+                ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(DefaultLevel),
+                LevelUpPoints = DefaultLevelUpPoints,
+                MapId = DefaultMapId,
+                PositionX = DefaultPositionX,
+                PositionY = DefaultPositionY,
+                Strength = str,
+                Agility = agi,
+                Vitality = vit,
+                Energy = ene,
+                Leadership = cmd,
+                CurrentHealth = maxHp,
+                MaximumHealth = maxHp,
+                CurrentMana = maxMp,
+                MaximumMana = maxMp,
+                CurrentShield = maxSd,
+                MaximumShield = maxSd,
+                CurrentAbility = maxAg,
+                MaximumAbility = maxAg,
+                Zen = DefaultZen,
+                Starter380GearApplied = true,
+                Class3And380WeaponsApplied = true,
+                EquippedItems = equipped,
+                InventoryItems = new List<OfflineItemData>
+                {
+                    OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 10),
+                    OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 10),
+                    OfflineItemCodec.CreateAntidote((byte)(OfflineItemCodec.InventoryStartSlot + 2), count: 5),
+                    OfflineItemCodec.CreateTownPortalScroll((byte)(OfflineItemCodec.InventoryStartSlot + 3), count: 5)
+                },
+                Skills = CreateStarterSkills(defaultClass)
+            };
+
             return new OfflineSaveData
             {
                 Version = 1,
                 LastSavedUtc = DateTime.UtcNow.ToString("O"),
-                Character = new OfflineCharacterData
+                ActiveCharacterName = hero.Name,
+                Character = hero,
+                Characters = new List<OfflineCharacterData> { hero }
+            };
+        }
+
+        /// <summary>Returns all saved offline characters (always ensuring the roster is normalized).</summary>
+        public IReadOnlyList<OfflineCharacterData> GetCharacters()
+        {
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                return Current.Characters?.ToArray() ?? Array.Empty<OfflineCharacterData>();
+            }
+        }
+
+        /// <summary>Builds the character selection list with real extended 25-byte equipped gear appearance.</summary>
+        public static List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)> ToCharacterList(OfflineSaveData save)
+        {
+            var result = new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>();
+            if (save == null)
+                return result;
+
+            var roster = (save.Characters != null && save.Characters.Count > 0)
+                ? save.Characters
+                : (save.Character != null ? new List<OfflineCharacterData> { save.Character } : null);
+
+            if (roster == null)
+                return result;
+
+            for (int i = 0; i < roster.Count; i++)
+            {
+                var c = roster[i];
+                if (c == null || string.IsNullOrWhiteSpace(c.Name))
+                    continue;
+                result.Add((c.Name, ParseClass(c.Class), c.Level, BuildExtendedAppearance(c)));
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Encodes equipped items into the 25-byte SourceMain5.2 extended appearance format
+        /// so SelectCharacterScene renders real weapons, armor, helm, wings, and +level glow.
+        /// Note: AppearanceData maps LeftHand (Weapon1, slot 0) to offset 3..5 and RightHand (Weapon2, slot 1) to offset 0..2.
+        /// </summary>
+        public static byte[] BuildExtendedAppearance(OfflineCharacterData character)
+        {
+            byte[] data = new byte[25];
+            Array.Fill(data, (byte)0xFF);
+
+            if (character?.EquippedItems == null || character.EquippedItems.Count == 0)
+                return data;
+
+            static byte ToGlowLevel(byte level) => level switch
+            {
+                >= 15 => 7,
+                >= 13 => 6,
+                >= 11 => 5,
+                >= 9 => 4,
+                >= 7 => 3,
+                >= 5 => 2,
+                >= 3 => 1,
+                _ => 0
+            };
+
+            static void WriteSlot(byte[] buf, int offset, OfflineItemData item)
+            {
+                byte b0 = (byte)(((item.Group & 0x0F) << 4) | ((item.Number >> 8) & 0x0F));
+                byte b1 = (byte)(item.Number & 0xFF);
+                byte b2 = (byte)((ToGlowLevel(item.Level) << 4)
+                    | (item.ExcellentFlags > 0 ? 0x08 : 0x00)
+                    | (item.AncientDiscriminator > 0 ? 0x04 : 0x00));
+                buf[offset] = b0;
+                buf[offset + 1] = b1;
+                buf[offset + 2] = b2;
+            }
+
+            for (int i = 0; i < character.EquippedItems.Count; i++)
+            {
+                var item = character.EquippedItems[i];
+                if (item == null || item.Number < 0)
+                    continue;
+
+                switch (item.Slot)
                 {
-                    Name = DefaultCharacterName,
-                    Class = FormatClass(defaultClass),
-                    Level = DefaultLevel,
+                    case OfflineItemCodec.SlotRightHand: // 0 -> PlayerObject Weapon1 (LeftHandItemNumber)
+                        WriteSlot(data, 3, item);
+                        break;
+                    case OfflineItemCodec.SlotLeftHand: // 1 -> PlayerObject Weapon2 (RightHandItemNumber)
+                        WriteSlot(data, 0, item);
+                        break;
+                    case OfflineItemCodec.SlotHelm: // 2
+                        WriteSlot(data, 6, item);
+                        break;
+                    case OfflineItemCodec.SlotArmor: // 3
+                        WriteSlot(data, 9, item);
+                        break;
+                    case OfflineItemCodec.SlotPants: // 4
+                        WriteSlot(data, 12, item);
+                        break;
+                    case OfflineItemCodec.SlotGloves: // 5
+                        WriteSlot(data, 15, item);
+                        break;
+                    case OfflineItemCodec.SlotBoots: // 6
+                        WriteSlot(data, 18, item);
+                        break;
+                    case OfflineItemCodec.SlotWings: // 7 (ParseExtendedWings: b1 + ((b0 & 0x0F) << 4))
+                        data[21] = (byte)(((item.Group & 0x0F) << 4) | ((item.Number >> 4) & 0x0F));
+                        data[22] = (byte)(item.Number & 0x0F);
+                        break;
+                    case OfflineItemCodec.SlotPet: // 8
+                        data[23] = (byte)(((item.Group & 0x0F) << 4) | ((item.Number >> 8) & 0x0F));
+                        data[24] = (byte)(item.Number & 0xFF);
+                        break;
+                }
+            }
+
+            return data;
+        }
+
+        /// <summary>Switches the active offline character and persists the selection.</summary>
+        public bool SelectActiveCharacter(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return false;
+
+            SaveWriteRequest? writeRequest = null;
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                if (Current.Characters == null || Current.Characters.Count == 0)
+                    return false;
+
+                int idx = Current.Characters.FindIndex(c => c != null && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (idx < 0)
+                    return false;
+
+                Current.ActiveCharacterName = Current.Characters[idx].Name;
+                Current.Character = Current.Characters[idx];
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+            }
+
+            if (writeRequest.HasValue)
+                WriteRequestToDisk(writeRequest.Value);
+            return true;
+        }
+
+        /// <summary>Creates a new Level 1 offline character, adds it to the roster, and persists to disk.</summary>
+        public OfflineCharacterData CreateCharacter(string name, CharacterClassNumber characterClass, out string error)
+        {
+            error = null;
+            string trimmed = name?.Trim() ?? string.Empty;
+            if (trimmed.Length < 3 || trimmed.Length > 10)
+            {
+                error = "Character name must be 3-10 characters.";
+                return null;
+            }
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                if (!char.IsLetterOrDigit(trimmed[i]))
+                {
+                    error = "Character name may only contain letters and digits.";
+                    return null;
+                }
+            }
+
+            SaveWriteRequest writeRequest;
+            OfflineCharacterData created;
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                Current.Characters ??= new List<OfflineCharacterData>();
+
+                if (Current.Characters.Count >= MaxCharacters)
+                {
+                    error = $"Maximum character limit ({MaxCharacters}) reached.";
+                    return null;
+                }
+
+                bool exists = Current.Characters.Exists(c => c != null && string.Equals(c.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+                if (exists)
+                {
+                    error = $"Character name '{trimmed}' already exists.";
+                    return null;
+                }
+
+                var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(characterClass);
+                ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
+                const ushort startLevel = 1;
+                var derived = Utilities.CharacterStatCalculator.CalculateAll(characterClass, startLevel, str, agi, vit, ene, cmd);
+                int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(characterClass, agi);
+                uint maxSd = Utilities.CharacterStatCalculator.CalculateMaxShield(startLevel, str, agi, vit, ene, cmd, totalDef);
+
+                created = new OfflineCharacterData
+                {
+                    Name = trimmed,
+                    Class = FormatClass(characterClass),
+                    Level = startLevel,
                     Resets = 0,
                     Experience = 0,
-                    ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(DefaultLevel),
-                    LevelUpPoints = DefaultLevelUpPoints,
+                    ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(startLevel),
+                    LevelUpPoints = 0,
                     MapId = DefaultMapId,
                     PositionX = DefaultPositionX,
                     PositionY = DefaultPositionY,
@@ -221,28 +461,90 @@ namespace Client.Main.Core
                     Vitality = vit,
                     Energy = ene,
                     Leadership = cmd,
-                    CurrentHealth = maxHp,
-                    MaximumHealth = maxHp,
-                    CurrentMana = maxMp,
-                    MaximumMana = maxMp,
+                    CurrentHealth = derived.MaxHealth,
+                    MaximumHealth = derived.MaxHealth,
+                    CurrentMana = derived.MaxMana,
+                    MaximumMana = derived.MaxMana,
                     CurrentShield = maxSd,
                     MaximumShield = maxSd,
-                    CurrentAbility = maxAg,
-                    MaximumAbility = maxAg,
+                    CurrentAbility = derived.MaxAbility,
+                    MaximumAbility = derived.MaxAbility,
                     Zen = DefaultZen,
+                    // Mark migrations applied so newly created Lv.1 characters stay genuine base classes without auto-promotion.
                     Starter380GearApplied = true,
                     Class3And380WeaponsApplied = true,
-                    EquippedItems = equipped,
+                    EquippedItems = new List<OfflineItemData>(),
                     InventoryItems = new List<OfflineItemData>
                     {
-                        OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 10),
-                        OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 10),
-                        OfflineItemCodec.CreateAntidote((byte)(OfflineItemCodec.InventoryStartSlot + 2), count: 5),
-                        OfflineItemCodec.CreateTownPortalScroll((byte)(OfflineItemCodec.InventoryStartSlot + 3), count: 5)
+                        OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 5),
+                        OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 5),
                     },
-                    Skills = CreateStarterSkills(defaultClass)
+                    Skills = CreateStarterSkills(characterClass)
+                };
+
+                Current.Characters.Add(created);
+                Current.ActiveCharacterName = created.Name;
+                Current.Character = created;
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+            }
+
+            WriteRequestToDisk(writeRequest);
+            return created;
+        }
+
+        /// <summary>Deletes an offline character from the roster and persists to disk.</summary>
+        public bool DeleteCharacter(string name, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                error = "No character selected.";
+                return false;
+            }
+
+            SaveWriteRequest writeRequest;
+            lock (_sync)
+            {
+                if (Current == null) LoadOrCreate();
+                if (Current.Characters == null || Current.Characters.Count == 0)
+                {
+                    error = "Character not found.";
+                    return false;
                 }
-            };
+
+                int idx = Current.Characters.FindIndex(c => c != null && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (idx < 0)
+                {
+                    error = $"Character '{name}' not found.";
+                    return false;
+                }
+
+                Current.Characters.RemoveAt(idx);
+                if (Current.Characters.Count > 0)
+                {
+                    bool deletedActive = string.Equals(Current.ActiveCharacterName, name, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(Current.Character?.Name, name, StringComparison.OrdinalIgnoreCase);
+                    if (deletedActive)
+                    {
+                        Current.Character = Current.Characters[0];
+                        Current.ActiveCharacterName = Current.Characters[0].Name;
+                    }
+                }
+                else
+                {
+                    Current.Character = null;
+                    Current.ActiveCharacterName = string.Empty;
+                }
+
+                _pendingVersion = ++_saveVersion;
+                _isDirty = true;
+                writeRequest = PrepareWriteNoLock(Current, _pendingVersion);
+            }
+
+            WriteRequestToDisk(writeRequest);
+            return true;
         }
         public void SaveNow(CharacterState state, int? resets = null)
         {
@@ -421,10 +723,23 @@ namespace Client.Main.Core
         private void CaptureFromCharacterStateNoLock(CharacterState state, int? resets)
         {
             Current ??= CreateDefaultSave();
-            Current.Character ??= new OfflineCharacterData();
+            Current.Characters ??= new List<OfflineCharacterData>();
 
-            var c = Current.Character;
-            c.Name = string.IsNullOrWhiteSpace(state.Name) || state.Name == "???" ? DefaultCharacterName : state.Name;
+            string targetName = string.IsNullOrWhiteSpace(state.Name) || state.Name == "???"
+                ? (Current.Character?.Name ?? DefaultCharacterName)
+                : state.Name;
+
+            var c = Current.Characters.Find(ch => ch != null && string.Equals(ch.Name, targetName, StringComparison.OrdinalIgnoreCase));
+            if (c == null)
+            {
+                c = Current.Character ?? new OfflineCharacterData();
+                Current.Characters.Add(c);
+            }
+
+            Current.Character = c;
+            Current.ActiveCharacterName = targetName;
+
+            c.Name = targetName;
             c.Class = FormatClass(state.Class);
             c.Level = state.Level;
             if (resets.HasValue) c.Resets = Math.Max(0, resets.Value);
@@ -565,13 +880,51 @@ namespace Client.Main.Core
         private static bool NormalizeSaveData(OfflineSaveData data)
         {
             bool upgraded = false;
-            data.Character ??= new OfflineCharacterData();
-            data.Character.EquippedItems ??= new List<OfflineItemData>();
-            data.Character.InventoryItems ??= new List<OfflineItemData>();
-            // Fix legacy offline drops where Bless (13), Soul (14), and Life (16) were saved under group 12 instead of 14.
-            for (int i = 0; i < data.Character.InventoryItems.Count; i++)
+            data.Characters ??= new List<OfflineCharacterData>();
+            if (data.Characters.Count == 0 && data.Character != null)
             {
-                var it = data.Character.InventoryItems[i];
+                data.Characters.Add(data.Character);
+                upgraded = true;
+            }
+
+            // Drop any null slots that might exist in hand-edited JSON.
+            data.Characters.RemoveAll(c => c == null);
+
+            for (int i = 0; i < data.Characters.Count; i++)
+            {
+                if (NormalizeCharacter(data.Characters[i]))
+                    upgraded = true;
+            }
+
+            if (data.Characters.Count > 0)
+            {
+                OfflineCharacterData active = null;
+                if (!string.IsNullOrWhiteSpace(data.ActiveCharacterName))
+                    active = data.Characters.Find(c => string.Equals(c.Name, data.ActiveCharacterName, StringComparison.OrdinalIgnoreCase));
+                if (active == null && data.Character != null && !string.IsNullOrWhiteSpace(data.Character.Name))
+                    active = data.Characters.Find(c => string.Equals(c.Name, data.Character.Name, StringComparison.OrdinalIgnoreCase));
+                active ??= data.Characters[0];
+                data.Character = active;
+                data.ActiveCharacterName = active.Name;
+            }
+            else
+            {
+                data.Character = null;
+                data.ActiveCharacterName = string.Empty;
+            }
+
+            return upgraded;
+        }
+
+        private static bool NormalizeCharacter(OfflineCharacterData character)
+        {
+            bool upgraded = false;
+            character.EquippedItems ??= new List<OfflineItemData>();
+            character.InventoryItems ??= new List<OfflineItemData>();
+            // Fix legacy offline drops where Bless (13), Soul (14), and Life (16) were saved under group 12 instead of 14.
+            for (int i = 0; i < character.InventoryItems.Count; i++)
+            {
+                var it = character.InventoryItems[i];
                 if (it != null && it.Group == 12 && (it.Number == 13 || it.Number == 14 || it.Number == 16))
                 {
                     it.Group = 14;
@@ -584,69 +937,69 @@ namespace Client.Main.Core
                 }
             }
             Utilities.InventoryGridHelper.RelocateOverlappingOfflineItems(
-                data.Character.InventoryItems,
-                data.Character.InventoryExpansionState);
-            data.Character.Skills ??= new List<OfflineSkillData>();
-            if (data.Character.Skills.Count == 0)
+                character.InventoryItems,
+                character.InventoryExpansionState);
+            character.Skills ??= new List<OfflineSkillData>();
+            if (character.Skills.Count == 0)
             {
-                data.Character.Skills = CreateStarterSkills(ParseClass(data.Character.Class));
+                character.Skills = CreateStarterSkills(ParseClass(character.Class));
             }
-            if (data.Character.ExperienceForNextLevel <= 1)
-                data.Character.ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, data.Character.Level));
-            if (data.Character.MasterExperienceForNextLevel == 0) data.Character.MasterExperienceForNextLevel = 1;
-            if (data.Character.MaximumHealth == 0) data.Character.MaximumHealth = 1;
-            if (data.Character.MaximumMana == 0) data.Character.MaximumMana = 1;
+            if (character.ExperienceForNextLevel <= 1)
+                character.ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, character.Level));
+            if (character.MasterExperienceForNextLevel == 0) character.MasterExperienceForNextLevel = 1;
+            if (character.MaximumHealth == 0) character.MaximumHealth = 1;
+            if (character.MaximumMana == 0) character.MaximumMana = 1;
 
             // Ensure legacy save entries without DataHex (or with stale hex) still deserialize all attributes cleanly.
-            for (int i = 0; i < data.Character.EquippedItems.Count; i++)
+            for (int i = 0; i < character.EquippedItems.Count; i++)
             {
-                var eq = data.Character.EquippedItems[i];
+                var eq = character.EquippedItems[i];
                 if (eq != null && string.IsNullOrWhiteSpace(eq.DataHex))
                     OfflineItemCodec.SyncDataHex(eq);
             }
-            for (int i = 0; i < data.Character.InventoryItems.Count; i++)
+            for (int i = 0; i < character.InventoryItems.Count; i++)
             {
-                var it = data.Character.InventoryItems[i];
+                var it = character.InventoryItems[i];
                 if (it != null && string.IsNullOrWhiteSpace(it.DataHex))
                     OfflineItemCodec.SyncDataHex(it);
             }
 
-            var cls = ParseClass(data.Character.Class);
-            if (!data.Character.Class3And380WeaponsApplied)
+            var cls = ParseClass(character.Class);
+            if (!character.Class3And380WeaponsApplied)
             {
                 var promoted = OfflineItemCodec.PromoteToThirdClass(cls);
                 if (promoted != cls)
                 {
                     cls = promoted;
-                    data.Character.Class = FormatClass(promoted);
+                    character.Class = FormatClass(promoted);
                 }
-                ApplyEquippedLoadout(data.Character, OfflineItemCodec.CreateClass380Weapons(cls));
-                data.Character.Class3And380WeaponsApplied = true;
+                ApplyEquippedLoadout(character, OfflineItemCodec.CreateClass380Weapons(cls));
+                character.Class3And380WeaponsApplied = true;
                 upgraded = true;
             }
 
-            if (!data.Character.Starter380GearApplied)
+            if (!character.Starter380GearApplied)
             {
-                ApplyEquippedLoadout(data.Character, OfflineItemCodec.CreateClass380Equipment(cls));
-                data.Character.Starter380GearApplied = true;
+                ApplyEquippedLoadout(character, OfflineItemCodec.CreateClass380Equipment(cls));
+                character.Starter380GearApplied = true;
                 upgraded = true;
             }
 
-            var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(data.Character.EquippedItems);
-            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, data.Character.Agility) + equipBonuses.Defense;
+            var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(character.EquippedItems);
+            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, character.Agility) + equipBonuses.Defense;
             uint computedSd = Utilities.CharacterStatCalculator.CalculateMaxShield(
-                data.Character.Level,
-                data.Character.Strength,
-                data.Character.Agility,
-                data.Character.Vitality,
-                data.Character.Energy,
-                data.Character.Leadership,
+                character.Level,
+                character.Strength,
+                character.Agility,
+                character.Vitality,
+                character.Energy,
+                character.Leadership,
                 totalDef);
-            if (data.Character.MaximumShield == 0 || (data.Character.MaximumShield == 100 && computedSd > 100) || upgraded)
+            if (character.MaximumShield == 0 || (character.MaximumShield == 100 && computedSd > 100) || upgraded)
             {
-                bool wasFull = data.Character.CurrentShield >= data.Character.MaximumShield;
-                data.Character.MaximumShield = computedSd;
-                data.Character.CurrentShield = wasFull ? computedSd : Math.Min(data.Character.CurrentShield, computedSd);
+                bool wasFull = character.CurrentShield >= character.MaximumShield;
+                character.MaximumShield = computedSd;
+                character.CurrentShield = wasFull ? computedSd : Math.Min(character.CurrentShield, computedSd);
             }
 
             return upgraded;

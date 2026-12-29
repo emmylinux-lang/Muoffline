@@ -252,11 +252,7 @@ namespace Client.Main.Scenes
                     });
                     await Task.Delay(250, ct);
                     var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
-                    var c = save.Character;
-                    var list = new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>
-                    {
-                        (c.Name, Core.OfflineSaveService.ParseClass(c.Class), c.Level, Array.Empty<byte>())
-                    };
+                    var list = Core.OfflineSaveService.ToCharacterList(save);
                     MuGame.Instance.ChangeScene(new SelectCharacterScene(list, MuGame.Network));
                     return;
                 }

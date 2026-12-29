@@ -1255,6 +1255,9 @@ namespace Client.Main
             if (!Configuration.GameSettingsStore.Current.ShowFps)
                 return;
 
+            if (ActiveScene is SelectCharacterScene)
+                return;
+
             var gd = GraphicsDevice;
             var gm = GraphicsManager.Instance;
             var spriteBatch = gm?.Sprite;
