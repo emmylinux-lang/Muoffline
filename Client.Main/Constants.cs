@@ -99,6 +99,17 @@ namespace Client.Main
         public static bool DISABLE_VSYNC;
         public static bool UNLIMITED_FPS;
 
+        // Phase 3.3-3.5 rendering optimization flags
+        // 3.3 (shader-free, safe on iOS/GLES/Metal/DX): enabled by default with instant rollback toggles.
+        public static bool ENABLE_DEFERRED_ACTOR_MESH_DRAWS = true;
+        public static bool ENABLE_TERRAIN_INDEX_UPLOAD_CACHE = true;
+        // 3.4 / 3.5 (require SM5+ BonePaletteTexture / instanced vertex shaders not present in vs_3_0/OPENGL):
+        // kept OFF by default so CPU skinning and non-instanced draws remain the active fallback on iOS.
+        public static bool ENABLE_GPU_SKINNING = false;
+        public static bool ENABLE_MAP_OBJECT_INSTANCING = false;
+        public static bool ENABLE_WALKER_CROWD_INSTANCING = false;
+        public static bool ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
+
         // Lighting
         public static bool SUN_ENABLED = true;
         public static Vector3 SUN_DIRECTION = new Vector3(-1f, 0f, -1f);

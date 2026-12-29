@@ -714,6 +714,7 @@ namespace Client.Main.Controls
 
 
             // Draws
+            ModelObject.ResetDeferredMeshFrameMetrics();
             DrawListWithSpriteBatchGrouping(_solidBehind, DepthStateDefault, time);
             DrawListWithSpriteBatchGrouping(_transparentObjects, DepthStateDepthRead, time);
             DrawListWithSpriteBatchGrouping(_solidInFront, DepthStateDefault, time);
@@ -733,77 +734,91 @@ namespace Client.Main.Controls
 
             SetDepthState(depthState);
 
+            bool deferOpaqueActors = ReferenceEquals(depthState, DepthStateDefault) && Constants.ENABLE_DEFERRED_ACTOR_MESH_DRAWS;
+            if (deferOpaqueActors)
+                ModelObject.BeginDeferredActorMeshDraws();
+
             var spriteBatch = GraphicsManager.Instance.Sprite;
             Helpers.SpriteBatchScope? scope = null;
             BlendState currentBlend = null;
             SamplerState currentSampler = null;
             DepthStencilState currentBatchDepth = null;
 
-            for (int i = 0; i < list.Count; i++)
+            try
             {
-                var obj = list[i];
-                if (obj == null)
-                    continue;
-
-                obj.DepthState = depthState;
-
-                bool usesSpriteBatch =
-                    obj is SpriteObject ||
-                    obj is WaterMistParticleSystem ||
-                    obj is ElfBuffOrbTrail;
-
-                if (usesSpriteBatch)
+                for (int i = 0; i < list.Count; i++)
                 {
-                    var blend = obj.BlendState ?? BlendState.AlphaBlend;
-                    SamplerState sampler;
-                    if (obj is WaterMistParticleSystem || obj is ElfBuffOrbTrail)
+                    var obj = list[i];
+                    if (obj == null)
+                        continue;
+
+                    obj.DepthState = depthState;
+
+                    bool usesSpriteBatch =
+                        obj is SpriteObject ||
+                        obj is WaterMistParticleSystem ||
+                        obj is ElfBuffOrbTrail;
+
+                    if (usesSpriteBatch)
                     {
-                        sampler = SamplerState.LinearClamp;
+                        if (deferOpaqueActors)
+                            ModelObject.FlushDeferredActorMeshDraws(GraphicsDevice);
+
+                        var blend = obj.BlendState ?? BlendState.AlphaBlend;
+                        SamplerState sampler;
+                        if (obj is WaterMistParticleSystem || obj is ElfBuffOrbTrail)
+                        {
+                            sampler = SamplerState.LinearClamp;
+                        }
+                        else
+                        {
+                            sampler = ReferenceEquals(blend, BlendState.Additive)
+                                ? GraphicsManager.GetQualityLinearSamplerState()
+                                : GraphicsManager.GetQualitySamplerState();
+                        }
+                        // Elf buff orb is rendered in solid-in-front pass for proper owner ordering,
+                        // but as additive sprite it must not write depth (quad-shaped occlusion artifacts).
+                        var batchDepth =
+                            obj is WaterMistParticleSystem ||
+                            obj is ElfBuffOrbTrail ||
+                            obj is ElfBuffOrbitingLight
+                                ? DepthStencilState.DepthRead
+                                : depthState;
+
+                        if (scope == null ||
+                            !ReferenceEquals(blend, currentBlend) ||
+                            !ReferenceEquals(sampler, currentSampler) ||
+                            !ReferenceEquals(batchDepth, currentBatchDepth))
+                        {
+                            scope?.Dispose();
+                            scope = new Helpers.SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, blend, sampler, batchDepth);
+                            currentBlend = blend;
+                            currentSampler = sampler;
+                            currentBatchDepth = batchDepth;
+                        }
+
+                        obj.Draw(time);
                     }
                     else
                     {
-                        sampler = ReferenceEquals(blend, BlendState.Additive)
-                            ? GraphicsManager.GetQualityLinearSamplerState()
-                            : GraphicsManager.GetQualitySamplerState();
-                    }
-                    // Elf buff orb is rendered in solid-in-front pass for proper owner ordering,
-                    // but as additive sprite it must not write depth (quad-shaped occlusion artifacts).
-                    var batchDepth =
-                        obj is WaterMistParticleSystem ||
-                        obj is ElfBuffOrbTrail ||
-                        obj is ElfBuffOrbitingLight
-                            ? DepthStencilState.DepthRead
-                            : depthState;
-
-                    if (scope == null ||
-                        !ReferenceEquals(blend, currentBlend) ||
-                        !ReferenceEquals(sampler, currentSampler) ||
-                        !ReferenceEquals(batchDepth, currentBatchDepth))
-                    {
                         scope?.Dispose();
-                        scope = new Helpers.SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, blend, sampler, batchDepth);
-                        currentBlend = blend;
-                        currentSampler = sampler;
-                        currentBatchDepth = batchDepth;
+                        scope = null;
+                        currentBlend = null;
+                        currentSampler = null;
+                        currentBatchDepth = null;
+
+                        obj.Draw(time);
                     }
 
-                    obj.Draw(time);
+                    obj.RenderOrder = ++_renderCounter;
                 }
-                else
-                {
-                    scope?.Dispose();
-                    scope = null;
-                    currentBlend = null;
-                    currentSampler = null;
-                    currentBatchDepth = null;
-
-                    obj.Draw(time);
-                }
-
-                obj.RenderOrder = ++_renderCounter;
             }
-
-            scope?.Dispose();
+            finally
+            {
+                scope?.Dispose();
+                if (deferOpaqueActors)
+                    ModelObject.EndDeferredActorMeshDraws(GraphicsDevice);
+            }
         }
 
         private void DrawAfterPass(List<WorldObject> list, DepthStencilState state, GameTime time)
@@ -811,8 +826,21 @@ namespace Client.Main.Controls
             var objCount = list.Count;
             if (objCount == 0) return;
             SetDepthState(state);
-            for (var i = 0; i < objCount; i++)
-                list[i].DrawAfter(time);
+
+            bool deferAdditiveActors = ReferenceEquals(state, DepthStateDefault) && Constants.ENABLE_DEFERRED_ACTOR_MESH_DRAWS;
+            if (deferAdditiveActors)
+                ModelObject.BeginDeferredActorAfterMeshDraws();
+
+            try
+            {
+                for (var i = 0; i < objCount; i++)
+                    list[i].DrawAfter(time);
+            }
+            finally
+            {
+                if (deferAdditiveActors)
+                    ModelObject.EndDeferredActorAfterMeshDraws(GraphicsDevice);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -6,6 +6,7 @@ using Microsoft.Xna.Framework.Graphics;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace Client.Main.Controls.Terrain
 {
@@ -55,6 +56,16 @@ namespace Client.Main.Controls.Terrain
         // Reusable per-texture GPU index buffers (avoids DynamicBufferPool rent/return churn per flush)
         private readonly DynamicIndexBuffer[] _reusableTileIndexBuffers = new DynamicIndexBuffer[256];
         private readonly DynamicIndexBuffer[] _reusableTileAlphaIndexBuffers = new DynamicIndexBuffer[256];
+
+        // Per-texture upload cache to skip redundant DynamicIndexBuffer.SetData when terrain view is unchanged
+        private readonly ulong[] _lastTileIndexHash = new ulong[256];
+        private readonly int[] _lastTileIndexCount = new int[256];
+        private readonly DynamicIndexBuffer[] _lastTileIndexBuffer = new DynamicIndexBuffer[256];
+        private readonly bool[] _tileIndexOverflowed = new bool[256];
+        private readonly ulong[] _lastTileAlphaIndexHash = new ulong[256];
+        private readonly int[] _lastTileAlphaIndexCount = new int[256];
+        private readonly DynamicIndexBuffer[] _lastTileAlphaIndexBuffer = new DynamicIndexBuffer[256];
+        private readonly bool[] _tileAlphaIndexOverflowed = new bool[256];
 
         // Buffers for a single terrain tile quad
         private readonly TerrainVertexPositionColorNormalTexture[] _terrainVertices = new TerrainVertexPositionColorNormalTexture[6];
@@ -1404,6 +1415,8 @@ namespace Client.Main.Controls.Terrain
 
             if (dstOff + 6 > TileBatchIndices)
             {
+                if (alphaLayer) _tileAlphaIndexOverflowed[texIndex] = true;
+                else _tileIndexOverflowed[texIndex] = true;
                 FlushSingleTextureIndexed(texIndex, alphaLayer);
                 dstOff = 0;
                 batch = GetTileIndexBatchBuffer(texIndex, alphaLayer, 6);
@@ -1426,6 +1439,29 @@ namespace Client.Main.Controls.Terrain
             batch[dstOff + 4] = i4;
             batch[dstOff + 5] = i1;
             counters[texIndex] = dstOff + 6;
+        }
+
+        private static ulong ComputeIndexBatchHash(ushort[] batch, int indexCount)
+        {
+            const ulong offsetBasis = 14695981039346656037UL;
+            const ulong prime = 1099511628211UL;
+
+            ulong hash = offsetBasis;
+            ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(batch.AsSpan(0, indexCount));
+            ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(bytes);
+            for (int i = 0; i < words.Length; i++)
+            {
+                hash ^= words[i];
+                hash *= prime;
+            }
+
+            int tailStart = words.Length * 8;
+            for (int i = tailStart; i < bytes.Length; i++)
+            {
+                hash ^= bytes[i];
+                hash *= prime;
+            }
+            return hash;
         }
 
         private DynamicIndexBuffer GetReusableIndexBuffer(int texIndex, bool alphaLayer, int requiredIndices)
@@ -1496,9 +1532,43 @@ namespace Client.Main.Controls.Terrain
                 return;
             }
 
+            var overflowedFlags = alphaLayer ? _tileAlphaIndexOverflowed : _tileIndexOverflowed;
+            var lastBuffers = alphaLayer ? _lastTileAlphaIndexBuffer : _lastTileIndexBuffer;
+            var lastCounts = alphaLayer ? _lastTileAlphaIndexCount : _lastTileIndexCount;
+            var lastHashes = alphaLayer ? _lastTileAlphaIndexHash : _lastTileIndexHash;
+
+            bool needsUpload = true;
+            ulong batchHash = 0;
+            if (Constants.ENABLE_TERRAIN_INDEX_UPLOAD_CACHE && !overflowedFlags[texIndex])
+            {
+                batchHash = ComputeIndexBatchHash(batch, indexCount);
+                if (ReferenceEquals(lastBuffers[texIndex], indexBuffer) &&
+                    lastCounts[texIndex] == indexCount &&
+                    lastHashes[texIndex] == batchHash)
+                {
+                    needsUpload = false;
+                }
+            }
+
             try
             {
-                indexBuffer.SetData(batch, 0, indexCount, SetDataOptions.Discard);
+                if (needsUpload)
+                {
+                    indexBuffer.SetData(batch, 0, indexCount, SetDataOptions.Discard);
+                    if (overflowedFlags[texIndex])
+                    {
+                        lastBuffers[texIndex] = null;
+                        lastCounts[texIndex] = 0;
+                        lastHashes[texIndex] = 0;
+                    }
+                    else
+                    {
+                        lastBuffers[texIndex] = indexBuffer;
+                        lastCounts[texIndex] = indexCount;
+                        lastHashes[texIndex] = batchHash;
+                    }
+                }
+
                 _graphicsDevice.SetVertexBuffer(vb);
                 _graphicsDevice.Indices = indexBuffer;
 
@@ -1518,6 +1588,7 @@ namespace Client.Main.Controls.Terrain
                 _graphicsDevice.Indices = null;
             }
 
+            overflowedFlags[texIndex] = false;
             if (alphaLayer) _tileAlphaIndexCounts[texIndex] = 0;
             else _tileIndexCounts[texIndex] = 0;
         }
@@ -1769,6 +1840,14 @@ namespace Client.Main.Controls.Terrain
                 _reusableTileIndexBuffers[i] = null;
                 _reusableTileAlphaIndexBuffers[i]?.Dispose();
                 _reusableTileAlphaIndexBuffers[i] = null;
+                _lastTileIndexBuffer[i] = null;
+                _lastTileIndexCount[i] = 0;
+                _lastTileIndexHash[i] = 0;
+                _tileIndexOverflowed[i] = false;
+                _lastTileAlphaIndexBuffer[i] = null;
+                _lastTileAlphaIndexCount[i] = 0;
+                _lastTileAlphaIndexHash[i] = 0;
+                _tileAlphaIndexOverflowed[i] = false;
             }
 
             _terrainVertexBufferBase?.Dispose();

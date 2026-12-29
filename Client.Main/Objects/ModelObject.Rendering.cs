@@ -374,7 +374,51 @@ namespace Client.Main.Objects
                     if (highlightAllowed)
                         DrawMeshesHighlight(meshIndices, highlightMatrix, highlightColor);
 
-                    // Shadow/highlight passes change the active shader; reapply the main effect before fast draws.
+                    bool forcePerMeshTransparency = !Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
+                                                    stateKey.BlendState != BlendState.Opaque;
+
+                    // Try deferring eligible actor meshes so all players/NPCs/monsters are sorted by shader/texture.
+                    bool canDeferGroup = !highlightAllowed &&
+                                         ((!isAfterDraw && s_deferActorMeshDraws) ||
+                                          (isAfterDraw && s_deferActorAfterMeshDraws && IsCommutativeAdditiveBlend(stateKey.BlendState))) &&
+                                         HasWalkerAncestor();
+
+                    if (canDeferGroup)
+                    {
+                        bool anyDeferred = false;
+                        bool allDeferred = true;
+                        for (int n = 0; n < meshIndices.Count; n++)
+                        {
+                            int mi = meshIndices[n];
+                            if (TryQueueDeferredMesh(mi, stateKey.Texture, stateKey.BlendState, stateKey.TwoSided, isAfterDraw))
+                            {
+                                anyDeferred = true;
+                            }
+                            else
+                            {
+                                allDeferred = false;
+                                if (NeedsSpecialShaderForMesh(mi) || forcePerMeshTransparency)
+                                {
+                                    DrawMesh(mi);
+                                }
+                                else
+                                {
+                                    if (effect != null)
+                                    {
+                                        var passes = effect.CurrentTechnique.Passes;
+                                        for (int p = 0; p < passes.Count; p++)
+                                            passes[p].Apply();
+                                    }
+                                    DrawMeshFastAlpha(mi);
+                                }
+                            }
+                        }
+
+                        if (anyDeferred || allDeferred)
+                            continue;
+                    }
+
+                    // Bind effect once per group (immediate path)
                     if (effect != null)
                     {
                         var passes = effect.CurrentTechnique.Passes;
@@ -385,8 +429,6 @@ namespace Client.Main.Objects
                     // Draw all meshes in this state group
                     // When dynamic lighting is disabled and blend state is non-opaque, force per-mesh path
                     // to ensure proper DepthStencilState handling and BasicEffect usage for alpha blending
-                    bool forcePerMeshTransparency = !Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
-                                                    stateKey.BlendState != BlendState.Opaque;
                     for (int n = 0; n < meshIndices.Count; n++)
                     {
                         int mi = meshIndices[n];

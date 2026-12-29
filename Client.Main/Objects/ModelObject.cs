@@ -666,6 +666,13 @@ namespace Client.Main.Objects
             return false;
         }
 
+        /// <summary>
+        /// Indicates whether the active shader/backend supports GPU bone-palette skinning.
+        /// Currently false on Muoffline (vs_3_0/ps_3_0 shaders lack BonePaletteTexture / Texture2D.Load),
+        /// so CPU skinning remains the guaranteed fallback on iOS/OPENGL.
+        /// </summary>
+        public static bool IsGpuSkinningBackendSupported => false;
+
         private static float GetCachedTime()
         {
             int currentTick = Environment.TickCount;
