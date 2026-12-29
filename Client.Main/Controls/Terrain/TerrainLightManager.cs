@@ -143,16 +143,22 @@ namespace Client.Main.Controls.Terrain
                 return;
             }
 
-            _activeLightsVersion++;
-
-            _activeLights.Clear();
             var world = _parent.World;
             if (_dynamicLights.Count == 0 || world == null)
             {
-                ClearLightGridState();
-                InvalidateLightCache();
+                if (_activeLights.Count > 0 || _precomputedActiveLights.Count > 0)
+                {
+                    _activeLightsVersion++;
+                    _activeLights.Clear();
+                    ClearLightGridState();
+                    InvalidateLightCache();
+                }
                 return;
             }
+
+            _activeLightsVersion++;
+
+            _activeLights.Clear();
 
             bool isLoginScene = _parent.Scene is LoginScene;
             bool enableLowQualityCheck = Constants.ENABLE_LOW_QUALITY_SWITCH &&

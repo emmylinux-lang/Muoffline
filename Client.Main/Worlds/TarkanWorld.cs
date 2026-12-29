@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls;
+using Client.Main.Controls;
 using Client.Main.Core.Utilities;
 using Client.Main.Objects.Worlds.Tarkan;
 using Microsoft.Xna.Framework;
@@ -47,6 +47,10 @@ namespace Client.Main.Worlds
             }
             Walker.MoveTargetPosition = Walker.TargetPosition;
             Walker.Position = Walker.TargetPosition;
+
+            // SourceMain WaterMove: WD_8TARKAN = (WorldTime % 40000) * 0.000025f -> 0.025 UV/s
+            Terrain.WaterSpeed = 0.025f;
+
             base.AfterLoad();
         }
 

@@ -78,6 +78,8 @@ namespace Client.Main.Objects
             s_deferredOpaqueMeshesThisFrame = 0;
             s_deferredAdditiveMeshesThisFrame = 0;
             s_deferredShaderSwitchesThisFrame = 0;
+            s_lastDynamicLightingOwner = null;
+            s_lastDynamicLightingInvocationId = -1;
         }
 
         internal static void BeginDeferredActorMeshDraws()
@@ -96,6 +98,8 @@ namespace Client.Main.Objects
             {
                 s_deferActorMeshDraws = false;
                 s_deferredOpaqueMeshDraws.Clear();
+                s_lastDynamicLightingOwner = null;
+                s_lastDynamicLightingInvocationId = -1;
             }
         }
 
@@ -115,6 +119,8 @@ namespace Client.Main.Objects
             {
                 s_deferActorAfterMeshDraws = false;
                 s_deferredAdditiveMeshDraws.Clear();
+                s_lastDynamicLightingOwner = null;
+                s_lastDynamicLightingInvocationId = -1;
             }
         }
 

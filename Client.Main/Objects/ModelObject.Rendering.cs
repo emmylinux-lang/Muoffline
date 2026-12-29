@@ -306,9 +306,18 @@ namespace Client.Main.Objects
             if (doShadow && World?.Terrain != null)
             {
                 // Fade blob shadow slightly in strong local light so ground illumination stays visible.
-                var dyn = World.Terrain.EvaluateDynamicLight(new Vector2(worldPos.Translation.X, worldPos.Translation.Y));
-                float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
-                shadowOpacity *= MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
+                // Cache light factor on the actor root so attached armor/weapons reuse it once per frame.
+                var shadowRoot = GetShadowActorRoot();
+                int frame = MuGame.FrameIndex;
+                if (shadowRoot._shadowOpacityCacheFrame != frame)
+                {
+                    var rootPos = shadowRoot.WorldPosition.Translation;
+                    var dyn = World.Terrain.EvaluateDynamicLight(new Vector2(rootPos.X, rootPos.Y));
+                    float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
+                    shadowRoot._cachedShadowOpacity = MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
+                    shadowRoot._shadowOpacityCacheFrame = frame;
+                }
+                shadowOpacity *= shadowRoot._cachedShadowOpacity;
             }
 
             bool highlightAllowed = !isAfterDraw && !LowQuality && IsMouseHover &&
@@ -362,14 +371,6 @@ namespace Client.Main.Objects
                         gd.RasterizerState = targetRasterizer;
                     if (effect != null && effect.Texture != stateKey.Texture)
                         effect.Texture = stateKey.Texture;
-
-                    // Bind effect once per group
-                    if (effect != null)
-                    {
-                        var passes = effect.CurrentTechnique.Passes;
-                        for (int p = 0; p < passes.Count; p++)
-                            passes[p].Apply();
-                    }
 
                     // Object-level shadow and highlight passes
                     if (doShadow && !useShadowMap)
@@ -948,10 +949,11 @@ namespace Client.Main.Objects
 
                     gd.BlendState = blendState;
 
-                    if (_dynamicLightingPreparedInvocationId != _drawModelInvocationId)
+                    if (!ReferenceEquals(s_lastDynamicLightingOwner, this) || s_lastDynamicLightingInvocationId != _drawModelInvocationId)
                     {
                         PrepareDynamicLightingEffect(effect);
-                        _dynamicLightingPreparedInvocationId = _drawModelInvocationId;
+                        s_lastDynamicLightingOwner = this;
+                        s_lastDynamicLightingInvocationId = _drawModelInvocationId;
                     }
 
                     // Set texture

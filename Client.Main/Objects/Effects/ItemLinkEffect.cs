@@ -216,15 +216,19 @@ namespace Client.Main.Objects.Effects
                 Vector3 a = r.Points[i], b = r.Points[i + 1];
                 // RenderJoints: U = (NumTails - j) / (MaxTails - 1); the newest tail has the largest U.
                 float uA = (r.Count - 1 - i) / 49f, uB = (r.Count - 2 - i) / 49f;
-                foreach (var offset in new[] { across, vertical })
-                {
-                    int v = quad * 4;
-                    _vertices[v] = new VertexPositionColorTexture(a - offset, color, new Vector2(uA, 0f));
-                    _vertices[v + 1] = new VertexPositionColorTexture(b - offset, color, new Vector2(uB, 0f));
-                    _vertices[v + 2] = new VertexPositionColorTexture(b + offset, color, new Vector2(uB, 1f));
-                    _vertices[v + 3] = new VertexPositionColorTexture(a + offset, color, new Vector2(uA, 1f));
-                    quad++;
-                }
+                int v = quad * 4;
+                _vertices[v] = new VertexPositionColorTexture(a - across, color, new Vector2(uA, 0f));
+                _vertices[v + 1] = new VertexPositionColorTexture(b - across, color, new Vector2(uB, 0f));
+                _vertices[v + 2] = new VertexPositionColorTexture(b + across, color, new Vector2(uB, 1f));
+                _vertices[v + 3] = new VertexPositionColorTexture(a + across, color, new Vector2(uA, 1f));
+                quad++;
+
+                v = quad * 4;
+                _vertices[v] = new VertexPositionColorTexture(a - vertical, color, new Vector2(uA, 0f));
+                _vertices[v + 1] = new VertexPositionColorTexture(b - vertical, color, new Vector2(uB, 0f));
+                _vertices[v + 2] = new VertexPositionColorTexture(b + vertical, color, new Vector2(uB, 1f));
+                _vertices[v + 3] = new VertexPositionColorTexture(a + vertical, color, new Vector2(uA, 1f));
+                quad++;
             }
             return quad;
         }

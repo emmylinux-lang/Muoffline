@@ -357,8 +357,8 @@ namespace Client.Main.Objects
                     }
                     else
                     {
-                        // Only throttle animation updates for non-critical objects (NPCs, monsters)
-                        const double ANIMATION_UPDATE_INTERVAL_MS = 20; // Max 20 Hz for non-critical objects
+                        // Throttle animation buffer updates for non-critical objects (~30 Hz).
+                        const double ANIMATION_UPDATE_INTERVAL_MS = 33;
 
                         if (_lastFrameTimeMs - _lastAnimationUpdateTime > ANIMATION_UPDATE_INTERVAL_MS)
                         {

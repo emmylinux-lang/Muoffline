@@ -137,15 +137,8 @@ namespace Client.Main.Objects
             // Apply fading BEFORE base.Update so buffers/shaders see updated alpha/color this frame
             if (_isFading)
             {
-                RenderShadow = false;
-                // Also disable shadows for all equipment (weapons, shields, etc.)
-                foreach (var child in Children)
-                {
-                    if (child is ModelObject modelChild)
-                    {
-                        modelChild.RenderShadow = false;
-                    }
-                }
+                if (RenderShadow)
+                    RenderShadow = false; // OnRenderShadowChanged propagates to linked children
                 _fadeTimer += (float)gameTime.ElapsedGameTime.TotalSeconds;
                 float p = MathHelper.Clamp(_fadeTimer / _fadeDuration, 0f, 1f);
 
@@ -156,7 +149,7 @@ namespace Client.Main.Objects
                 // Also darken body color for shader paths that ignore alpha
                 byte shade = (byte)(255 * Alpha);
                 Color = new Color(shade, shade, shade, (byte)255);
-                InvalidateBuffers();
+                InvalidateBuffers(BufferFlagLighting | BufferFlagMaterial);
 
                 // Compute terrain height to sink under ground reliably
                 float groundZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? _startZ;

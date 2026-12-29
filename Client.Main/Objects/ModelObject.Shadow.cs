@@ -25,6 +25,13 @@ namespace Client.Main.Objects
 
         private bool TryGetShadowMatrix(out Matrix shadowWorld)
         {
+            int frame = MuGame.FrameIndex;
+            if (_shadowMatrixCacheFrame == frame)
+            {
+                shadowWorld = _cachedShadowMatrix;
+                return _shadowMatrixCacheValid;
+            }
+
             shadowWorld = Matrix.Identity;
 
             try
@@ -34,13 +41,21 @@ namespace Client.Main.Objects
                 if (ParentBoneLink >= 0 && Parent is ModelObject parentModel)
                 {
                     if (!parentModel.TryGetShadowMatrix(out Matrix parentShadowWorld))
+                    {
+                        _shadowMatrixCacheFrame = frame;
+                        _shadowMatrixCacheValid = false;
+                        _cachedShadowMatrix = Matrix.Identity;
                         return false;
+                    }
 
                     Matrix localMatrix = Matrix.CreateScale(EffectiveScale) *
                                          Matrix.CreateFromQuaternion(MathUtils.AngleQuaternion(Angle)) *
                                          Matrix.CreateTranslation(Position);
 
                     shadowWorld = localMatrix * ParentBodyOrigin * parentShadowWorld;
+                    _shadowMatrixCacheFrame = frame;
+                    _shadowMatrixCacheValid = true;
+                    _cachedShadowMatrix = shadowWorld;
                     return true;
                 }
 
@@ -70,11 +85,17 @@ namespace Client.Main.Objects
                     * Matrix.CreateRotationZ(angleRad)
                     * Matrix.CreateTranslation(shadowPos + new Vector3(0f, 0f, shadowBias));
 
+                _shadowMatrixCacheFrame = frame;
+                _shadowMatrixCacheValid = true;
+                _cachedShadowMatrix = shadowWorld;
                 return true;
             }
             catch (Exception ex)
             {
                 _logger?.LogDebug("Error creating shadow matrix: {Message}", ex.Message);
+                _shadowMatrixCacheFrame = frame;
+                _shadowMatrixCacheValid = false;
+                _cachedShadowMatrix = Matrix.Identity;
                 return false;
             }
         }

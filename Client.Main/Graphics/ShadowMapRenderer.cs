@@ -203,12 +203,13 @@ namespace Client.Main.Graphics
             bool enabled = IsReady && _shadowMap != null;
             effect.Parameters["ShadowsEnabled"]?.SetValue(enabled ? 1.0f : 0.0f);
             effect.Parameters["ShadowMap"]?.SetValue(enabled ? _shadowMap : null);
-            effect.Parameters["LightViewProjection"]?.SetValue(LightViewProjection);
-            effect.Parameters["ShadowMapTexelSize"]?.SetValue(_shadowMap != null
-                ? new Vector2(1f / _shadowMap.Width, 1f / _shadowMap.Height)
-                : Vector2.Zero);
-            effect.Parameters["ShadowBias"]?.SetValue(Constants.SHADOW_BIAS);
-            effect.Parameters["ShadowNormalBias"]?.SetValue(Constants.SHADOW_NORMAL_BIAS);
+            if (enabled)
+            {
+                effect.Parameters["LightViewProjection"]?.SetValue(LightViewProjection);
+                effect.Parameters["ShadowMapTexelSize"]?.SetValue(new Vector2(1f / _shadowMap.Width, 1f / _shadowMap.Height));
+                effect.Parameters["ShadowBias"]?.SetValue(Constants.SHADOW_BIAS);
+                effect.Parameters["ShadowNormalBias"]?.SetValue(Constants.SHADOW_NORMAL_BIAS);
+            }
             // Shader expects SunDirection as light->world; it internally negates it to get the vector toward the light.
             effect.Parameters["SunDirection"]?.SetValue(LightDirection);
         }

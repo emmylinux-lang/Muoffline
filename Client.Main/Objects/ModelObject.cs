@@ -172,7 +172,15 @@ namespace Client.Main.Objects
         private int[] _dynamicLightSelectionIndices;
 
         private int _drawModelInvocationId = 0;
-        private int _dynamicLightingPreparedInvocationId = -1;
+        private static ModelObject s_lastDynamicLightingOwner;
+        private static int s_lastDynamicLightingInvocationId = -1;
+
+        // Per-frame blob shadow cache (avoids recomputing terrain height/dynamic light for every attached gear part).
+        private int _shadowMatrixCacheFrame = int.MinValue;
+        private bool _shadowMatrixCacheValid;
+        private Matrix _cachedShadowMatrix;
+        private int _shadowOpacityCacheFrame = int.MinValue;
+        private float _cachedShadowOpacity = 1f;
 
         #endregion
 
@@ -517,7 +525,9 @@ namespace Client.Main.Objects
                 _isBlending = parent._isBlending;
                 _blendElapsed = parent._blendElapsed;
 
-                if (parent._isBlending || parent.BoneTransform != null)
+                // Parent's InvalidateBuffers(BUFFER_FLAG_ANIMATION) already propagates to children
+                // when bones change; only force updates while blending.
+                if (parent._isBlending)
                     InvalidateBuffers(BUFFER_FLAG_ANIMATION);
             }
 
@@ -530,8 +540,9 @@ namespace Client.Main.Objects
                     int desiredStride = 1;
                     if (!walker.IsMainWalker)
                     {
-                        // Keep nearby animations smooth; only throttle when low-quality is active.
-                        desiredStride = walker.IsOneShotPlaying ? 1 : (LowQuality ? 4 : 1);
+                        // Respect the walker's own stride (e.g. PlayerObject uses 2 for remote players)
+                        // instead of forcing it back to 1 every frame.
+                        desiredStride = walker.IsOneShotPlaying ? 1 : (LowQuality ? 4 : walker.AnimationUpdateStride);
                     }
 
                     if (AnimationUpdateStride != desiredStride)
@@ -550,41 +561,36 @@ namespace Client.Main.Objects
 
             if (AllowLightingUpdates && !LinkParentAnimation && _contentLoaded)
             {
-                // Like old code: Check if lighting has changed significantly (for static objects)
+                // PERFORMANCE: Only sample/invalidate lighting on CPU lighting path — shader lighting does not need buffer rebuilds.
                 bool hasDynamicLightingShader = Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
                                                GraphicsManager.Instance.DynamicLightingEffect != null;
 
-                Vector3 currentLight;
-
-                // CPU lighting path (shader disabled): sample terrain light on a small grid
-                if (!hasDynamicLightingShader && LightEnabled && World?.Terrain != null)
-                {
-                    var pos = WorldPosition.Translation;
-                    var cell = new Vector2(
-                        MathF.Floor(pos.X / _LIGHT_SAMPLE_GRID),
-                        MathF.Floor(pos.Y / _LIGHT_SAMPLE_GRID));
-
-                    if (_lastLightSampleCell != cell)
-                    {
-                        // Terrain base light
-                        _lastSampledLight = World.Terrain.EvaluateTerrainLight(pos.X, pos.Y);
-                        // Include dynamic lights on CPU path only
-                        _lastSampledLight += World.Terrain.EvaluateDynamicLight(new Vector2(pos.X, pos.Y));
-                        _lastLightSampleCell = cell;
-                    }
-
-                    currentLight = _lastSampledLight + Light;
-                }
-                else
-                {
-                    currentLight = LightEnabled && World?.Terrain != null
-                        ? World.Terrain.EvaluateTerrainLight(WorldPosition.Translation.X, WorldPosition.Translation.Y) + Light
-                        : Light;
-                }
-
-                // PERFORMANCE: Only invalidate lighting for CPU lighting path - shader lighting doesn't need buffer rebuilds
                 if (!hasDynamicLightingShader)
                 {
+                    Vector3 currentLight;
+                    if (LightEnabled && World?.Terrain != null)
+                    {
+                        var pos = WorldPosition.Translation;
+                        var cell = new Vector2(
+                            MathF.Floor(pos.X / _LIGHT_SAMPLE_GRID),
+                            MathF.Floor(pos.Y / _LIGHT_SAMPLE_GRID));
+
+                        if (_lastLightSampleCell != cell)
+                        {
+                            // Terrain base light
+                            _lastSampledLight = World.Terrain.EvaluateTerrainLight(pos.X, pos.Y);
+                            // Include dynamic lights on CPU path only
+                            _lastSampledLight += World.Terrain.EvaluateDynamicLight(new Vector2(pos.X, pos.Y));
+                            _lastLightSampleCell = cell;
+                        }
+
+                        currentLight = _lastSampledLight + Light;
+                    }
+                    else
+                    {
+                        currentLight = Light;
+                    }
+
                     // Reduce throttling for PlayerObjects to ensure proper rendering
                     bool isMainPlayer = this is PlayerObject p && p.IsMainWalker;
                     double lightUpdateInterval = isMainPlayer

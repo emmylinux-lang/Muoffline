@@ -227,7 +227,28 @@ namespace Client.Main.Controls.Terrain
 
         public void Update(GameTime time)
         {
+            if (WaterSpeed == 0f)
+                return;
+
             _waterTotal += (float)time.ElapsedGameTime.TotalSeconds * WaterSpeed;
+
+            // Keep WaterTotal bounded so mobile fp16/float shader UVs stay crisp over long sessions.
+            if (DistortionAmplitude == 0f)
+            {
+                if (_waterTotal >= 1f || _waterTotal <= -1f)
+                    _waterTotal %= 1f;
+            }
+            else
+            {
+                float freq = MathF.Max(0.01f, DistortionFrequency);
+                // 355/113 approximates pi to <3e-7; 710 is an integer (seamless for UnitX/UnitY flow)
+                // and ~113 * 2*pi (seamless for f=1/2 sin/cos distortion).
+                float wrap = MathF.Abs(freq - 1f) < 0.001f ? 710f
+                           : MathF.Abs(freq - 2f) < 0.001f ? 355f
+                           : MathF.Max(1f, MathF.Round(200f / (MathF.Tau / freq))) * (MathF.Tau / freq);
+                if (_waterTotal >= wrap || _waterTotal <= -wrap)
+                    _waterTotal %= wrap;
+            }
         }
 
         private void EnsureVertexCache()
@@ -1137,17 +1158,28 @@ namespace Client.Main.Controls.Terrain
             if (textureIndex == 5 && !noFlow) // Water with flow/distortion
             {
                 var flowOff = _waterFlowDir * _waterTotal;
-                float wrapPeriod = 2 * (float)Math.PI / Math.Max(0.01f, DistortionFrequency);
+                float freq = MathF.Max(0.01f, DistortionFrequency);
+                float wrapPeriod = MathF.Tau / freq;
                 float waterPhase = _waterTotal % wrapPeriod;
 
-                _terrainTextureCoords[0].X = suf + flowOff.X + (float)Math.Sin((suf + waterPhase) * DistortionFrequency) * DistortionAmplitude;
-                _terrainTextureCoords[0].Y = svf + flowOff.Y + (float)Math.Cos((svf + waterPhase) * DistortionFrequency) * DistortionAmplitude;
-                _terrainTextureCoords[1].X = suf + uvW + flowOff.X + (float)Math.Sin((suf + uvW + waterPhase) * DistortionFrequency) * DistortionAmplitude;
-                _terrainTextureCoords[1].Y = svf + flowOff.Y + (float)Math.Cos((svf + waterPhase) * DistortionFrequency) * DistortionAmplitude;
-                _terrainTextureCoords[2].X = _terrainTextureCoords[1].X;
-                _terrainTextureCoords[2].Y = svf + uvH + flowOff.Y + (float)Math.Cos((svf + uvH + waterPhase) * DistortionFrequency) * DistortionAmplitude;
-                _terrainTextureCoords[3].X = _terrainTextureCoords[0].X;
-                _terrainTextureCoords[3].Y = _terrainTextureCoords[2].Y;
+                float sin0 = MathF.Sin((suf + waterPhase) * DistortionFrequency) * DistortionAmplitude;
+                float sin1 = MathF.Sin((suf + uvW + waterPhase) * DistortionFrequency) * DistortionAmplitude;
+                float cos0 = MathF.Cos((svf + waterPhase) * DistortionFrequency) * DistortionAmplitude;
+                float cos1 = MathF.Cos((svf + uvH + waterPhase) * DistortionFrequency) * DistortionAmplitude;
+
+                float u0 = suf + flowOff.X + sin0;
+                float u1 = suf + uvW + flowOff.X + sin1;
+                float v0 = svf + flowOff.Y + cos0;
+                float v1 = svf + uvH + flowOff.Y + cos1;
+
+                _terrainTextureCoords[0].X = u0;
+                _terrainTextureCoords[0].Y = v0;
+                _terrainTextureCoords[1].X = u1;
+                _terrainTextureCoords[1].Y = v0;
+                _terrainTextureCoords[2].X = u1;
+                _terrainTextureCoords[2].Y = v1;
+                _terrainTextureCoords[3].X = u0;
+                _terrainTextureCoords[3].Y = v1;
             }
             else
             {
