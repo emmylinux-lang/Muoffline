@@ -33,7 +33,12 @@ namespace Client.Main.Controllers
 
         public AnimationController(WalkerObject owner) => _owner = owner;
 
-        public bool IsOneShotPlaying => _currentOneShot.HasValue && !_oneShotEnded && !_forceReturnToIdle;
+        public bool IsOneShotPlaying =>
+            (_currentOneShot.HasValue && !_oneShotEnded && !_forceReturnToIdle) ||
+            (_heldLoop.HasValue && _owner.CurrentAction == _heldLoop.Value);
+
+        // Nova charge (HELL_BEGIN) loops until an explicit release; while held, movement/idle logic must not replace it.
+        private ushort? _heldLoop;
 
         public void NotifyAnimationCompleted()
         {
@@ -67,6 +72,7 @@ namespace Client.Main.Controllers
             ClearTimer();
             _oneShotEnded = false;
             _forceReturnToIdle = false;
+            _heldLoop = null;
 
             _serverControlled = false;
             _currentOneShot = actionIndex;
@@ -89,16 +95,21 @@ namespace Client.Main.Controllers
 
         public void PlayAnimation(ushort idx, bool fromServer = false)
         {
+            TryPlayAnimation(idx, fromServer);
+        }
+
+        internal bool TryPlayAnimation(ushort idx, bool fromServer)
+        {
             var kind = GetAnimationType(idx);
 
             if (_currentOneShot.HasValue &&
                 GetAnimationType(_currentOneShot.Value) == AnimationType.Death &&
                 kind != AnimationType.Death)
             {
-                return;
+                return false;
             }
 
-            if (!AllowWhenDead(kind)) return;
+            if (!AllowWhenDead(kind)) return false;
 
             ClearTimer();
             _oneShotEnded = false;
@@ -108,7 +119,13 @@ namespace Client.Main.Controllers
             _owner.CurrentAction = idx;
             _owner.InvalidateBuffers();
 
-            if (IsReturnable(kind))
+            _heldLoop = null;
+            if (ShouldLoopWithoutAutoReturn(idx, kind))
+            {
+                _currentOneShot = null;
+                _heldLoop = idx;
+            }
+            else if (IsReturnable(kind))
             {
                 _currentOneShot = idx;
                 StartBackupTimer(idx);
@@ -122,6 +139,8 @@ namespace Client.Main.Controllers
             {
                 _currentOneShot = null;
             }
+
+            return true;
         }
 
         public void PlayAnimation(ushort idx) => PlayAnimation(idx, false);
@@ -135,6 +154,7 @@ namespace Client.Main.Controllers
             _oneShotEnded = false;
             _forceReturnToIdle = false;
             _currentOneShot = null;
+            _heldLoop = null;
             _serverControlled = false;
             _returnActionOverride = null;
             _onOneShotComplete = null;
@@ -286,6 +306,15 @@ namespace Client.Main.Controllers
         private static bool IsReturnable(AnimationType t)
             => t is AnimationType.Attack or AnimationType.Skill or AnimationType.Emote or AnimationType.Appear;
 
+        private bool ShouldLoopWithoutAutoReturn(ushort actionIndex, AnimationType type)
+        {
+            if (type != AnimationType.Skill || _owner is not PlayerObject)
+                return false;
+
+            // Keep Nova charge (HELL_BEGIN) looping until explicit release instead of auto-returning to idle.
+            return (PlayerAction)actionIndex == PlayerAction.PlayerSkillHellBegin;
+        }
+
         private bool AllowWhenDead(AnimationType t)
         {
             if (_owner is not PlayerObject p || !p.IsMainWalker) return true;
@@ -375,7 +404,7 @@ namespace Client.Main.Controllers
                                                         => AnimationType.Idle,
             MonsterActionType.Walk or MonsterActionType.Run
                                                         => AnimationType.Walk,
-            MonsterActionType.Attack1 or MonsterActionType.Attack2
+            MonsterActionType.Attack1 or MonsterActionType.Attack2 or MonsterActionType.Attack3 or MonsterActionType.Attack4
                                                         => AnimationType.Attack,
             MonsterActionType.Shock => AnimationType.Emote,
             MonsterActionType.Appear => AnimationType.Appear,

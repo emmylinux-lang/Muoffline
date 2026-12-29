@@ -11,7 +11,7 @@ using System.Linq;
 
 namespace Client.Main.Objects
 {
-    public abstract class MonsterObject : WalkerObject
+    public abstract partial class MonsterObject : WalkerObject
     {
         // --- Fields ---
         private int _lastActionForIdleSound = -1;
@@ -101,6 +101,7 @@ namespace Client.Main.Objects
             if (_isFading) return;
 
             // Ensure the monster stops moving while the death animation plays
+            CancelAttack();
             StopMovement();
             Interactive = false; // prevent dead monsters from blocking selection
             _isFading = true;
@@ -130,6 +131,7 @@ namespace Client.Main.Objects
         public override void Update(GameTime gameTime)
         {
             bool wasMoving = IsMoving;
+            bool attackWasPlaying = _attackSource != AttackSource.None;
 
             // Apply fading BEFORE base.Update so buffers/shaders see updated alpha/color this frame
             if (_isFading)
@@ -177,6 +179,7 @@ namespace Client.Main.Objects
             }
 
             base.Update(gameTime);
+            UpdateAttackAfterAnimation(gameTime, attackWasPlaying);
 
 
             // If the monster just stopped moving

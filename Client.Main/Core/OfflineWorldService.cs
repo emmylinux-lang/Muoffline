@@ -45,6 +45,7 @@ namespace Client.Main.Core
         public Func<Core.Client.MuHelperConfig> HelperConfigProvider { get; set; }
         public event Action<string> SystemMessageEmitted;
         public event Action<byte, byte> EquippedDurabilityChanged;
+        public event Action<OfflineMonsterInfo> MonsterAttacked;
 
         public OfflineWorldService(OfflineSaveService saveService, ILoggerFactory loggerFactory = null)
         {
@@ -306,6 +307,7 @@ namespace Client.Main.Core
                                 {
                                     c.CurrentHealth = 0;
                                 }
+                                MonsterAttacked?.Invoke(m);
                             }
                         }
 

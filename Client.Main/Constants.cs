@@ -39,6 +39,11 @@ namespace Client.Main
         public const float MOVE_SPEED_MULTIPLIER_STEP = MovementSpeedConfig.SpeedMultiplierStep;
         public static float MOVE_SPEED_MULTIPLIER = MOVE_SPEED_MULTIPLIER_DEFAULT;
 
+        // Path-mode movement & camera smoothing (joystick movement remains strictly decoupled)
+        public static bool CONTINUOUS_PATH_WALK = true;
+        public static bool SMOOTH_PATH_CORNERS = true;
+        public static bool SMOOTH_CAMERA_HEIGHT = true;
+
         public static float ClampMoveSpeedMultiplier(float value)
         {
             if (!float.IsFinite(value))

@@ -192,6 +192,7 @@ namespace Client.Main.Scenes
                 MuGame.OfflineWorldService.HelperConfigProvider = () => _helperConfig;
                 MuGame.OfflineWorldService.SystemMessageEmitted += OnOfflineWorldSystemMessage;
                 MuGame.OfflineWorldService.EquippedDurabilityChanged += OnOfflineEquippedDurabilityChanged;
+                MuGame.OfflineWorldService.MonsterAttacked += OnOfflineMonsterAttacked;
             }
             Controls.Add(NpcShopControl.Instance);
             Controls.Add(VaultControl.Instance);
@@ -2116,6 +2117,44 @@ namespace Client.Main.Scenes
             });
         }
 
+        private void OnOfflineMonsterAttacked(Core.OfflineMonsterInfo monsterInfo)
+        {
+            if (monsterInfo == null)
+                return;
+
+            byte mx = monsterInfo.X;
+            byte my = monsterInfo.Y;
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (World?.Monsters == null || _hero == null)
+                    return;
+
+                MonsterObject nearest = null;
+                float bestDistSq = 16f; // within 4 tiles
+                for (int i = 0; i < World.Monsters.Count; i++)
+                {
+                    var m = World.Monsters[i];
+                    if (m == null || m.IsDead || !m.Visible || m.Status == GameControlStatus.Disposed)
+                        continue;
+
+                    float dx = m.Location.X - mx;
+                    float dy = m.Location.Y - my;
+                    float dSq = dx * dx + dy * dy;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        nearest = m;
+                    }
+                }
+
+                if (nearest != null)
+                {
+                    double now = MuGame.Instance?.GameTime?.TotalGameTime.TotalSeconds ?? 0d;
+                    nearest.ApplyNormalAttack(_hero.NetworkId, now, target: _hero);
+                }
+            });
+        }
+
         private void ShowMobileNotice(string message, Color color, bool logToChat = true)
         {
             _notificationManager?.ShowTransientNotification("mobile_notice", message, color, 1.5f);
@@ -3408,6 +3447,7 @@ namespace Client.Main.Scenes
                 MuGame.OfflineWorldService.HelperConfigProvider = null;
                 MuGame.OfflineWorldService.SystemMessageEmitted -= OnOfflineWorldSystemMessage;
                 MuGame.OfflineWorldService.EquippedDurabilityChanged -= OnOfflineEquippedDurabilityChanged;
+                MuGame.OfflineWorldService.MonsterAttacked -= OnOfflineMonsterAttacked;
             }
             if (MuGame.AppSettings?.OfflineMode == true)
             {

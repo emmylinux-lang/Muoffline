@@ -159,6 +159,9 @@ namespace Client.Main.Objects
             _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
             _cameraFollowInitialized = false;
+            _walkDirection = Vector2.Zero;
+            _smoothedCameraHeight = float.NaN;
+            _cameraHeightFrame = int.MinValue;
 
             // Reset animation state to clear any stuck death animations
             _animationController?.Reset();
@@ -179,6 +182,7 @@ namespace Client.Main.Objects
             _currentPath = null;
             _movementIntent = false;
             _isJoystickControlled = false;
+            _walkDirection = Vector2.Zero;
             _lastRawStickMagnitude = 0f;
             ActiveMoveSpeedMultiplier = 1f;
 
@@ -203,9 +207,49 @@ namespace Client.Main.Objects
         private const float CameraFollowSharpness = 32f;
         private const float CameraSnapDistance = 300f;
         private const float HeightLerpSharpness = 25f;
+        private const float HeightFollowRate = 16f;
+        private const float HeightSnapDistance = 250f;
+        private const float PathCornerRadius = 45f;
+        private const float PathTurnRate = 7.5f;
+        private Vector2 _walkDirection;
         private Vector3 _smoothedCameraTarget;
         private bool _cameraFollowInitialized;
+        private float _smoothedCameraHeight = float.NaN;
+        private float _cameraHeightFrom;
+        private int _cameraHeightFrame = int.MinValue;
         private float _lastRawStickMagnitude;
+
+        private static Vector2 TurnTowards(Vector2 from, Vector2 to, float maxAngle)
+        {
+            float a = MathF.Atan2(from.Y, from.X);
+            float b = MathF.Atan2(to.Y, to.X);
+            float diff = MathHelper.WrapAngle(b - a);
+            // A reversal (new order behind the walker) turns at once instead of circling.
+            if (MathF.Abs(diff) > MathHelper.PiOver2 + 0.3f)
+                return to;
+            float angle = a + MathHelper.Clamp(diff, -maxAngle, maxAngle);
+            return new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+        }
+
+        private float SmoothCameraHeight(float height)
+        {
+            if (!Constants.SMOOTH_CAMERA_HEIGHT || float.IsNaN(_smoothedCameraHeight) || MathF.Abs(height - _smoothedCameraHeight) > HeightSnapDistance)
+            {
+                _smoothedCameraHeight = _cameraHeightFrom = height;
+                _cameraHeightFrame = MuGame.FrameIndex;
+                return height;
+            }
+
+            if (_cameraHeightFrame != MuGame.FrameIndex)
+            {
+                _cameraHeightFrame = MuGame.FrameIndex;
+                _cameraHeightFrom = _smoothedCameraHeight;
+            }
+
+            float deltaTime = (float)(MuGame.Instance?.GameTime?.ElapsedGameTime.TotalSeconds ?? 0.016);
+            _smoothedCameraHeight = MathHelper.Lerp(_cameraHeightFrom, height, 1f - MathF.Exp(-HeightFollowRate * deltaTime));
+            return _smoothedCameraHeight;
+        }
         private static readonly float[] SlideDeflectionAnglesRad =
         {
             MathHelper.ToRadians(30f),
@@ -254,6 +298,7 @@ namespace Client.Main.Objects
 
             // Direction-only joystick: never scale speed by stick deflection.
             _isJoystickControlled = true;
+            _walkDirection = Vector2.Zero;
             ActiveMoveSpeedMultiplier = 1f;
 
             PrepareSpeedForMovement(world, deltaTime);
@@ -457,7 +502,13 @@ namespace Client.Main.Objects
         public void OnDirectionChanged()
         {
             if (World is WalkableWorldControl)
+            {
+                // While walking a smoothed click-to-move/AI path, facing follows _walkDirection;
+                // joystick movement is strictly excluded so turning stays instant and responsive.
+                if (!_isJoystickControlled && _walkDirection != Vector2.Zero && Constants.SMOOTH_PATH_CORNERS)
+                    return;
                 _targetAngle = _direction.ToAngle();
+            }
             else
                 Angle = _direction.ToAngle();
         }
@@ -518,9 +569,14 @@ namespace Client.Main.Objects
         /// </summary>
         public void PlayAction(ushort actionIndex, bool fromServer = false)
         {
+            TryPlayAction(actionIndex, fromServer);
+        }
+
+        internal bool TryPlayAction(ushort actionIndex, bool fromServer = false)
+        {
             // If we re-trigger a one-shot while already in the same action, restart it.
             // This avoids "stuck" or jittery attacks/skills at low FPS / packet bursts.
-            if (_priorActionIndex == actionIndex)
+            if (_priorActionIndex == actionIndex && _animationController != null)
             {
                 var kind = _animationController.GetAnimationType(actionIndex);
                 if (kind is AnimationType.Attack or AnimationType.Skill or AnimationType.Emote or AnimationType.Appear)
@@ -530,7 +586,7 @@ namespace Client.Main.Objects
             }
 
             _serverControlledAnimation = fromServer;
-            _animationController?.PlayAnimation(actionIndex, fromServer);
+            return _animationController?.TryPlayAnimation(actionIndex, fromServer) ?? false;
         }
 
         // Overload for backward compatibility
@@ -860,6 +916,7 @@ namespace Client.Main.Objects
             if (MoveTargetPosition == Vector3.Zero)
             {
                 _holdPosition = false;
+                _walkDirection = Vector2.Zero;
                 MoveTargetPosition = TargetPosition;
                 UpdateCameraPosition(MoveTargetPosition, snapCamera: true);
                 return;
@@ -867,52 +924,89 @@ namespace Client.Main.Objects
 
             float deltaTime = MathF.Min(MathF.Max((float)time.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
             float remainingDistance = MoveSpeed * deltaTime;
+            bool smooth = Constants.SMOOTH_PATH_CORNERS;
+            bool continuous = Constants.CONTINUOUS_PATH_WALK;
 
             const int maxWaypointsPerFrame = 8;
-            for (int i = 0; i < maxWaypointsPerFrame; i++)
+            Vector3 position = MoveTargetPosition;
+            for (int i = 0; i < maxWaypointsPerFrame && remainingDistance > 0.0001f; i++)
             {
                 Vector3 targetPosition = TargetPosition;
-                Vector3 toTarget = targetPosition - MoveTargetPosition;
+                Vector3 toTarget = targetPosition - position;
                 float distanceSq = toTarget.LengthSquared();
+                bool hasNext = continuous && _currentPath != null && _currentPath.Count > 0;
+
+                if (hasNext && distanceSq <= (smooth ? PathCornerRadius * PathCornerRadius : 0.01f))
+                {
+                    MoveTowards(_currentPath.Dequeue(), time);
+                    continue;
+                }
+
                 if (distanceSq <= 0.01f)
                 {
-                    MoveTargetPosition = targetPosition;
+                    position = targetPosition;
                     if (_currentPath != null && _currentPath.Count > 0)
                     {
                         MoveTowards(_currentPath.Dequeue(), time);
                         continue;
                     }
 
+                    _walkDirection = Vector2.Zero;
                     if (!_isPathPending)
                         _movementIntent = false;
+                    MoveTargetPosition = position;
+                    UpdateCameraFollow(0f, snap: false);
                     return;
                 }
 
                 float distance = MathF.Sqrt(distanceSq);
-                Vector3 direction = toTarget / distance;
-                UpdateFacingFromVector(new Vector2(direction.X, direction.Y));
+                Vector2 desired = new Vector2(toTarget.X, toTarget.Y) / distance;
+                Vector2 direction = desired;
 
-                if (remainingDistance >= distance)
+                // Curve corners only while walking a multi-tile path; go straight to the final tile.
+                if (smooth && _walkDirection != Vector2.Zero && (hasNext || distance > PathCornerRadius * 2f))
+                    direction = TurnTowards(_walkDirection, desired, PathTurnRate * deltaTime);
+
+                if (!hasNext && remainingDistance >= distance)
                 {
-                    MoveTargetPosition = targetPosition;
+                    position = targetPosition;
                     remainingDistance -= distance;
 
                     if (_currentPath != null && _currentPath.Count > 0)
                     {
                         MoveTowards(_currentPath.Dequeue(), time);
                         if (remainingDistance <= 0.0001f)
+                        {
+                            _walkDirection = direction;
+                            UpdateFacingFromVector(_walkDirection);
+                            MoveTargetPosition = position;
+                            UpdateCameraFollow(0f, snap: false);
                             return;
+                        }
                         continue;
                     }
 
+                    _walkDirection = Vector2.Zero;
                     if (!_isPathPending)
                         _movementIntent = false;
+                    MoveTargetPosition = position;
+                    UpdateCameraFollow(0f, snap: false);
                     return;
                 }
 
-                MoveTargetPosition += direction * remainingDistance;
-                return;
+                float move = hasNext
+                    ? MathF.Min(remainingDistance, MathF.Max(distance - (smooth ? PathCornerRadius : 0f) + 0.5f, 0.5f))
+                    : MathF.Min(remainingDistance, distance);
+                position += new Vector3(direction * move, toTarget.Z / distance * move);
+                _walkDirection = direction;
+                remainingDistance -= move;
             }
+
+            if (_walkDirection != Vector2.Zero)
+                UpdateFacingFromVector(_walkDirection);
+
+            MoveTargetPosition = position;
+            UpdateCameraFollow(0f, snap: false);
         }
 
         private void UpdateCameraPosition(Vector3 position, bool snapCamera = false)
@@ -931,14 +1025,22 @@ namespace Client.Main.Objects
             if (snap || !_cameraFollowInitialized || Vector3.DistanceSquared(_smoothedCameraTarget, desiredTarget) > CameraSnapDistance * CameraSnapDistance)
             {
                 _smoothedCameraTarget = desiredTarget;
+                _smoothedCameraHeight = _cameraHeightFrom = desiredTarget.Z;
+                _cameraHeightFrame = MuGame.FrameIndex;
                 _cameraFollowInitialized = true;
             }
-            else if (deltaTime > 0f)
+            else
             {
-                float alpha = 1f - MathF.Exp(-CameraFollowSharpness * deltaTime);
-                Vector3.Lerp(ref _smoothedCameraTarget, ref desiredTarget, alpha, out _smoothedCameraTarget);
-                if (Vector3.DistanceSquared(_smoothedCameraTarget, desiredTarget) < 0.0025f)
-                    _smoothedCameraTarget = desiredTarget;
+                float targetZ = SmoothCameraHeight(desiredTarget.Z);
+                if (deltaTime > 0f)
+                {
+                    float alpha = 1f - MathF.Exp(-CameraFollowSharpness * deltaTime);
+                    _smoothedCameraTarget.X = MathHelper.Lerp(_smoothedCameraTarget.X, desiredTarget.X, alpha);
+                    _smoothedCameraTarget.Y = MathHelper.Lerp(_smoothedCameraTarget.Y, desiredTarget.Y, alpha);
+                    if (MathF.Abs(_smoothedCameraTarget.X - desiredTarget.X) < 0.05f) _smoothedCameraTarget.X = desiredTarget.X;
+                    if (MathF.Abs(_smoothedCameraTarget.Y - desiredTarget.Y) < 0.05f) _smoothedCameraTarget.Y = desiredTarget.Y;
+                }
+                _smoothedCameraTarget.Z = targetZ;
             }
 
             float x = _currentCameraDistance * MathF.Cos(_cameraPitch) * MathF.Sin(_cameraYaw);
@@ -1066,6 +1168,12 @@ namespace Client.Main.Objects
             {
                 Angle = new Vector3(Angle.X, Angle.Y, angleZ);
             }
+        }
+
+        protected void SnapFacingAngle(Vector3 angle)
+        {
+            Angle = angle;
+            _targetAngle = angle;
         }
 
         private void UpdateFacingFromVector(Vector2 direction, bool immediate = false)

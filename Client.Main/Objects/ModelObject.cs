@@ -196,6 +196,16 @@ namespace Client.Main.Objects
         public int CurrentAction { get; set; }
         public int CurrentFrame { get; private set; }
         public float CurrentAnimationFrame { get; private set; }
+
+        public double GetLoopedAnimationTime()
+        {
+            if (Model == null || Model.Actions == null || CurrentAction < 0 || CurrentAction >= Model.Actions.Length)
+                return _animTime;
+            var action = Model.Actions[CurrentAction];
+            if (action == null || action.NumAnimationKeys <= 0)
+                return _animTime;
+            return _animTime % action.NumAnimationKeys;
+        }
         public int ParentBoneLink { get; set; } = -1;
 
         private int _modelLoadVersion;

@@ -1,4 +1,4 @@
-﻿using Client.Data.BMD;
+using Client.Data.BMD;
 using Client.Main.Graphics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Xna.Framework;
@@ -227,8 +227,16 @@ namespace Client.Main.Content
 
                 var asset = await _reader.Load(path);
 
-                // for custom blending from json
+                // Apply SourceMain5.2 OpenMonsterModel() per-model action PlaySpeed defaults/overrides.
                 var relativePath = Path.GetRelativePath(Constants.DataPath, path).Replace("\\", "/");
+                var monsterMatch = System.Text.RegularExpressions.Regex.Match(
+                    relativePath, @"^Monster/Monster(\d+)\.bmd$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (monsterMatch.Success && int.TryParse(monsterMatch.Groups[1].Value, out int monsterFileNumber))
+                {
+                    MonsterActionSpeedDatabase.Apply(asset, monsterFileNumber);
+                }
+
+                // for custom blending from json
                 if (_blendingConfig.TryGetValue(relativePath, out var meshConfig))
                 {
                     for (int i = 0; i < asset.Meshes.Length; i++)
