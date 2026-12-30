@@ -93,6 +93,18 @@ namespace Client.Main
         public static bool ENABLE_BATCH_OPTIMIZED_SORTING;
         public static bool ENABLE_STATIC_CHUNK_CACHING;
         public static bool ENABLE_ITEM_MATERIAL_ANIMATION;
+        public static bool ENABLE_STATIC_MAP_RENDER_QUEUE;
+        public static bool ENABLE_STATIC_MAP_UPDATE_SKIP;
+        public static bool ENABLE_STATIC_MAP_INSTANCE_UPLOAD_CACHE;
+        public static bool ENABLE_STATIC_MAP_VERTEX_LIGHTING;
+        public static bool ENABLE_CROWD_VERTEX_LIGHTING;
+        public static bool ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = true;
+        public static bool ENABLE_WALKER_CROWD_CHILD_INSTANCING = true;
+        public static bool ENABLE_PLAYER_COMPOSITE = true;
+        public static bool ENABLE_WALKER_CROWD_TRANSPARENT_INSTANCING = true;
+        public static bool ENABLE_STATIC_MAP_TRANSPARENT_INSTANCING = true;
+        public static bool ENABLE_STATIC_MAP_TRANSPARENT_UPLOAD_CACHE = true;
+        public static bool ENABLE_ANIMATED_MAP_CROWD_INSTANCING = true;
         public static bool ENABLE_DYNAMIC_BUFFER_POOL;
         public static float RENDER_SCALE;
         public static bool HIGH_QUALITY_TEXTURES;

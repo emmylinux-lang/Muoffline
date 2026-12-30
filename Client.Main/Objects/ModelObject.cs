@@ -786,10 +786,7 @@ namespace Client.Main.Objects
             return _boneTextures[meshIndex];
         }
 
-        internal static void DrawFighterGhost(Player.PlayerObject player, Models.PlayerAction action, float frame, Matrix world, float opacity)
-        {
-            // No-op fallback on Muoffline (full RageFighter ghost pass lives in muonline's SM5+ ModelObject.RageFighter).
-        }
+        private const int MaxGpuSkinBones = 256;
 
         protected virtual void DrawMeshItemOverlay(
             int meshIndex,

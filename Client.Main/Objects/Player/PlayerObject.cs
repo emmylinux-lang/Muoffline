@@ -53,6 +53,8 @@ namespace Client.Main.Objects.Player
         public PlayerGloveObject Gloves { get; private set; }
         public PlayerBootObject Boots { get; private set; }
         public WeaponObject Weapon1 { get; private set; }
+        internal bool IsCloaked => MuGame.Network?.GetBuffManager()?.HasBuff(
+            (ushort)(NetworkId & 0x7FFF), Core.Client.BuffEffectId.Invisible) == true;
         public WeaponObject Weapon2 { get; private set; }
         public WingObject EquippedWings { get; private set; }
 

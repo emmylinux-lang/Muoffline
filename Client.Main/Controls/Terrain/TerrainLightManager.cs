@@ -29,6 +29,9 @@ namespace Client.Main.Controls.Terrain
         private readonly GameControl _parent;
         private float _lightUpdateTimer = 0;
         private int _activeLightsVersion = 0;
+        public IReadOnlyList<DynamicLightSnapshot> VisibleLights => _activeLights;
+        public int VisibleLightsVersion => _activeLightsVersion;
+        public int VisibleLightsLayoutVersion => _activeLightsVersion;
         private const int MaxLightCacheEntries = 4096;
         private const float CacheQuantization = 8f; // Smaller cell to avoid cross-tile flicker
         private const float InvCacheQuantization = 1f / CacheQuantization;

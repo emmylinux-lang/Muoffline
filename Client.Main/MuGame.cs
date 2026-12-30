@@ -130,9 +130,13 @@ namespace Client.Main
             DepthBufferWriteEnable = false
         };
 
+        private static int _mainThreadId;
+        public static bool IsMainThread => _mainThreadId != 0 && Environment.CurrentManagedThreadId == _mainThreadId;
+
         // Constructors
         public MuGame()
         {
+            _mainThreadId = Environment.CurrentManagedThreadId;
             Instance = this;
             DiagnosticLog?.Invoke($"MuGame() ctor enter. DataPath='{Constants.DataPath}', IsIOS={OperatingSystem.IsIOS()}, IsAndroid={OperatingSystem.IsAndroid()}");
 
@@ -194,6 +198,9 @@ namespace Client.Main
                 _mainThreadActions.Enqueue(new QueuedAction(action));
             }
         }
+
+        public static void ScheduleOnMainThread(Action action, Client.Main.Controllers.MainThreadDispatcher.WorkPriority priority)
+            => ScheduleOnMainThread(action);
 
         /// <summary>
         /// Schedules a stateful action to be executed on the main game thread without creating a closure.
