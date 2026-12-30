@@ -240,8 +240,10 @@ namespace Client.Main.Objects
                                  (GraphicsManager.Instance.ItemMaterialEffect?.Parameters["ItemChromeColor"] != null &&
                                   (EffectiveItemLevel >= 3 ||
                                    Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(MaterialItemGroup, MaterialItemIndex) > 0));
+            bool isAttachedMesh = mesh >= Content.BMDLoader.Instance.GetFirstAttachedMesh(Model);
             bool useItemMaterial = Constants.ENABLE_ITEM_MATERIAL_SHADER &&
                                    hasItemVisual &&
+                                   !isAttachedMesh &&
                                    GraphicsManager.Instance.ItemMaterialEffect != null &&
                                    ShouldApplyItemMaterial(mesh);
 

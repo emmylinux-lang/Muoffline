@@ -1648,6 +1648,34 @@ namespace Client.Main.Objects.Player
         }
 
         // ───────────────────────────────── UPDATE LOOP ─────────────────────────────────
+        private void UpdateNextGradeOrnaments()
+        {
+            if (Status != GameControlStatus.Ready)
+                return;
+
+            UpdateNextGradeOrnaments(Helm, NextGradeOrnaments.Helm);
+            UpdateNextGradeOrnaments(Armor, NextGradeOrnaments.Armor);
+            UpdateNextGradeOrnaments(Pants, NextGradeOrnaments.Pants);
+            UpdateNextGradeOrnaments(Gloves, NextGradeOrnaments.Gloves);
+            UpdateNextGradeOrnaments(Boots, NextGradeOrnaments.Boots);
+        }
+
+        private static void UpdateNextGradeOrnaments(ModelObject part, int slot)
+        {
+            if (part?.Model == null)
+                return;
+
+            bool wanted = part.ItemLevel >= 15;
+            bool hasAttached = BMDLoader.Instance.GetFirstAttachedMesh(part.Model) < int.MaxValue;
+            if (wanted == hasAttached)
+                return;
+
+            BMD baseModel = BMDLoader.Instance.GetAttachedMeshBaseModel(part.Model);
+            BMD model = wanted ? NextGradeOrnaments.GetDecoratedModel(baseModel, slot) : baseModel;
+            if (model != null)
+                part.Model = model;
+        }
+
         public override void Update(GameTime gameTime)
         {
             if (IsMainWalker)
@@ -1664,6 +1692,7 @@ namespace Client.Main.Objects.Player
             base.Update(gameTime); // movement, camera for main walker, etc.
 
             UpdateEquipmentAnimationStride();
+            UpdateNextGradeOrnaments();
 
             if (World is not WalkableWorldControl world)
             {
@@ -2935,22 +2964,15 @@ namespace Client.Main.Objects.Player
             if (weapon == null)
                 return;
 
-            if (holster)
-            {
-                weapon.ParentBoneLink = BackWeaponBoneIndex;
-                weapon.Position = GetHolsterOffset(isLeftHand);
-                weapon.Angle = GetHolsterRotationRadians(isLeftHand);
+            int group = weapon.MaterialItemGroup >= 0 ? weapon.MaterialItemGroup : weapon.ItemGroup;
+            int index = weapon.MaterialItemIndex;
 
-                // Apply specific offsets for shields, bows, and crossbows when holstered
-                if (weapon.ItemGroup == 6) // Shields
-                {
-                    weapon.Position = new Vector3(weapon.Position.X - 15f, weapon.Position.Y - 5f, weapon.Position.Z - 80f);
-                    weapon.Angle = new Vector3(weapon.Angle.X + MathHelper.ToRadians(100f), weapon.Angle.Y + MathHelper.ToRadians(180f), weapon.Angle.Z); // Rotate 90 degrees around Y
-                }
-                else if (weapon.ItemGroup == 4) // Bows and Crossbows
-                {
-                    weapon.Position = new Vector3(weapon.Position.X, weapon.Position.Y, weapon.Position.Z - 30f); // Slightly lower
-                }
+            if (holster || BackItemPlacement.IsAmmo(group, index))
+            {
+                BackItemPlacement.Get(group, index, rightHandItem: isLeftHand, out Vector3 position, out Vector3 angle);
+                weapon.ParentBoneLink = BackWeaponBoneIndex;
+                weapon.Position = position;
+                weapon.Angle = angle;
             }
             else
             {
@@ -4042,6 +4064,33 @@ namespace Client.Main.Objects.Player
             byte tile = world.Terrain?.GetBaseTextureIndexAt((int)Location.X, (int)Location.Y) ?? 0;
             string eventSound = PlayerSoundEvents.Pick("heroFootstep", world.MapId, tile, safeZone);
             SoundController.Instance.PlayBufferWithAttenuation(eventSound ?? soundPath, Position, world.Walker.Position);
+
+            EmitFootstepDust(soundPath);
+        }
+
+        private Objects.Effects.PlayerFootstepDustEffect _footstepDust;
+        private bool _footstepDustLoading;
+
+        private void EmitFootstepDust(string soundPath)
+        {
+            if (Hidden || !Visible || World == null)
+                return;
+
+            _footstepDust ??= new Objects.Effects.PlayerFootstepDustEffect();
+            if (_footstepDust.Status != GameControlStatus.Ready && !_footstepDustLoading)
+            {
+                _footstepDustLoading = true;
+                Children.Add(_footstepDust);
+                _ = _footstepDust.LoadContent();
+            }
+
+            var tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Soil;
+            if (soundPath == "Sound/pWalk(Grass).wav")
+                tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Grass;
+            else if (soundPath == "Sound/pWalk(Snow).wav")
+                tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Snow;
+
+            _footstepDust.EmitFootstep(Position, tone);
         }
 
         /// <summary>

@@ -113,6 +113,7 @@ namespace Client.Main
         // Phase A world post-processing (SceneBloom: bloom, color grade, vignette)
         public static bool ENABLE_WORLD_BLOOM;
         public static bool ENABLE_MAP_COLOR_GRADE;
+        public static bool ENABLE_MENU_SCENE_EFFECTS = true;
         public static bool ENABLE_FUSED_BLOOM_EXTRACT = true;
         public static int WORLD_BLOOM_BLUR_ITERATIONS = 2;
 

@@ -3,12 +3,17 @@ using Client.Main.Controls.UI;
 using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Models;
+using Client.Main.Objects;
+using Client.Main.Objects.Effects.Scene;
 using Client.Main.Objects.Worlds.SelectWrold;
 using Client.Main.Scenes.SelectCharacter;
 using Microsoft.Extensions.Logging;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Client.Main.Worlds
 {
@@ -18,6 +23,11 @@ namespace Client.Main.Worlds
         private readonly Vector3 _characterDisplayAngle = new(0, 0, MathHelper.ToRadians(90));
         private ILogger<SelectWorld> _logger;
         private CharacterSelectionController _controller;
+        private readonly SemaphoreSlim _faceLoadGate = new(1, 1);
+        private CreateRoleFaceObject _faceModel;
+        private int _faceRequestVersion;
+        private bool _showingCreateRoleFace;
+        private bool _sceneEffectsAdded;
 
         public Vector3 CharacterDisplayPosition => _characterDisplayPosition;
         public Vector3 CharacterDisplayAngle => _characterDisplayAngle;
@@ -26,7 +36,7 @@ namespace Client.Main.Worlds
         {
             EnableShadows = false;
             _logger = MuGame.AppLoggerFactory?.CreateLogger<SelectWorld>() ?? throw new System.InvalidOperationException("LoggerFactory not initialized in MuGame");
-            Camera.Instance.ViewFar = 5500f;
+            Camera.Instance.ViewFar = 8000f;
         }
 
         public void SetController(CharacterSelectionController controller)
@@ -34,16 +44,91 @@ namespace Client.Main.Worlds
             _controller = controller;
         }
 
+        public async Task ShowCreateRoleFace(string modelName)
+        {
+            if (string.IsNullOrWhiteSpace(modelName))
+            {
+                Interlocked.Increment(ref _faceRequestVersion);
+                _showingCreateRoleFace = true;
+                if (_faceModel != null)
+                    _faceModel.Hidden = true;
+                return;
+            }
+
+            int requestVersion = Interlocked.Increment(ref _faceRequestVersion);
+            await _faceLoadGate.WaitAsync();
+            try
+            {
+                if (requestVersion != Volatile.Read(ref _faceRequestVersion) || Status == GameControlStatus.Disposed)
+                    return;
+
+                _showingCreateRoleFace = true;
+                Vector3 anchor = GetCreateRoleFaceAnchor();
+                var face = _faceModel ?? new CreateRoleFaceObject { World = this };
+                face.Hidden = true;
+                if (_faceModel != null)
+                {
+                    Objects.Remove(face);
+                    _faceModel = null;
+                }
+
+                try
+                {
+                    await face.SetClass(modelName, anchor);
+                    if (requestVersion != Volatile.Read(ref _faceRequestVersion) ||
+                        Status == GameControlStatus.Disposed || face.Status != GameControlStatus.Ready)
+                    {
+                        face.Dispose();
+                        return;
+                    }
+
+                    Objects.Add(face);
+                    _faceModel = face;
+                }
+                catch (Exception ex)
+                {
+                    face.Dispose();
+                    _logger.LogWarning(ex, "Unable to load character creation preview {Model}.", modelName);
+                }
+            }
+            finally
+            {
+                _faceLoadGate.Release();
+            }
+        }
+
+        public void HideCreateRoleFace()
+        {
+            Interlocked.Increment(ref _faceRequestVersion);
+            _showingCreateRoleFace = false;
+            if (_faceModel != null)
+                _faceModel.Hidden = true;
+        }
+
+        private Vector3 GetCreateRoleFaceAnchor()
+        {
+            var camera = Camera.Instance;
+            Vector3 forward = camera.Target - camera.Position;
+            if (forward.LengthSquared() < 0.001f)
+                return _characterDisplayPosition;
+
+            forward.Normalize();
+            Vector3 left = Vector3.Normalize(Vector3.Cross(Vector3.UnitZ, forward));
+            return camera.Position + forward * 900f + left * 60f;
+        }
+
         protected override void CreateMapTileObjects()
         {
             base.CreateMapTileObjects();
+            MapTileObjects[0] = null;
             MapTileObjects[14] = null;
             MapTileObjects[71] = typeof(BlendedObjects);
-            MapTileObjects[11] = typeof(BlendedObjects);
+            MapTileObjects[11] = typeof(SkyObject);
+            MapTileObjects[12] = typeof(SkyObject);
             MapTileObjects[36] = typeof(LightObject);
-            MapTileObjects[25] = typeof(BlendedObjects);
+            MapTileObjects[25] = typeof(WaterFallObject);
             MapTileObjects[33] = typeof(BlendedObjects);
-            MapTileObjects[30] = typeof(BlendedObjects);
+            MapTileObjects[30] = typeof(LightObject);
             MapTileObjects[31] = typeof(FlowersObject2);
             MapTileObjects[34] = typeof(FlowersObject);
             MapTileObjects[26] = typeof(WaterFallObject);
@@ -56,6 +141,7 @@ namespace Client.Main.Worlds
         public override void AfterLoad()
         {
             base.AfterLoad();
+            AddSceneEffects();
 
             // water animation parameters
             Terrain.WaterSpeed = 0.05f;
@@ -68,13 +154,37 @@ namespace Client.Main.Worlds
             Camera.Instance.FOV = 29 * Constants.FOV_SCALE;
         }
 
+        private void AddSceneEffects()
+        {
+            if (_sceneEffectsAdded || !Constants.ENABLE_MENU_SCENE_EFFECTS)
+                return;
+            _sceneEffectsAdded = true;
+
+            Vector3 pedestal = _characterDisplayPosition + new Vector3(0f, 0f, 1f);
+            var effects = new WorldObject[]
+            {
+                new PedestalGlow(pedestal),
+                new SceneAtmosphere(pedestal, new Vector3(13100f, 12300f, 550f), new Vector3(1300f, 1100f, 420f)),
+                new FallingPetals(new Vector3(13200f, 12300f, 600f), new Vector3(1000f, 950f, 620f)),
+                new SkyGlints(new Vector3(8900f, 10900f, 700f), new Vector3(9300f, 13800f, 2300f)),
+                new ShootingStars(new Vector3(8900f, 11200f, 1400f), new Vector3(9300f, 13400f, 2300f)),
+            };
+
+            foreach (var effect in effects)
+            {
+                effect.World = this;
+                Objects.Add(effect);
+                _ = effect.Load();
+            }
+        }
+
         public override void Update(GameTime time)
         {
             base.Update(time);
             if (!Visible) return;
 
             // Update label positions using controller data
-            if (Status == GameControlStatus.Ready && _controller != null)
+            if (Status == GameControlStatus.Ready && _controller != null && !_showingCreateRoleFace)
             {
                 foreach (var (player, label) in _controller.Labels)
                 {

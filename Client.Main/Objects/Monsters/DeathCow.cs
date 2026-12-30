@@ -1,4 +1,5 @@
 ﻿using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Models;
@@ -16,6 +17,13 @@ namespace Client.Main.Objects.Monsters
 
         public DeathCow()
         {
+            Children.Add(new GlowingEyesEffect
+            {
+                LeftEyeBone = 22,
+                RightEyeBone = 23,
+                GlowColor = Color.White,
+                EnableTrail = false
+            });
             RenderShadow = true;
             Scale = 1.1f; // Set according to C++ Setting_Monster
             _rightHandWeapon = new WeaponObject

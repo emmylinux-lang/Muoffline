@@ -218,6 +218,7 @@ namespace Client.Main.Scenes
                 // Reveal the ready destination world first, then dispose the previous world cleanly.
                 _scene.Hero.Hidden = false;
                 nextWorld.Visible = true;
+                Objects.Effects.CharacterSpawnEffect.Start(_scene.Hero);
                 _loadingScreen.Progress = 0.92f;
 
                 await Task.Yield();

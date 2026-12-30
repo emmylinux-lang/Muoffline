@@ -154,4 +154,91 @@ namespace Client.Main.Objects.Effects.Skills
             return new PhoenixShotEffect(context.Caster, target, fallback);
         }
     }
+
+    [SkillVisualEffect(18)] // Defense
+    public sealed class DefenseSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null || context.World == null ? null : new DefenseEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(26)] // Heal
+    [SkillVisualEffect(27)] // Greater Defense
+    [SkillVisualEffect(28)] // Greater Damage
+    [SkillVisualEffect(30)] // Summon Goblin
+    [SkillVisualEffect(31)] // Summon Stone Golem
+    [SkillVisualEffect(32)] // Summon Assassin
+    [SkillVisualEffect(33)] // Summon Elite Yeti
+    [SkillVisualEffect(34)] // Summon Dark Knight
+    [SkillVisualEffect(35)] // Summon Bali
+    [SkillVisualEffect(36)] // Summon Soldier
+    public sealed class ElfSupportSkillEffect : ISkillVisualEffect
+    {
+        private const string DefenseSound = "Sound/sMagicDefense.wav";
+
+        public WorldObject? CreateEffect(SkillEffectContext context)
+        {
+            if (context.Caster == null)
+                return null;
+
+            WalkerObject target = context.Caster;
+            if (context.TargetId != 0 && context.World != null && context.World.TryGetWalkerById(context.TargetId, out var found) && found != null)
+                target = found;
+
+            return context.SkillId switch
+            {
+                26 => new HealingCircleEffect(context.Caster, target, 1, sound: null),
+                27 => new HealingCircleEffect(context.Caster, target, 2, DefenseSound),
+                28 => new HealingCircleEffect(context.Caster, target, 3, DefenseSound),
+                _ => new HealingCircleEffect(context.Caster, context.Caster, 3, DefenseSound),
+            };
+        }
+    }
+
+    [SkillVisualEffect(48)] // Swell Life
+    public sealed class SwellLifeSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new SwellLifeCastEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(59)] // Combo
+    public sealed class ComboSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new ComboEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(62)] // Earthshake (Dark Horse)
+    [SkillVisualEffect(515)]
+    [SkillVisualEffect(516)]
+    [SkillVisualEffect(517)]
+    [SkillVisualEffect(518)]
+    [SkillVisualEffect(519)]
+    public sealed class DarkHorseEarthquakeSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new DarkHorseEarthquakeEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(69)] // Swell Mana
+    public sealed class SwellManaSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new SwellManaEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(72)] // Remove Buff
+    public sealed class RemoveBuffSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new RemoveBuffEffect(context.Caster);
+    }
+
+    [SkillVisualEffect(77)] // Infinity Arrow
+    public sealed class InfinityArrowSkillEffect : ISkillVisualEffect
+    {
+        public WorldObject? CreateEffect(SkillEffectContext context)
+            => context.Caster == null ? null : new InfinityArrowEffect(context.Caster);
+    }
 }

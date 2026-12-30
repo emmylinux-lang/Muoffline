@@ -426,6 +426,28 @@ namespace Client.Main.Controls.UI.Mobile
                         ? "Làm mượt viền mô hình và địa hình."
                         : "FXAA.xnb cũ thiếu WorldViewProjection — chạy lại workflow Build MGCB iOS để bật.");
 
+                int renderScalePct = (int)MathF.Round(Constants.RENDER_SCALE * 100f);
+                AddStepper("RenderScale", "Tỉ lệ render", $"{renderScalePct}%", renderScalePct > 50, renderScalePct < 150);
+
+                AddToggle("WorldBloom", "Hào quang (Bloom)", Constants.ENABLE_WORLD_BLOOM);
+                AddToggle("MapColorGrade", "Màu sắc bản đồ", Constants.ENABLE_MAP_COLOR_GRADE);
+                AddToggle("MenuSceneEffects", "Hiệu ứng sảnh chọn nhân vật", Constants.ENABLE_MENU_SCENE_EFFECTS);
+                AddToggle("HeightFog", "Sương mù tầm thấp", Constants.ENABLE_HEIGHT_FOG);
+                AddToggle("DynamicLights", "Đèn động", Constants.ENABLE_DYNAMIC_LIGHTS);
+                AddToggle("DynamicLightingShader", "Shader ánh sáng GPU", Constants.ENABLE_DYNAMIC_LIGHTING_SHADER);
+                AddToggle("TerrainGpuLighting", "Ánh sáng mặt đất GPU", Constants.ENABLE_TERRAIN_GPU_LIGHTING);
+                AddToggle("ItemMaterialShader", "Shader trang bị (+7..+15)", Constants.ENABLE_ITEM_MATERIAL_SHADER);
+                AddToggle("MonsterMaterialShader", "Shader quái vật", Constants.ENABLE_MONSTER_MATERIAL_SHADER);
+                AddToggle("HighQualityTextures", "Texture chất lượng cao", Constants.HIGH_QUALITY_TEXTURES);
+                AddToggle("RemasteredTextures", "Texture nâng cấp (HD)", Constants.REMASTERED_TEXTURES);
+                AddToggle("DrawGrass", "Cỏ địa hình", Constants.DRAW_GRASS);
+                AddToggle("TerrainAntiTiling", "Chống lặp vân đất", Constants.TERRAIN_ANTI_TILING);
+                AddToggle("WeaponTrails", "Vệt chém vũ khí", Constants.ENABLE_WEAPON_TRAIL);
+                AddToggle("Ssao", "Đổ bóng góc (SSAO)", Constants.ENABLE_SSAO);
+
+                int rimPct = (int)MathF.Round(Constants.RIM_LIGHT_STRENGTH * 100f);
+                AddStepper("RimLightStrength", "Viền sáng nhân vật", $"{rimPct}%", rimPct > 0, rimPct < 100);
+
                 bool hdrSupported = GraphicsQualityManager.ProbeHdrSupport(device, out string hdrReason);
                 AddSegmented(
                     "Hdr",
@@ -1001,6 +1023,7 @@ namespace Client.Main.Controls.UI.Mobile
                     if (next != gs.QualityPreset)
                     {
                         gs.QualityPreset = next;
+                        gs.ClearGraphicsOverrides();
                         changedGameSettings = true;
                     }
                     break;
@@ -1013,6 +1036,88 @@ namespace Client.Main.Controls.UI.Mobile
                     if (wantFxaa != gs.FxaaEnabled)
                     {
                         gs.FxaaEnabled = wantFxaa;
+                        changedGameSettings = true;
+                    }
+                    break;
+                }
+                case "RenderScale":
+                {
+                    int cur = (int)MathF.Round(Constants.RENDER_SCALE * 100f);
+                    int next = Math.Clamp(cur + (hit.Kind == HitKind.StepInc ? 5 : -5), 50, 150);
+                    if (next != cur)
+                    {
+                        gs.RenderScalePercent = next;
+                        changedGameSettings = true;
+                    }
+                    break;
+                }
+                case "WorldBloom":
+                    gs.WorldBloomEnabled = !Constants.ENABLE_WORLD_BLOOM;
+                    changedGameSettings = true;
+                    break;
+                case "MapColorGrade":
+                    gs.MapColorGradeEnabled = !Constants.ENABLE_MAP_COLOR_GRADE;
+                    changedGameSettings = true;
+                    break;
+                case "MenuSceneEffects":
+                    gs.MenuSceneEffectsEnabled = !Constants.ENABLE_MENU_SCENE_EFFECTS;
+                    changedGameSettings = true;
+                    break;
+                case "HeightFog":
+                    gs.HeightFogEnabled = !Constants.ENABLE_HEIGHT_FOG;
+                    changedGameSettings = true;
+                    break;
+                case "DynamicLights":
+                    gs.DynamicLightsEnabled = !Constants.ENABLE_DYNAMIC_LIGHTS;
+                    changedGameSettings = true;
+                    break;
+                case "DynamicLightingShader":
+                    gs.DynamicLightingShaderEnabled = !Constants.ENABLE_DYNAMIC_LIGHTING_SHADER;
+                    changedGameSettings = true;
+                    break;
+                case "TerrainGpuLighting":
+                    gs.TerrainGpuLightingEnabled = !Constants.ENABLE_TERRAIN_GPU_LIGHTING;
+                    changedGameSettings = true;
+                    break;
+                case "ItemMaterialShader":
+                    gs.ItemMaterialShaderEnabled = !Constants.ENABLE_ITEM_MATERIAL_SHADER;
+                    changedGameSettings = true;
+                    break;
+                case "MonsterMaterialShader":
+                    gs.MonsterMaterialShaderEnabled = !Constants.ENABLE_MONSTER_MATERIAL_SHADER;
+                    changedGameSettings = true;
+                    break;
+                case "HighQualityTextures":
+                    gs.HighQualityTexturesEnabled = !Constants.HIGH_QUALITY_TEXTURES;
+                    changedGameSettings = true;
+                    break;
+                case "RemasteredTextures":
+                    gs.RemasteredTexturesEnabled = !Constants.REMASTERED_TEXTURES;
+                    changedGameSettings = true;
+                    break;
+                case "DrawGrass":
+                    gs.DrawGrassEnabled = !Constants.DRAW_GRASS;
+                    changedGameSettings = true;
+                    break;
+                case "TerrainAntiTiling":
+                    gs.TerrainAntiTilingEnabled = !Constants.TERRAIN_ANTI_TILING;
+                    changedGameSettings = true;
+                    break;
+                case "WeaponTrails":
+                    gs.WeaponTrailsEnabled = !Constants.ENABLE_WEAPON_TRAIL;
+                    changedGameSettings = true;
+                    break;
+                case "Ssao":
+                    gs.SsaoEnabled = !Constants.ENABLE_SSAO;
+                    changedGameSettings = true;
+                    break;
+                case "RimLightStrength":
+                {
+                    int cur = (int)MathF.Round(Constants.RIM_LIGHT_STRENGTH * 100f);
+                    int next = Math.Clamp(cur + (hit.Kind == HitKind.StepInc ? 10 : -10), 0, 100);
+                    if (next != cur)
+                    {
+                        gs.RimLightStrengthPercent = next;
                         changedGameSettings = true;
                     }
                     break;

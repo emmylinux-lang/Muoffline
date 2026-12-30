@@ -1,4 +1,6 @@
 ﻿using Client.Main.Content;
+using Microsoft.Xna.Framework;
+using Client.Main.Objects.Effects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,6 +14,16 @@ namespace Client.Main.Objects.Monsters
     {
         public DeathBeamKnight()
         {
+            Children.Add(new GlowingEyesEffect
+            {
+                LeftEyeBone = 9,
+                RightEyeBone = 8,
+                GlowColor = new Color(60, 140, 255),
+                GlowScale = 1.0f,
+                GlowAlpha = 0.95f,
+                TrailWidth = 5f,
+                TrailDuration = 0.7f
+            });
             Scale = 1.9f;
             BlendMesh = -2; // Makes the entire monster semi-transparent like in original
             BlendMeshLight = 1.0f;

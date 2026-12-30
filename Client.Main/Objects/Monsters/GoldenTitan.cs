@@ -1,4 +1,5 @@
 using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Extensions;
@@ -13,6 +14,13 @@ namespace Client.Main.Objects.Monsters
     {
         public GoldenTitan()
         {
+            Children.Add(new GlowingEyesEffect
+            {
+                LeftEyeBone = 28,
+                RightEyeBone = 27,
+                GlowColor = Color.White,
+                EnableTrail = false
+            });
             RenderShadow = true;
             Scale = 1.8f; // Set according to C++ Setting_Monster
         }

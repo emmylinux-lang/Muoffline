@@ -1,4 +1,6 @@
 ﻿using Client.Main.Content;
+using Microsoft.Xna.Framework;
+using Client.Main.Objects.Effects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,6 +13,7 @@ namespace Client.Main.Objects.Monsters
     {
         public Medusa()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 35, RightEyeBone = 34, GlowColor = new Color(70, 160, 255) });
         }
 
         public override async Task Load()

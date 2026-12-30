@@ -1,4 +1,5 @@
 ﻿using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Microsoft.Xna.Framework;
@@ -16,6 +17,7 @@ namespace Client.Main.Objects.Monsters
     {
         public IronWheel()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 9, RightEyeBone = 8, GlowColor = new Color(60, 150, 255) });
             Scale = 1.4f;
         }
 

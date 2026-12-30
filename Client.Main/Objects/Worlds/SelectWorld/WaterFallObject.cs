@@ -24,8 +24,10 @@ namespace Client.Main.Objects.Worlds.SelectWrold
         private BMDTexCoord[][] _originalTexCoords;
         private VertexPositionColorTexture[] _vertices;
         private Texture2D _texture;
+        private WaterfallMist _mist;
 
         private bool UsesShader =>
+            Constants.ENABLE_MENU_SCENE_EFFECTS &&
             Constants.ENABLE_WORLD_BLOOM &&
             _vertices != null &&
             _texture is { IsDisposed: false } &&
@@ -197,7 +199,52 @@ namespace Client.Main.Objects.Worlds.SelectWrold
                 _vertices[i] = new VertexPositionColorTexture(positions[i], new Color(0f, progress, 0f, edge), texCoords[i]);
             }
 
+            SpawnMist(positions, bottom, height);
             return true;
+        }
+
+        private void SpawnMist(List<Vector3> positions, float bottom, float height)
+        {
+            if (_mist != null || World == null || !Constants.ENABLE_MENU_SCENE_EFFECTS)
+                return;
+
+            float top = bottom + height;
+            if (!Band(positions, top - height * 0.62f, height * 0.08f, out Vector3 veilMin, out Vector3 veilMax) ||
+                !Band(positions, top - height * 0.015f, height * 0.03f, out Vector3 lipMin, out Vector3 lipMax))
+                return;
+
+            _mist = new WaterfallMist(veilMin, veilMax, lipMin, lipMax, height) { World = World };
+            World.Objects.Add(_mist);
+            _ = _mist.Load();
+        }
+
+        private static bool Band(List<Vector3> positions, float z, float halfHeight, out Vector3 min, out Vector3 max)
+        {
+            min = new Vector3(float.MaxValue);
+            max = new Vector3(float.MinValue);
+            foreach (var p in positions)
+            {
+                if (MathF.Abs(p.Z - z) > halfHeight)
+                    continue;
+                min = Vector3.Min(min, p);
+                max = Vector3.Max(max, p);
+            }
+            if (min.X == float.MaxValue)
+                return false;
+            min.Z = max.Z = z;
+            return true;
+        }
+
+        public override void Dispose()
+        {
+            if (_mist != null)
+            {
+                World?.Objects.Remove(_mist);
+                _mist.Dispose();
+                _mist = null;
+            }
+
+            base.Dispose();
         }
     }
 }

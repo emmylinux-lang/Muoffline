@@ -1,5 +1,6 @@
 using Client.Main.Content;
 using Client.Main.Models;
+using Client.Main.Objects.Effects;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -7,6 +8,7 @@ namespace Client.Main.Objects.Vehicle;
 
 public class VehicleObject : ModelObject
 {
+    private const int IcarusWorldIndex = 11;
     // Default vehicle animation indices (some vehicles override via VehicleDefinition)
     public const int DefaultAnimationIdle = 0;
     public const int DefaultAnimationRun = 2;
@@ -36,6 +38,13 @@ public class VehicleObject : ModelObject
             _ = OnChangeIndex();
         }
     }
+
+    private readonly DarkHorseHoofDustEffect _hoofDust;
+    private readonly DarkHorseIcarusGallopEffect _icarGallop;
+    private bool _isMoving;
+
+    /// <summary>The run animation index used by this vehicle.</summary>
+    public int RunActionIndex => runActionIndex;
 
     /// <summary>
     /// The vertical offset to apply to the rider when mounted on this vehicle.
@@ -67,6 +76,12 @@ public class VehicleObject : ModelObject
         Alpha = 1f;
         LinkParentAnimation = false;
         AnimationSpeed = 25f;
+
+        _hoofDust = new DarkHorseHoofDustEffect();
+        Children.Add(_hoofDust);
+
+        _icarGallop = new DarkHorseIcarusGallopEffect(this);
+        Children.Add(_icarGallop);
     }
 
     private async Task OnChangeIndex()
@@ -217,6 +232,15 @@ public class VehicleObject : ModelObject
     public override void Update(GameTime gameTime)
     {
         base.Update(gameTime);
+
+        bool isVehicleRunning = !Hidden && Model != null && _isMoving;
+        bool isDarkHorseRunning = isVehicleRunning && ItemIndex == 0;
+        bool onIcarus = World?.WorldIndex == IcarusWorldIndex;
+
+        if (_hoofDust != null)
+            _hoofDust.Emitting = isVehicleRunning && !onIcarus;
+        if (_icarGallop != null)
+            _icarGallop.Emitting = isDarkHorseRunning && onIcarus;
     }
 
     /// <summary>
@@ -224,6 +248,8 @@ public class VehicleObject : ModelObject
     /// </summary>
     public void SetRiderAnimation(bool isMoving, bool isUsingSkill = false)
     {
+        _isMoving = isMoving;
+
         if (Model == null || Hidden)
             return;
 

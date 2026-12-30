@@ -33,6 +33,17 @@ namespace Client.Main.Graphics
             AlphaDestinationBlend = Blend.One
         };
 
+        /// <summary>SourceMain5.2 EnableAlphaBlend4: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR).</summary>
+        public static readonly BlendState OneInverseSourceColor = new()
+        {
+            ColorBlendFunction = BlendFunction.Add,
+            ColorSourceBlend = Blend.One,
+            ColorDestinationBlend = Blend.InverseSourceColor,
+            AlphaBlendFunction = BlendFunction.Add,
+            AlphaSourceBlend = Blend.One,
+            AlphaDestinationBlend = Blend.InverseSourceColor
+        };
+
         // Custom Blend States
         public static readonly BlendState Negative = new()
         {

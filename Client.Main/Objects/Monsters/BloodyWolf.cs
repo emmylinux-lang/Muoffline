@@ -1,4 +1,5 @@
 ﻿using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Microsoft.Xna.Framework;
@@ -15,6 +16,7 @@ namespace Client.Main.Objects.Monsters
     {
         public BloodyWolf()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 12, RightEyeBone = 11, GlowColor = new Color(40, 110, 255) });
             Scale = 2.2f;
         }
 

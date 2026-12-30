@@ -1,4 +1,6 @@
 ﻿using Client.Main.Content;
+using Microsoft.Xna.Framework;
+using Client.Main.Objects.Effects;
 using Client.Main.Objects.Player;
 using Client.Main.Core.Utilities;
 using System.Threading.Tasks;
@@ -12,6 +14,7 @@ namespace Client.Main.Objects.Monsters
 
         public Zaikan()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 25, RightEyeBone = 24, GlowColor = new Color(80, 170, 255) });
             Scale = 2.1f;
             BlendMesh = -2; // Makes the entire monster semi-transparent like in original
             BlendMeshLight = 1.0f;

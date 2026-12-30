@@ -1,4 +1,6 @@
 using Client.Main.Content;
+using Microsoft.Xna.Framework;
+using Client.Main.Objects.Effects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,6 +14,7 @@ namespace Client.Main.Objects.Monsters
     {
         public MayaHandRight()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 20, RightEyeBone = 5, GlowColor = new Color(200, 60, 50) });
         }
 
         public override async Task Load()

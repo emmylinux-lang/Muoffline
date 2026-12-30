@@ -39,10 +39,16 @@ namespace Client.Main.Objects.Wings
         private static readonly Vector3 CapePositionOffset = new Vector3(-5f, 20f, -50f);
         private static readonly Vector3 CapeAngleOffset = new Vector3(MathHelper.ToRadians(30f), 0f, MathHelper.ToRadians(10f));
 
+        private readonly CapeClothObject _capeCloth = new();
+        private bool _clothActive;
         private bool _isCapeLike;
         private bool _savedBaseTransform;
         private Vector3 _savedPosition;
         private Vector3 _savedAngle;
+        private int _savedHiddenMesh = -1;
+        private int _savedParentBoneLink = DefaultWingBoneLink;
+        private float _savedAnimationSpeed = 4f;
+        private bool _savedContinuousAnimation;
         private float _capeTimeSeconds;
         private readonly float _flutterSeed1;
         private readonly float _flutterSeed2;
@@ -116,6 +122,7 @@ namespace Client.Main.Objects.Wings
             Alpha = 1f;
             LinkParentAnimation = false;
             ParentBoneLink = DefaultWingBoneLink;
+            Children.Add(_capeCloth);
             AddItemEffect(new Objects.Effects.ItemLinkEffect());
 
             int hash = GetHashCode();
@@ -253,13 +260,55 @@ namespace Client.Main.Objects.Wings
 
             Model = loaded;
 
-            if (isCape && Model != null)
+            if (Model != null && CapeClothProfile.TryCreate(ItemIndex, modelPath, out CapeClothProfile capeProfile))
             {
+                bool clothReady = await _capeCloth.ConfigureAsync(capeProfile, Model);
+                if (loadVersion != _loadVersion)
+                    return;
+
+                _clothActive = clothReady;
+                if (clothReady)
+                {
+                    if (!_savedBaseTransform)
+                    {
+                        _savedPosition = Position;
+                        _savedAngle = Angle;
+                        _savedHiddenMesh = HiddenMesh;
+                        _savedParentBoneLink = ParentBoneLink;
+                        _savedAnimationSpeed = AnimationSpeed;
+                        _savedContinuousAnimation = ContinuousAnimation;
+                        _savedBaseTransform = true;
+                    }
+                    _isCapeLike = true;
+                    LinkParentAnimation = false;
+                    ParentBoneLink = 19;
+                    HiddenMesh = capeProfile.RigidAttachment.Visible ? -1 : -2;
+                    Position = capeProfile.RigidAttachment.Position;
+                    Angle = capeProfile.RigidAttachment.Angle;
+                    AnimationSpeed = 0.25f * 25f;
+                    ContinuousAnimation = true;
+                    FreezeAnimationPose = false;
+                    RenderShadow = capeProfile.RigidAttachment.Visible;
+                    _capeHasExtents = false;
+                }
+                else
+                {
+                    _capeCloth.Disable();
+                    UpdateCapeExtents();
+                    ApplyCapeState(true);
+                }
+            }
+            else if (isCape && Model != null)
+            {
+                _clothActive = false;
+                _capeCloth.Disable();
                 UpdateCapeExtents();
                 ApplyCapeState(true);
             }
             else
             {
+                _clothActive = false;
+                _capeCloth.Disable();
                 _capeHasExtents = false;
                 ApplyCapeState(false);
             }
@@ -327,21 +376,40 @@ namespace Client.Main.Objects.Wings
                 ParentBoneLink = DefaultWingBoneLink;
 
                 // Save current transform so we can restore when cape is removed.
-                _savedPosition = Position;
-                _savedAngle = Angle;
-                _savedBaseTransform = true;
+                if (!_savedBaseTransform)
+                {
+                    _savedPosition = Position;
+                    _savedAngle = Angle;
+                    _savedHiddenMesh = HiddenMesh;
+                    _savedParentBoneLink = ParentBoneLink;
+                    _savedAnimationSpeed = AnimationSpeed;
+                    _savedContinuousAnimation = ContinuousAnimation;
+                    _savedBaseTransform = true;
+                }
 
                 Position = _savedPosition + CapePositionOffset;
                 Angle = _savedAngle + CapeAngleOffset;
             }
             else
             {
-                ParentBoneLink = DefaultWingBoneLink;
+                _clothActive = false;
+                _capeCloth.Disable();
+                RenderShadow = true;
 
                 if (_savedBaseTransform)
                 {
                     Position = _savedPosition;
                     Angle = _savedAngle;
+                    HiddenMesh = _savedHiddenMesh;
+                    ParentBoneLink = _savedParentBoneLink;
+                    AnimationSpeed = _savedAnimationSpeed;
+                    ContinuousAnimation = _savedContinuousAnimation;
+                    _savedBaseTransform = false;
+                }
+                else
+                {
+                    ParentBoneLink = DefaultWingBoneLink;
+                    HiddenMesh = -1;
                 }
 
                 _capeHasExtents = false;
@@ -350,9 +418,15 @@ namespace Client.Main.Objects.Wings
             _isCapeLike = isCape;
         }
 
+        internal void UpdateCapePhysics(GameTime gameTime)
+        {
+            if (_clothActive)
+                _capeCloth.UpdateAfterOwner(gameTime);
+        }
+
         protected override IVertexDeformer GetVertexDeformer()
         {
-            return _isCapeLike ? this : null;
+            return _isCapeLike && !_clothActive ? this : null;
         }
 
         public Vector3 DeformVertex(in BMDTextureVertex vertex, in Vector3 transformedPosition)
@@ -541,13 +615,14 @@ namespace Client.Main.Objects.Wings
         {
             _capeTimeSeconds = (float)gameTime.TotalGameTime.TotalSeconds;
 
-            if (_isCapeLike)
+            if (_isCapeLike && !_clothActive)
             {
                 // Force per-frame buffer rebuild so DeformVertex is applied continuously.
                 InvalidateBuffers(BufferFlagAnimation);
             }
 
             base.Update(gameTime);
+            UpdateCapePhysics(gameTime);
 
             if (_effects.Count > 0 && BoneTransform != null)
             {

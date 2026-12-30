@@ -84,6 +84,44 @@ namespace Client.Main.Configuration
         public bool FxaaEnabled { get; set; } = false;
         public bool HdrEnabled { get; set; } = false;
         public FrameRateMode FrameRate { get; set; } = FrameRateMode.Auto;
+        public int? RenderScalePercent { get; set; }
+        public bool? WorldBloomEnabled { get; set; }
+        public bool? MapColorGradeEnabled { get; set; }
+        public bool? MenuSceneEffectsEnabled { get; set; }
+        public bool? HeightFogEnabled { get; set; }
+        public bool? DynamicLightsEnabled { get; set; }
+        public bool? DynamicLightingShaderEnabled { get; set; }
+        public bool? TerrainGpuLightingEnabled { get; set; }
+        public bool? ItemMaterialShaderEnabled { get; set; }
+        public bool? MonsterMaterialShaderEnabled { get; set; }
+        public bool? HighQualityTexturesEnabled { get; set; }
+        public bool? RemasteredTexturesEnabled { get; set; }
+        public bool? DrawGrassEnabled { get; set; }
+        public bool? TerrainAntiTilingEnabled { get; set; }
+        public bool? WeaponTrailsEnabled { get; set; }
+        public bool? SsaoEnabled { get; set; }
+        public int? RimLightStrengthPercent { get; set; }
+
+        public void ClearGraphicsOverrides()
+        {
+            RenderScalePercent = null;
+            WorldBloomEnabled = null;
+            MapColorGradeEnabled = null;
+            MenuSceneEffectsEnabled = null;
+            HeightFogEnabled = null;
+            DynamicLightsEnabled = null;
+            DynamicLightingShaderEnabled = null;
+            TerrainGpuLightingEnabled = null;
+            ItemMaterialShaderEnabled = null;
+            MonsterMaterialShaderEnabled = null;
+            HighQualityTexturesEnabled = null;
+            RemasteredTexturesEnabled = null;
+            DrawGrassEnabled = null;
+            TerrainAntiTilingEnabled = null;
+            WeaponTrailsEnabled = null;
+            SsaoEnabled = null;
+            RimLightStrengthPercent = null;
+        }
 
         public GameSettings Clone()
         {
@@ -117,7 +155,24 @@ namespace Client.Main.Configuration
                 QualityPreset = QualityPreset,
                 FxaaEnabled = FxaaEnabled,
                 HdrEnabled = HdrEnabled,
-                FrameRate = FrameRate
+                FrameRate = FrameRate,
+                RenderScalePercent = RenderScalePercent,
+                WorldBloomEnabled = WorldBloomEnabled,
+                MapColorGradeEnabled = MapColorGradeEnabled,
+                MenuSceneEffectsEnabled = MenuSceneEffectsEnabled,
+                HeightFogEnabled = HeightFogEnabled,
+                DynamicLightsEnabled = DynamicLightsEnabled,
+                DynamicLightingShaderEnabled = DynamicLightingShaderEnabled,
+                TerrainGpuLightingEnabled = TerrainGpuLightingEnabled,
+                ItemMaterialShaderEnabled = ItemMaterialShaderEnabled,
+                MonsterMaterialShaderEnabled = MonsterMaterialShaderEnabled,
+                HighQualityTexturesEnabled = HighQualityTexturesEnabled,
+                RemasteredTexturesEnabled = RemasteredTexturesEnabled,
+                DrawGrassEnabled = DrawGrassEnabled,
+                TerrainAntiTilingEnabled = TerrainAntiTilingEnabled,
+                WeaponTrailsEnabled = WeaponTrailsEnabled,
+                SsaoEnabled = SsaoEnabled,
+                RimLightStrengthPercent = RimLightStrengthPercent
             };
             copy.ValidateAndClamp();
             return copy;

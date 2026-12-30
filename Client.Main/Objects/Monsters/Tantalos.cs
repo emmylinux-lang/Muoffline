@@ -1,4 +1,5 @@
 ﻿using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Objects.Player;
@@ -19,6 +20,16 @@ namespace Client.Main.Objects.Monsters
 
         public Tantalos()
         {
+            Children.Add(new GlowingEyesEffect
+            {
+                LeftEyeBone = 25,
+                RightEyeBone = 24,
+                GlowColor = new Color(30, 120, 255),
+                GlowScale = 1.1f,
+                GlowAlpha = 0.9f,
+                TrailWidth = 5f,
+                TrailDuration = 0.6f
+            });
             Scale = 1.8f;
             BlendMesh = 2; // Normal blending, not full transparency like Zaikan
             BlendMeshLight = 1.0f;

@@ -1,4 +1,5 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
+using Client.Main.Objects.Effects;
 using Microsoft.Xna.Framework;
 using System.Threading.Tasks;
 
@@ -9,6 +10,7 @@ namespace Client.Main.Objects.Monsters
     {
         public NarCondra()
         {
+            Children.Add(new GlowingEyesEffect { LeftEyeBone = 9, RightEyeBone = 9, GlowColor = new Color(60, 150, 255) });
         }
 
         public override async Task Load()
