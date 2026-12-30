@@ -1195,7 +1195,8 @@ namespace Client.Main
             }
 
             if (destTarget != null && !destTarget.IsDisposed &&
-                GraphicsManager.Instance.IsFXAAEnabled && GraphicsManager.Instance.FXAAEffect != null)
+                GraphicsManager.Instance.IsFXAAEnabled &&
+                GraphicsManager.Instance.FXAAEffect?.Parameters["WorldViewProjection"] != null)
             {
                 ApplyEffect(GraphicsManager.Instance.FXAAEffect, sourceTarget, destTarget);
                 GraphicsManager.Instance.SwapTargets(ref sourceTarget, ref destTarget);
