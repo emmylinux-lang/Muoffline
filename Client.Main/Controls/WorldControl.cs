@@ -427,6 +427,7 @@ namespace Client.Main.Controls
 
         /// <summary>Target color that distance fog blends toward at the far edge of this world.</summary>
         protected virtual Color FogClearColor => Color.Black;
+        public virtual Color SceneClearColor => FogClearColor;
 
         private void ApplyWorldFogForFrame()
         {

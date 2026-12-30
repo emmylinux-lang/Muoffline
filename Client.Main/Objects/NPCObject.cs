@@ -19,6 +19,7 @@ namespace Client.Main.Objects
 {
     public abstract class NPCObject : WalkerObject
     {
+        internal virtual float InteractionRangeTiles => 4f;
         protected new ILogger _logger;
         private DateTime _lastClickTime = DateTime.MinValue;
         private const double CLICK_COOLDOWN_SECONDS = 0.5; // Global debounce for all NPCs
@@ -174,6 +175,41 @@ namespace Client.Main.Objects
 
             await Task.WhenAll(tasks);
         }
+
+        protected async Task SetBodyPartsFromItemsAsync(short itemIndex)
+        {
+            await Task.WhenAll(
+                LoadPartAsync(Helm, Core.Utilities.ItemDatabase.GetItemDefinition(7, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
+                LoadPartAsync(Armor, Core.Utilities.ItemDatabase.GetItemDefinition(8, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
+                LoadPartAsync(Pants, Core.Utilities.ItemDatabase.GetItemDefinition(9, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
+                LoadPartAsync(Gloves, Core.Utilities.ItemDatabase.GetItemDefinition(10, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
+                LoadPartAsync(Boots, Core.Utilities.ItemDatabase.GetItemDefinition(11, itemIndex)?.TexturePath?.Replace("Item/", "Player/")));
+        }
+
+        protected async Task ConfigureNpcWingsAsync(string modelPath, int blendMesh = -1, Microsoft.Xna.Framework.Graphics.BlendState blendState = null)
+        {
+            var wingsModel = await BMDLoader.Instance.Prepare(modelPath);
+            if (wingsModel == null)
+                return;
+
+            var wingObj = new NpcWingModelObject
+            {
+                Model = wingsModel,
+                LinkParentAnimation = false,
+                ParentBoneLink = 47,
+                BlendMesh = blendMesh,
+                IsTransparent = blendState != null
+            };
+            if (blendState != null)
+            {
+                wingObj.BlendState = blendState;
+                wingObj.BlendMeshState = blendState;
+            }
+            Children.Add(wingObj);
+            await wingObj.Load();
+        }
+
+        private sealed class NpcWingModelObject : ModelObject { }
 
         private async Task LoadPartAsync(ModelObject part, string modelPath)
         {

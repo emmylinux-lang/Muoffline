@@ -1,6 +1,7 @@
 using Client.Main.Configuration;
 using Client.Main.Controls;
 using Client.Main.Core.Client;
+using Client.Main.Core.Client.CashShop;
 using Client.Main.Core.Models;
 using Client.Main.Networking.PacketHandling;
 using Client.Main.Networking.Services;
@@ -44,6 +45,13 @@ namespace Client.Main.Networking
         private readonly CharacterState _characterState;
         private readonly PartyManager _partyManager;
         private readonly BuffManager _buffManager;
+        private readonly GuildManager _guildManager;
+        private readonly FriendManager _friendManager;
+        private readonly GensManager _gensManager;
+        private readonly CastleSiegeManager _castleSiegeManager;
+        private readonly CashShopManager _cashShopManager;
+        private readonly CastleSiegeService _castleSiegeService;
+        private readonly CashShopService _cashShopService;
         private readonly ScopeManager _scopeManager;
         private readonly Dictionary<byte, byte> _serverDirectionMap;
         private string _selectedCharacterNameForLogin = string.Empty;
@@ -81,6 +89,13 @@ namespace Client.Main.Networking
         public ScopeManager GetScopeManager() => _scopeManager;
         public PartyManager GetPartyManager() => _partyManager;
         public BuffManager GetBuffManager() => _buffManager;
+        public GuildManager GetGuildManager() => _guildManager;
+        public FriendManager GetFriendManager() => _friendManager;
+        public GensManager GetGensManager() => _gensManager;
+        public CastleSiegeManager GetCastleSiegeManager() => _castleSiegeManager;
+        public CashShopManager GetCashShopManager() => _cashShopManager;
+        public CastleSiegeService GetCastleSiegeService() => _castleSiegeService;
+        public CashShopService GetCashShopService() => _cashShopService;
         public TargetProtocolVersion TargetVersion => _packetRouter.TargetVersion;
         public string CurrentHost => _currentHost;
         public int CurrentPort => _currentPort;
@@ -97,6 +112,11 @@ namespace Client.Main.Networking
             _scopeManager = scopeManager;
             _partyManager = new PartyManager(_loggerFactory);
             _buffManager = new BuffManager(_loggerFactory);
+            _guildManager = new GuildManager(_loggerFactory);
+            _friendManager = new FriendManager(_loggerFactory);
+            _gensManager = new GensManager();
+            _castleSiegeManager = new CastleSiegeManager();
+            _cashShopManager = new CashShopManager();
 
             var clientVersionBytes = BuildClientVersionBytes(settings.ClientVersion, _logger);
             var clientSerialBytes = BuildClientSerialBytes(settings.ClientSerial, _logger);
@@ -107,6 +127,8 @@ namespace Client.Main.Networking
             _loginService = new LoginService(_connectionManager, _loggerFactory.CreateLogger<LoginService>(), clientVersionBytes, clientSerialBytes, Xor3Keys);
             _characterService = new CharacterService(_connectionManager, _loggerFactory.CreateLogger<CharacterService>());
             _connectServerService = new ConnectServerService(_connectionManager, _loggerFactory.CreateLogger<ConnectServerService>());
+            _castleSiegeService = new CastleSiegeService(_connectionManager, _loggerFactory.CreateLogger<CastleSiegeService>());
+            _cashShopService = new CashShopService(_connectionManager, _loggerFactory.CreateLogger<CashShopService>());
 
             _packetRouter = new PacketRouter(loggerFactory, _characterService, _loginService, targetVersion, this, _characterState, _scopeManager, _partyManager, _settings);
 

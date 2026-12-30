@@ -1791,5 +1791,29 @@ namespace Client.Main.Networking.Services
                 _logger.LogError(ex, "Error sending RepairItemRequest for slot {Slot}.", inventorySlot);
             }
         }
+
+        public async Task<bool> SendCrywolfContractRequestAsync(ushort altarId)
+        {
+            if (!_connectionManager.IsConnected)
+                return false;
+
+            try
+            {
+                await _connectionManager.Connection.SendAsync(() =>
+                {
+                    int len = CrywolfContractRequest.Length;
+                    var memory = _connectionManager.Connection.Output.GetMemory(len).Slice(0, len);
+                    memory.Span.Clear();
+                    var packet = new CrywolfContractRequest(memory) { StatueId = (ushort)(altarId & 0x7FFF) };
+                    return len;
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error sending CrywolfContractRequest for altar {AltarId}.", altarId);
+                return false;
+            }
+        }
     }
 }

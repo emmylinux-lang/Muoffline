@@ -25,7 +25,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
     /// <summary>
     /// Handles packets related to objects entering or leaving scope, moving, and dying.
     /// </summary>
-    public class ScopeHandler : IGamePacketHandler
+    public partial class ScopeHandler : IGamePacketHandler
     {
         private static readonly string[] _recentHitPackets = new string[12];
         private static int _recentHitPacketIndex = -1;
