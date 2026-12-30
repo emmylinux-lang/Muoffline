@@ -59,6 +59,9 @@ namespace Client.Main.Core.Client
         /// Gets or sets when this effect was activated.
         /// </summary>
         public DateTime ActivatedAt { get; set; } = DateTime.UtcNow;
+        public string Name { get; set; }
+        public TimeSpan? Duration { get; set; }
+        public DateTime? ExpiresAt { get; set; }
     }
 
     /// <summary>
@@ -1696,18 +1699,55 @@ namespace Client.Main.Core.Client
         /// Adds or activates a buff/effect.
         /// </summary>
         public void ActivateBuff(byte effectId, ushort playerId)
+            => ActivateBuff(effectId, playerId, null, null);
+
+        public void ActivateBuff(byte effectId, ushort playerId, TimeSpan? duration, string name)
         {
             ushort maskedId = (ushort)(playerId & 0x7FFF);
             var key = (effectId, maskedId);
+            var activatedAt = DateTime.UtcNow;
+            var definition = BuffDefinitionRegistry.Get((BuffEffectId)effectId);
             _activeBuffs[key] = new ActiveBuffState
             {
                 EffectId = effectId,
                 PlayerIdRaw = playerId,
                 PlayerIdMasked = maskedId,
-                ActivatedAt = DateTime.UtcNow
+                ActivatedAt = activatedAt,
+                Name = string.IsNullOrEmpty(name) ? definition.Name : name,
+                Duration = duration,
+                ExpiresAt = duration.HasValue ? activatedAt + duration.Value : null
             };
             ActiveBuffsChanged?.Invoke();
             _logger.LogDebug("Buff activated. Effect ID: {EffectId}, Player ID: {PlayerId} (masked {MaskedId})", effectId, playerId, maskedId);
+        }
+
+        private readonly ConcurrentDictionary<byte, DateTime> _itemExpirations = new();
+        internal void ClearItemExpirations() => _itemExpirations.Clear();
+        internal void SetItemExpiration(byte slot, DateTime expiresAtUtc) => _itemExpirations[slot] = expiresAtUtc;
+
+        public byte VaultProtectionState { get; private set; }
+        public event Action<byte> VaultProtectionChanged;
+        public void SetVaultProtectionState(byte state)
+        {
+            VaultProtectionState = state;
+            VaultProtectionChanged?.Invoke(state);
+        }
+
+        public byte? SummonHealthPercent { get; set; }
+
+        private readonly ConcurrentDictionary<(byte Storage, byte Slot), (byte Level, uint Experience, byte Health)> _petInfos = new();
+        public void SetPetInfo(byte storage, byte slot, byte level, uint experience, byte health)
+        {
+            if (storage == 0xFE) storage = 0;
+            _petInfos[(storage, slot)] = (level, experience, health);
+        }
+
+        public KeyConfiguration ServerKeyConfiguration { get; private set; }
+        public event Action<KeyConfiguration> KeyConfigurationReceived;
+        public void SetServerKeyConfiguration(KeyConfiguration configuration)
+        {
+            ServerKeyConfiguration = configuration;
+            KeyConfigurationReceived?.Invoke(configuration);
         }
 
         /// <summary>

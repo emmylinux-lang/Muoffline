@@ -1,4 +1,5 @@
 using System;
+using Client.Main.Core.Client;
 
 namespace Client.Main.Core.Utilities
 {
@@ -86,6 +87,20 @@ namespace Client.Main.Core.Utilities
                 HasSockets = flags.HasFlag(ItemOptionFlags.HasSockets);
                 Length = length;
             }
+        }
+
+        public static byte[] ReadStoredItem(ReadOnlySpan<byte> data, TargetProtocolVersion version)
+        {
+            if (version == TargetProtocolVersion.Version075 && data.Length == 3)
+                return [(byte)(data[0] & 0x0F), data[1], data[2], 0, 0, (byte)(data[0] & 0xF0)];
+
+            if (version == TargetProtocolVersion.Version097 && data.Length == 4)
+            {
+                byte group = (byte)(((data[0] & 0xE0) >> 1) | (data[3] & 0x80));
+                return [(byte)(data[0] & 0x1F), data[1], data[2], (byte)(data[3] & 0x7F), 0, group];
+            }
+
+            return data.ToArray();
         }
 
         public static bool TryGetExtendedItemLength(ReadOnlySpan<byte> data, out int length)

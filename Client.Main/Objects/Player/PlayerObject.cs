@@ -57,6 +57,7 @@ namespace Client.Main.Objects.Player
             (ushort)(NetworkId & 0x7FFF), Core.Client.BuffEffectId.Invisible) == true;
         public WeaponObject Weapon2 { get; private set; }
         public WingObject EquippedWings { get; private set; }
+        public Objects.Pets.FlyingHelperObject EquippedHelper { get; private set; }
 
         public VehicleObject Vehicle { get; private set; }
 

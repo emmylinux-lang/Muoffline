@@ -68,6 +68,8 @@ namespace Client.Main.Objects
         public new string DisplayName { get; private set; }
         internal int TileKey => _scope != null ? HashCode.Combine(_scope.PositionX, _scope.PositionY) : 0;
         internal bool RenderVisuals { get => _renderVisualsThisFrame; set => _renderVisualsThisFrame = value; }
+        internal bool Represents(ScopeObject entry) => ReferenceEquals(_scope, entry);
+        internal void PrepareRenderResourcesForFirstFrame() { }
 
         // Pool
         private static readonly System.Collections.Concurrent.ConcurrentBag<DroppedItemObject> _pool = new();

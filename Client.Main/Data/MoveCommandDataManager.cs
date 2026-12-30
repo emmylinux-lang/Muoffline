@@ -16,6 +16,9 @@ namespace Client.Main.Data
         public static MoveCommandDataManager Instance => _instance ??= new MoveCommandDataManager();
 
         private List<MoveCommandInfo> _moveCommands;
+        private List<MoveCommandInfo> _serverMoveCommands;
+
+        public int Revision { get; private set; }
 
         private readonly struct MovereqRecord
         {
@@ -59,7 +62,47 @@ namespace Client.Main.Data
 
         public List<MoveCommandInfo> GetMoveCommandDataList()
         {
-            return _moveCommands.ToList();
+            return (_serverMoveCommands ?? _moveCommands).ToList();
+        }
+
+        public void SetServerWarpList(List<MoveCommandInfo> warps)
+        {
+            for (int i = 0; i < warps.Count; i++)
+            {
+                var server = warps[i];
+                var local = _moveCommands.Find(map => map.Index == server.Index);
+                server.ServerMapName = local.ServerMapName ?? server.ServerMapName;
+                server.DisplayName = local.DisplayName ?? server.DisplayName;
+                server.IsEventMap = local.IsEventMap;
+                server.IsStrifeMap = local.IsStrifeMap;
+                warps[i] = server;
+            }
+
+            _serverMoveCommands = warps;
+            Revision++;
+        }
+
+        public void SetServerWarpRequirements(Dictionary<int, (int MasterLevel, uint Resets)> requirements)
+        {
+            if (_serverMoveCommands == null) return;
+
+            for (int i = 0; i < _serverMoveCommands.Count; i++)
+            {
+                var warp = _serverMoveCommands[i];
+                var requirement = requirements.GetValueOrDefault(warp.Index);
+                warp.RequiredMasterLevel = requirement.MasterLevel;
+                warp.RequiredResets = requirement.Resets;
+                _serverMoveCommands[i] = warp;
+            }
+
+            Revision++;
+        }
+
+        public void ClearServerWarpList()
+        {
+            if (_serverMoveCommands == null) return;
+            _serverMoveCommands = null;
+            Revision++;
         }
 
         private static bool TryLoadFromMovereq(out List<MoveCommandInfo> moveCommands)
@@ -68,11 +111,7 @@ namespace Client.Main.Data
 
             try
             {
-                var movereqPath = Client.Main.Core.Utilities.Utils.GetActualPath(
-                    Path.Combine(Constants.DataPath, "Local", "movereq.bmd"));
-                using Stream stream = !string.IsNullOrEmpty(movereqPath) && File.Exists(movereqPath)
-                    ? new FileStream(movereqPath, FileMode.Open, FileAccess.Read)
-                    : EmbeddedS6Data.Open("movereq_eng.bmd");
+                using var stream = EmbeddedS6Data.Open("movereq_eng.bmd");
                 var records = LoadMovereqRecords(stream);
                 moveCommands = BuildMoveCommandInfos(records);
                 return moveCommands.Count > 0;
@@ -141,8 +180,7 @@ namespace Client.Main.Data
                     DisplayName = displayName,
                     RequiredLevel = record.RequiredLevel,
                     RequiredZen = record.RequiredZen,
-                    IsEventMap = IsEventMap(record.Index),
-                    Gate = record.Gate
+                    IsEventMap = IsEventMap(record.Index)
                 });
             }
 

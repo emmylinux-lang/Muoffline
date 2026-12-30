@@ -33,6 +33,14 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         internal static string[] RecentHitPackets => _recentHitPackets;
         internal static int RecentHitPacketIndex => System.Threading.Volatile.Read(ref _recentHitPacketIndex);
 
+        private static bool IsSpawnTargetWorldValid(WalkableWorldControl world, ushort mapId)
+        {
+            return world != null &&
+                   world.Status == GameControlStatus.Ready &&
+                   world.MapId == mapId &&
+                   ReferenceEquals(world.Scene?.World, world);
+        }
+
         // ─────────────────────────── Fields ───────────────────────────
         private readonly ILogger<ScopeHandler> _logger;
         private readonly ScopeManager _scopeManager;

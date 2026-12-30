@@ -24,6 +24,8 @@ namespace Client.Main.Core.Client
         private readonly Stack<NpcScopeObject> _npcPool = new();
         private readonly Stack<MoneyScopeObject> _moneyPool = new();
         private readonly object _poolLock = new();
+        private long _worldGeneration;
+        public long CurrentWorldGeneration => System.Threading.Volatile.Read(ref _worldGeneration);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ScopeManager"/> class.

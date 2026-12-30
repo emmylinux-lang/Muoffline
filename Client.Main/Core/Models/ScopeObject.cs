@@ -34,6 +34,7 @@ namespace Client.Main.Core.Models
         /// Gets the original raw identifier of the scope object as received from the server.
         /// </summary>
         public ushort RawId { get; set; } // Original Raw ID from server (unmasked)
+        public ushort MapId { get; set; }
 
         /// <summary>
         /// Gets or sets the X-coordinate of the object's position on the map.
