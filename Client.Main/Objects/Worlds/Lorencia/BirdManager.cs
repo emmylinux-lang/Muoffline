@@ -9,7 +9,7 @@ namespace Client.Main.Objects.Worlds.Lorencia
     /// Manages bird spawning, movement, and despawning in Lorencia world.
     /// Birds fly in loose flocks with less cohesion than fish.
     /// </summary>
-    public class BirdManager
+    public partial class BirdManager
     {
         private const int MAX_BIRDS = 20; // More birds than butterflies
         private const float NEIGHBOR_RADIUS = 200f; // Distance to consider as neighbor

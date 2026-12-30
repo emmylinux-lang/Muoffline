@@ -601,5 +601,61 @@ namespace Client.Main.Objects
             result = accumulated;
             return true;
         }
+
+        /// <summary>Samples BMD::Animation(frame, (int)frame - 1) for an effect's object blur.</summary>
+        internal bool TryComputeSourceBlurBoneAt(int actionIdx, double framePos, int boneIndex, out Matrix result)
+        {
+            result = Matrix.Identity;
+            var bones = Model?.Bones;
+            var actions = Model?.Actions;
+            if (bones == null || actions == null || actionIdx < 0 || actionIdx >= actions.Length ||
+                boneIndex < 0 || boneIndex >= bones.Length || actions[actionIdx] == null)
+                return false;
+
+            var action = actions[actionIdx];
+            int current = (int)framePos;
+            float t = (float)(framePos - current);
+            int prior = Math.Max(0, current - 1);
+            if (current < 0 || current >= action.NumAnimationKeys)
+                current = 0;
+            if (prior >= action.NumAnimationKeys)
+                prior = 0;
+
+            Span<int> chain = stackalloc int[64];
+            int count = 0;
+            for (int b = boneIndex; b >= 0 && b < bones.Length && count < chain.Length; b = bones[b].Parent)
+                chain[count++] = b;
+
+            Matrix accumulated = Matrix.Identity;
+            for (int k = count - 1; k >= 0; k--)
+            {
+                int i = chain[k];
+                var bone = bones[i];
+                if (bone == BMDTextureBone.Dummy || bone.Matrixes == null || actionIdx >= bone.Matrixes.Length)
+                    return false;
+                var frames = bone.Matrixes[actionIdx];
+                int keys = Math.Min(frames.Position?.Length ?? 0, frames.Quaternion?.Length ?? 0);
+                if (current >= keys || prior >= keys)
+                    return false;
+
+                var q0 = frames.Quaternion[prior];
+                var q1 = frames.Quaternion[current];
+                Matrix m = Matrix.CreateFromQuaternion(Quaternion.Slerp(
+                    new Quaternion(q0.X, q0.Y, q0.Z, q0.W),
+                    new Quaternion(q1.X, q1.Y, q1.Z, q1.W), t));
+                var p0 = frames.Position[prior];
+                var p1 = frames.Position[current];
+                Vector3 p = new Vector3(
+                    p0.X + (p1.X - p0.X) * t,
+                    p0.Y + (p1.Y - p0.Y) * t,
+                    p0.Z + (p1.Z - p0.Z) * t);
+                if (i == 0 && action.LockPositions)
+                    p = new Vector3(frames.Position[0].X, frames.Position[0].Y, p.Z + BodyHeight);
+                m.Translation = p;
+                accumulated = k == count - 1 ? m : m * accumulated;
+            }
+            result = accumulated;
+            return true;
+        }
     }
 }

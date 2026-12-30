@@ -217,6 +217,9 @@ namespace Client.Main
             return tcs.Task;
         }
 
+        public static Task YieldToNextFrameAsync(string name, Client.Main.Controllers.MainThreadDispatcher.WorkPriority priority)
+            => YieldToNextFrameAsync(name);
+
         private static bool ValidateSettings(MuOnlineSettings settings, ILogger logger)
         {
             // Reuse the validation logic from MuOnlineConsole's App.axaml.cs

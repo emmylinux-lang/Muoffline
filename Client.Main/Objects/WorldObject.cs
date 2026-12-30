@@ -126,7 +126,7 @@ namespace Client.Main.Objects
         protected GraphicsDevice GraphicsDevice => MuGame.Instance.GraphicsDevice;
 
         public event EventHandler MatrixChanged;
-        public bool IsMouseHover { get; private set; }
+        public bool IsMouseHover { get; internal set; }
         public float DebugFontSize { get; set; } = 12f;
 
         public event EventHandler Click;

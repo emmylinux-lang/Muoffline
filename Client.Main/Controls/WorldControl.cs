@@ -125,6 +125,8 @@ namespace Client.Main.Controls
     public abstract class WorldControl : GameControl
     {
         // --- Fields & Constants ---
+        private static long s_nextWorldInstanceId;
+        public long WorldInstanceId { get; } = System.Threading.Interlocked.Increment(ref s_nextWorldInstanceId);
         private int _renderCounter;
         private DepthStencilState _currentDepthState = DepthStencilState.Default;
         private static readonly DepthStencilState DepthStateDefault = DepthStencilState.Default;

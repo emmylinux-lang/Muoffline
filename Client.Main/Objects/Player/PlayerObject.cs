@@ -90,6 +90,13 @@ namespace Client.Main.Objects.Player
         // Vehicle/mount state
         private bool _isRiding;
         private short _currentVehicleIndex = -1;
+        internal int FenrirSkillVariant => _currentVehicleIndex switch
+        {
+            11 or 15 => 0, // black
+            12 or 16 => 2, // blue
+            13 or 17 => 3, // gold
+            _ => 1,        // red / default
+        };
         public bool IsRidingFenrir => _isRiding && IsFenrirVehicle(_currentVehicleIndex);
         private float _currentRiderHeightOffset = 0f;
 

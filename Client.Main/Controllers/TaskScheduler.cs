@@ -88,6 +88,12 @@ namespace Client.Main.Controllers
         }
 
         /// <summary>
+        /// Queues a named task for main thread execution with specified priority.
+        /// </summary>
+        public bool QueueTask(Action action, Priority priority, string name)
+            => QueueTask(action, priority);
+
+        /// <summary>
         /// Processes queued tasks on the main thread. Should be called each frame.
         /// </summary>
         public void ProcessFrame()

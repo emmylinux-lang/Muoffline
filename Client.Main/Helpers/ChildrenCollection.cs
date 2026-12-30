@@ -218,7 +218,7 @@ namespace Client.Main.Helpers
 
         private void InvalidateSnapshot() => _snapshotDirty = true;
 
-        private IReadOnlyList<T> GetSnapshotArray()
+        internal IReadOnlyList<T> GetSnapshotArray()
         {
             lock (_lock)
             {

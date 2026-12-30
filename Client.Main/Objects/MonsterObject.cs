@@ -42,6 +42,11 @@ namespace Client.Main.Objects
         public ushort LastAttackTargetId { get; internal set; }
 
         /// <summary>
+        /// True when this monster is a player-summoned pet/minion.
+        /// </summary>
+        public bool IsSummoned { get; set; }
+
+        /// <summary>
         /// Set of mesh indices that should NOT use blending (equivalent to NoneBlendMesh = true in original code).
         /// </summary>
         public HashSet<int> NoneBlendMeshes { get; set; } = new HashSet<int>();
