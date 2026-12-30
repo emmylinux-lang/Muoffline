@@ -911,7 +911,10 @@ namespace Client.Main
             ApplyGraphicsOptions();
 
             if (GraphicsManager.Instance != null)
+            {
+                GraphicsManager.Instance.IsFXAAEnabled = settings.FxaaEnabled;
                 GraphicsManager.Instance.UpdateRenderScale();
+            }
 
             if (ActiveScene is GameScene gameScene)
                 gameScene.ApplyLiveGameSettings();

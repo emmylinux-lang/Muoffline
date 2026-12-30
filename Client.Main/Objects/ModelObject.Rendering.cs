@@ -220,6 +220,12 @@ namespace Client.Main.Objects
             return true;
         }
 
+        /// <summary>
+        /// Meshes drawn exclusively via explicit overlay passes (e.g. Wing of Storm/Ruin additive sheets)
+        /// so they are skipped in base/after passes and not double-blended.
+        /// </summary>
+        protected virtual bool IsOverlayOnlyMesh(int mesh) => false;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private ShaderSelection DetermineShaderForMesh(int mesh)
         {
@@ -504,7 +510,7 @@ namespace Client.Main.Objects
 
             for (int i = 0; i < meshCount; i++)
             {
-                if (IsHiddenMesh(i) || IsSpecialItemOverlayOnlyMesh(i)) continue;
+                if (IsHiddenMesh(i) || IsSpecialItemOverlayOnlyMesh(i) || IsOverlayOnlyMesh(i)) continue;
 
                 bool isBlend = IsBlendMesh(i);
                 bool isRGBA = _meshIsRGBA != null && i < _meshIsRGBA.Length && _meshIsRGBA[i];
@@ -726,7 +732,7 @@ namespace Client.Main.Objects
                     var prevBlend = gd.BlendState;
 
                     // Get mesh rendering states using helper methods
-                    bool isTwoSided = IsMeshTwoSided(mesh, isBlendMesh);
+                    bool isTwoSided = isOverlay || IsMeshTwoSided(mesh, isBlendMesh);
                     BlendState blendState = GetMeshBlendState(mesh, isBlendMesh);
 
                     gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;

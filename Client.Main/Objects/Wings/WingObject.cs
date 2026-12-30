@@ -1,5 +1,6 @@
 using Client.Main.Content;
 using Client.Main.Core.Utilities;
+using Client.Main.Graphics;
 using Client.Main.Models;
 using Client.Main.Objects.Effects;
 using Client.Data.BMD;
@@ -111,7 +112,7 @@ namespace Client.Main.Objects.Wings
             AffectedByTransparency = true;
             BlendState = BlendState.AlphaBlend;
             BlendMesh = -1;
-            BlendMeshState = BlendState.Additive;
+            BlendMeshState = Blendings.OneOneAdditive;
             Alpha = 1f;
             LinkParentAnimation = false;
             ParentBoneLink = DefaultWingBoneLink;
@@ -263,7 +264,7 @@ namespace Client.Main.Objects.Wings
                 ApplyCapeState(false);
             }
 
-            BlendMeshState = BlendState.Additive;
+            BlendMeshState = Blendings.OneOneAdditive;
             InvalidateBuffers();
             Status = Model == null ? GameControlStatus.Error : GameControlStatus.Ready;
         }
@@ -289,6 +290,21 @@ namespace Client.Main.Objects.Wings
             }
 
             return base.IsBlendMesh(mesh);
+        }
+
+        // Matches muonline WingObject: Wing of Storm (mesh != 2) and Wing of Ruin (mesh != 1) are drawn
+        // exclusively by DrawMeshItemOverlay in WingObject.Draw so DrawAfter does not double-blend them.
+        protected override bool IsOverlayOnlyMesh(int mesh)
+        {
+            if (_isCapeLike)
+                return false;
+
+            return ItemIndex switch
+            {
+                WingOfStorm => mesh != 2,
+                WingOfRuin => mesh != 1,
+                _ => false,
+            };
         }
 
         protected override bool ShouldApplyItemMaterial(int meshIndex)

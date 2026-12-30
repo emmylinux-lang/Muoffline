@@ -81,6 +81,7 @@ namespace Client.Main.Configuration
         // ─── Graphics / Đồ họa tab ───────────────────────────────────
         public int CameraZoomPercent { get; set; } = 100; // 60..140%
         public GraphicsQualityPreset QualityPreset { get; set; } = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? GraphicsQualityPreset.Low : GraphicsQualityPreset.High;
+        public bool FxaaEnabled { get; set; } = false;
         public bool HdrEnabled { get; set; } = false;
         public FrameRateMode FrameRate { get; set; } = FrameRateMode.Auto;
 
@@ -114,6 +115,7 @@ namespace Client.Main.Configuration
                 WhisperAlertEnabled = WhisperAlertEnabled,
                 CameraZoomPercent = CameraZoomPercent,
                 QualityPreset = QualityPreset,
+                FxaaEnabled = FxaaEnabled,
                 HdrEnabled = HdrEnabled,
                 FrameRate = FrameRate
             };

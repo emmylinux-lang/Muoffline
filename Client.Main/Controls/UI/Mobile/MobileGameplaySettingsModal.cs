@@ -415,6 +415,17 @@ namespace Client.Main.Controls.UI.Mobile
                     qualIdx,
                     $"Tỉ lệ render: {MathF.Round(Constants.RENDER_SCALE * 100f)}% | Đèn động: {(Constants.ENABLE_DYNAMIC_LIGHTS ? "Bật" : "Tắt")}");
 
+                bool fxaaSupported = GraphicsManager.Instance?.FXAAEffect?.Parameters["WorldViewProjection"] != null;
+                AddSegmented(
+                    "Fxaa",
+                    "Khử răng cưa (FXAA)",
+                    new[] { "Tắt", "Bật" },
+                    new[] { true, fxaaSupported },
+                    fxaaSupported && gs.FxaaEnabled ? 1 : 0,
+                    fxaaSupported
+                        ? "Làm mượt viền mô hình và địa hình."
+                        : "FXAA.xnb cũ thiếu WorldViewProjection — chạy lại workflow Build MGCB iOS để bật.");
+
                 bool hdrSupported = GraphicsQualityManager.ProbeHdrSupport(device, out string hdrReason);
                 AddSegmented(
                     "Hdr",
@@ -990,6 +1001,18 @@ namespace Client.Main.Controls.UI.Mobile
                     if (next != gs.QualityPreset)
                     {
                         gs.QualityPreset = next;
+                        changedGameSettings = true;
+                    }
+                    break;
+                }
+                case "Fxaa":
+                {
+                    if ((uint)hit.OptionIndex < (uint)row.OptionEnabled.Length && !row.OptionEnabled[hit.OptionIndex])
+                        return;
+                    bool wantFxaa = hit.OptionIndex == 1;
+                    if (wantFxaa != gs.FxaaEnabled)
+                    {
+                        gs.FxaaEnabled = wantFxaa;
                         changedGameSettings = true;
                     }
                     break;
