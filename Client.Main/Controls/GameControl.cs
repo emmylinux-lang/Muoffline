@@ -281,6 +281,23 @@ namespace Client.Main.Controls
             return false;
         }
 
+        internal virtual bool ContainsUiPoint(Point point) => DisplayRectangle.Contains(point);
+
+        public Point PointerForHitTest(Point position) =>
+            IsCoveredByOtherUi() ? new Point(-100000, -100000) : position;
+
+        public bool IsCoveredByOtherUi()
+        {
+            var top = Scene?.MouseHoverControl;
+            if (top == null || ReferenceEquals(top, this) || ReferenceEquals(top, Scene?.World))
+                return false;
+            for (var c = top; c != null; c = c.Parent)
+                if (ReferenceEquals(c, this)) return false;
+            for (var c = Parent; c != null; c = c.Parent)
+                if (ReferenceEquals(c, top)) return false;
+            return true;
+        }
+
         public virtual async Task PreloadAssetsAsync()
         {
             if (this is TextureControl tc && !string.IsNullOrEmpty(tc.TexturePath))

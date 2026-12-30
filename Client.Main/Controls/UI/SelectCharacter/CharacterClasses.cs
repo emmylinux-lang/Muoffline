@@ -11,7 +11,12 @@ namespace Client.Main.Controls.UI.SelectCharacter
             CharacterClassNumber Class,
             string Name,
             string Description,
-            int SpiderPortraitIndex);
+            int SpiderPortraitIndex)
+        {
+            public string Emblem => EmblemFor(Class);
+        }
+
+        public static bool IsUnlocked(CharacterClassNumber value, byte unlockedFlags = 0xFF) => true;
 
         public const int MinNameLength = 3;
         public const int MaxNameLength = 10;
@@ -68,6 +73,18 @@ namespace Client.Main.Controls.UI.SelectCharacter
             CharacterClassNumber.RageFighter => "Rage Fighter",
             CharacterClassNumber.FistMaster => "Fist Master",
             _ => value.ToString()
+        };
+
+        public static string EmblemFor(CharacterClassNumber value) => value switch
+        {
+            CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => "class_wizard",
+            CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster => "class_knight",
+            CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf => "class_elf",
+            CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster => "class_gladiator",
+            CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor => "class_lord",
+            CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster => "class_summoner",
+            CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster => "class_fighter",
+            _ => "class_knight"
         };
 
         public static string SanitizeName(string value)

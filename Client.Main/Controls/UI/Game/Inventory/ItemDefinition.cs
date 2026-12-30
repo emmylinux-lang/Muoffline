@@ -4,6 +4,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
 {
     public class ItemDefinition
     {
+        public bool IsQuickSlotConsumable() => Group == 14 && Id is (>= 0 and <= 8) or 35 or 36 or 37 or 38 or 39 or 40;
         private static readonly HashSet<int> s_upgradeJewelIds = new() { 13, 14, 16 };
         public int Id { get; set; } // Unique ID of the item type (e.g., from Item.bmd)
         public string Name { get; set; }

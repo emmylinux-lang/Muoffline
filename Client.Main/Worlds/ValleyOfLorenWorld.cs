@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls;
+using Client.Main.Controls;
 using Client.Main.Core.Utilities;
 using Microsoft.Xna.Framework;
 using System;
@@ -12,6 +12,8 @@ namespace Client.Main.Worlds
     [WorldInfo(30, "Valley of Loren")]
     public class ValleyOfLorenWorld : WalkableWorldControl
     {
+        public static bool IsCastleSiegeBattleActive { get; private set; }
+        public static void SetCastleSiegeBattleActive(bool active) => IsCastleSiegeBattleActive = active;
         public ValleyOfLorenWorld() : base(worldIndex: 31) // VALLEY OF LOREN
         {
 

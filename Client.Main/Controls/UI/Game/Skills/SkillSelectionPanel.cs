@@ -28,6 +28,8 @@ namespace Client.Main.Controls.UI.Game.Skills
     /// </summary>
     public sealed class SkillSelectionPanel : UIControl
     {
+        public Func<ushort, string> HotbarKeyOf { get; set; }
+        public string TargetSlotLabel { get; set; }
         private const int ASSIGN_SLOT_COUNT = 4;
         private const float DragThresholdPx = 10f;
 

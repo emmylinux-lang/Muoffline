@@ -17,6 +17,12 @@ namespace Client.Main.Objects
 {
     public abstract class WalkerObject : ModelObject
     {
+        internal static double LastPathSendScheduleMs => 0;
+        internal static double LastPathQueueMs => 0;
+        internal static int LastPathLength => 0;
+        internal static double LastPathFacingMs => 0;
+        internal static double LastPathBuildDirectionsMs => 0;
+        internal static double LastPathApplyMs => 0;
         protected override bool RequiresPerFrameAnimation => true;
 
         public override float VisualScaleMultiplier =>

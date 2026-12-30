@@ -76,6 +76,15 @@ namespace Client.Main
         public static bool DRAW_BOUNDING_BOXES_INTERACTIVES;
         public static bool ENABLE_LOW_QUALITY_SWITCH;
         public static bool ENABLE_LOW_QUALITY_IN_LOGIN_SCENE;
+        public static bool ENABLE_CINEMATIC;
+        public static float CINEMATIC_STRENGTH = 1f;
+        public static int MSAA_SAMPLES = 4;
+        public static bool INVENTORY_CAMERA_SHOWCASE;
+        public static int ANIMATION_UPDATE_FPS = 60;
+        public const int MIN_PERFORMANCE_FPS_CAP = 15;
+        public const int MAX_PERFORMANCE_FPS_CAP = 120;
+        public static bool ENABLE_DISTANCE_VERTEX_LIGHTING;
+        public static int ClampPerformanceFps(int fps) => Math.Clamp(fps, MIN_PERFORMANCE_FPS_CAP, MAX_PERFORMANCE_FPS_CAP);
 
         // World visuals
         public static bool DRAW_GRASS;

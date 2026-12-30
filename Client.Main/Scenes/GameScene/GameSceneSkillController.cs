@@ -183,6 +183,14 @@ namespace Client.Main.Scenes
         public bool TryCastSkillForMobile(Core.Client.SkillEntryState skill, MonsterObject preferredTarget)
             => TryCastSkillForMobile(skill, preferredTarget, out _);
 
+        public bool CastSkillFromHotbar(Core.Client.SkillEntryState skill, MonsterObject target)
+            => skill != null && (target != null ? UseSkillOnTarget(skill, target) : TryCastSkillForMobile(skill, null, out _));
+
+        public bool CastSkillOnPlayer(Core.Client.SkillEntryState skill, PlayerObject target)
+            => skill != null && target != null && UseSkillOnPlayerTarget(skill, target);
+
+        public bool TryCastIllusionTempleSkill(ushort skillId) => false;
+
         public bool TryCastSkillForMobile(
             Core.Client.SkillEntryState skill,
             MonsterObject preferredTarget,

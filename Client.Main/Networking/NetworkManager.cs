@@ -27,6 +27,8 @@ namespace Client.Main.Networking
 {
     public sealed class NetworkManager : IAsyncDisposable
     {
+        public Task RequestChatCommandsAsync() => Task.CompletedTask;
+        public Task InjectPacketForDiagnosticsAsync(byte[] packet) => Task.CompletedTask;
         // Fields
         private static readonly SimpleModulusKeys EncryptKeys = PipelinedSimpleModulusEncryptor.DefaultClientKey;
         private static readonly SimpleModulusKeys DecryptKeys = PipelinedSimpleModulusDecryptor.DefaultClientKey;

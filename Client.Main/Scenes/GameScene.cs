@@ -36,7 +36,7 @@ using Client.Main.Controls.UI.Mobile;
 
 namespace Client.Main.Scenes
 {
-    public class GameScene : BaseScene
+    public partial class GameScene : BaseScene
     {
         // ──────────────────────────── Fields ────────────────────────────
         private readonly HeroObject _hero;

@@ -15,6 +15,8 @@ namespace Client.Main.Networking.PacketHandling.Handlers
     /// </summary>
     public class BloodCastleHandler : IGamePacketHandler
     {
+        internal static void ShowResult(bool success, uint experience, int zen, int score)
+            => BloodCastleResultControl.Instance?.ShowResult(success, experience, zen, score);
         private readonly ILogger<BloodCastleHandler> _logger;
         private readonly CharacterState _characterState;
         private readonly NetworkManager _networkManager;

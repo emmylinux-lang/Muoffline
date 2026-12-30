@@ -26,6 +26,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
 {
     public class InventoryControl : UIControl, IUiTexturePreloadable
     {
+        public const int BaseStorageRows = 8;
+        public static int StorageRows(int expansion) => BaseStorageRows + Math.Max(0, expansion) * 4;
+        public static bool FitsBag(int y, int height, int rows) => y >= 0 && height > 0 && y + height <= rows && (y / 4 == (y + height - 1) / 4);
         private const string LayoutJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryLayout.json";
         private const string TextureRectJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryRect.json";
         private const string LayoutTexturePath = "Interface/GFx/NpcShop_I3.ozd";

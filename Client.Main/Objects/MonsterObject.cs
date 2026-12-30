@@ -14,6 +14,7 @@ namespace Client.Main.Objects
 {
     public abstract partial class MonsterObject : WalkerObject
     {
+        internal bool RequiresPerObjectDraw => false;
         // --- Fields ---
         private int _lastActionForIdleSound = -1;
         private bool _isFading = false;

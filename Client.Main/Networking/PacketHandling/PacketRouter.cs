@@ -37,10 +37,17 @@ namespace Client.Main.Networking.PacketHandling
         private readonly ConnectServerHandler _connectServerHandler;
         private readonly MiscGamePacketHandler _miscGamePacketHandler;
         private readonly LegacyQuestHandler _legacyQuestHandler;
+        private readonly QuestHandler _questHandler;
         private readonly PartyHandler _partyHandler;
         private readonly ShopHandler _shopHandler;
         private readonly TradeHandler _tradeHandler;
         private readonly BloodCastleHandler _bloodCastleHandler;
+        private readonly MiniGameHandler _miniGameHandler;
+        private readonly EventZoneHandler _eventZoneHandler = new();
+        private readonly CastleSiegeHandler _castleSiegeHandler;
+        private readonly InstancedEventHandler _instancedEventHandler;
+        private readonly GuildHandler _guildHandler;
+        private readonly GensHandler _gensHandler;
 
         private readonly Dictionary<(byte MainCode, byte SubCode), Func<Memory<byte>, Task>> _packetHandlers
             = new();
@@ -49,6 +56,7 @@ namespace Client.Main.Networking.PacketHandling
 
         // ───────────────────────── Properties ─────────────────────────
         public TargetProtocolVersion TargetVersion { get; }
+        public QuestLog QuestLog => _questHandler.Quests;
 
         // ───────────────────────── Constructors ─────────────────────────
         public PacketRouter(
@@ -75,10 +83,16 @@ namespace Client.Main.Networking.PacketHandling
             _connectServerHandler = new ConnectServerHandler(loggerFactory, networkManager);
             _miscGamePacketHandler = new MiscGamePacketHandler(loggerFactory, networkManager, characterService, characterState, scopeManager, targetVersion);
             _legacyQuestHandler = new LegacyQuestHandler(loggerFactory, characterState, characterService);
+            _questHandler = new QuestHandler(loggerFactory, characterService);
             _partyHandler = new PartyHandler(loggerFactory, partyManager, characterService, scopeManager, characterState);
             _shopHandler = new ShopHandler(loggerFactory, characterState, networkManager, targetVersion);
             _tradeHandler = new TradeHandler(loggerFactory, characterState, networkManager, targetVersion);
             _bloodCastleHandler = new BloodCastleHandler(loggerFactory, characterState, networkManager);
+            _miniGameHandler = new MiniGameHandler(loggerFactory, characterState, characterService);
+            _instancedEventHandler = new InstancedEventHandler(characterState);
+            _castleSiegeHandler = new CastleSiegeHandler(loggerFactory, networkManager.GetCastleSiegeManager());
+            _guildHandler = new GuildHandler(loggerFactory, characterState, characterService, networkManager);
+            _gensHandler = new GensHandler(loggerFactory, networkManager);
 
             RegisterAttributeBasedHandlers();
             RegisterConnectServerHandlers();
@@ -234,10 +248,17 @@ namespace Client.Main.Networking.PacketHandling
                 _chatMessageHandler,
                 _miscGamePacketHandler,
                 _legacyQuestHandler,
+                _questHandler,
                 _partyHandler,
                 _shopHandler,
                 _tradeHandler,
-                _bloodCastleHandler
+                _bloodCastleHandler,
+                _miniGameHandler,
+                _eventZoneHandler,
+                _castleSiegeHandler,
+                _instancedEventHandler,
+                _guildHandler,
+                _gensHandler
             };
 
             int registered = 0;

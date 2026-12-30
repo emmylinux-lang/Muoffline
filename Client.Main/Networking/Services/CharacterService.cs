@@ -15,7 +15,7 @@ namespace Client.Main.Networking.Services
     /// Manages sending character‐related packets to the game server,
     /// including character list requests, character selection, movement, and animations.
     /// </summary>
-    public class CharacterService
+    public partial class CharacterService
     {
         private readonly ConnectionManager _connectionManager;
         private readonly ILogger<CharacterService> _logger;
@@ -1600,65 +1600,8 @@ namespace Client.Main.Networking.Services
         }
 
         /// <summary>
-        /// Sends an item move between arbitrary storages (for example, Inventory ↔ Vault or Vault ↔ Vault).
+        /// Sends an item move between arbitrary storages (moved to CharacterService.Extended.cs returning Task<bool>).
         /// </summary>
-        public async Task SendStorageItemMoveAsync(
-            ItemStorageKind fromStorage,
-            byte fromSlot,
-            ItemStorageKind toStorage,
-            byte toSlot,
-            TargetProtocolVersion version,
-            byte[] itemData)
-        {
-            if (!_connectionManager.IsConnected)
-            {
-                _logger.LogError("Not connected - cannot send storage item move request.");
-                return;
-            }
-
-            try
-            {
-                switch (version)
-                {
-                    case TargetProtocolVersion.Season6:
-                        bool hasItemData = itemData != null && itemData.Length >= 12;
-                        _logger.LogDebug("Storage move (S6) using {PacketType}: {FromStore}[{From}] -> {ToStore}[{To}]",
-                            hasItemData ? "ItemMoveRequest" : "ItemMoveRequestExtended",
-                            fromStorage, fromSlot, toStorage, toSlot);
-
-                        if (!hasItemData)
-                        {
-                            await _connectionManager.Connection.SendAsync(() =>
-                                PacketBuilder.BuildItemMoveRequestExtendedPacket(
-                                    _connectionManager.Connection.Output,
-                                    fromStorage, fromSlot, toStorage, toSlot));
-                        }
-                        else
-                        {
-                            await _connectionManager.Connection.SendAsync(() =>
-                                PacketBuilder.BuildItemMoveRequestPacket(
-                                    _connectionManager.Connection.Output,
-                                    fromStorage, fromSlot, itemData, toStorage, toSlot));
-                        }
-                        break;
-
-                    default:
-                        await _connectionManager.Connection.SendAsync(() =>
-                            PacketBuilder.BuildItemMoveRequestExtendedPacket(
-                                _connectionManager.Connection.Output,
-                                fromStorage, fromSlot, toStorage, toSlot));
-                        break;
-                }
-
-                _logger.LogInformation("Storage item move sent: {FromStore}[{From}] -> {ToStore}[{To}]",
-                    fromStorage, fromSlot, toStorage, toSlot);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error sending storage item move {FromStore}[{From}] -> {ToStore}[{To}]",
-                    fromStorage, fromSlot, toStorage, toSlot);
-            }
-        }
 
         public async Task SendEnterGateRequestAsync(ushort gateId, byte teleportTargetX = 0, byte teleportTargetY = 0)
         {

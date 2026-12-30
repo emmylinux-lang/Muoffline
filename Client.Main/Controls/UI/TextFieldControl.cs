@@ -48,6 +48,16 @@ namespace Client.Main.Controls.UI
 
     public class TextFieldControl : UIControl, IUiTexturePreloadable
     {
+        public int CaretIndex { get; set; }
+        public bool EnableCaretNavigation { get; set; }
+        public void InsertAtCaret(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            string current = Value ?? string.Empty;
+            int idx = Math.Clamp(CaretIndex, 0, current.Length);
+            Value = current.Insert(idx, text);
+            CaretIndex = idx + text.Length;
+        }
         public static Type ControlType = typeof(TextFieldControl);
 
         private static int _isMobileKeyboardOpen;

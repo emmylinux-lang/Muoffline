@@ -18,8 +18,10 @@ using Client.Main.Controls.UI.Common;
 
 namespace Client.Main.Controls.UI.Game.Character
 {
-    public class CharacterInfoWindowControl : UIControl, IUiTexturePreloadable
+    public partial class CharacterInfoWindowControl : UIControl, IUiTexturePreloadable
     {
+        private bool _closeHovered;
+        private static int GetFruitProbability(int used, int max) => 0;
         private const int WINDOW_WIDTH = 280;
         private const int WINDOW_HEIGHT = 520;
         private const int STAT_BOX_WIDTH = 170;
@@ -1235,6 +1237,11 @@ namespace Client.Main.Controls.UI.Game.Character
             public readonly int PvMDefenseRate;
             public readonly bool IsDarkLordFamily;
             public readonly bool CanBeMaster;
+            public readonly ushort Resets;
+            public readonly int UsedFruitPoints;
+            public readonly int MaxFruitPoints;
+            public readonly int UsedNegativeFruitPoints;
+            public readonly int MaxNegativeFruitPoints;
 
             public bool HasPhysicalDamage => PhysicalMin > 0 || PhysicalMax > 0;
             public bool HasMagicalDamage => MagicalMin > 0 || MagicalMax > 0;

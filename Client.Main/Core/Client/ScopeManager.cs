@@ -16,6 +16,7 @@ namespace Client.Main.Core.Client
     /// </summary>
     public class ScopeManager
     {
+        public bool IsWorldTransitionActive => false;
         private readonly ILogger<ScopeManager> _logger;
         private readonly CharacterState _characterState; // Needed for position-based calculations to determine proximity
         private readonly ConcurrentDictionary<ushort, ScopeObject> _objectsInScope = new(); // Thread-safe dictionary to store objects in scope, using masked IDs as keys

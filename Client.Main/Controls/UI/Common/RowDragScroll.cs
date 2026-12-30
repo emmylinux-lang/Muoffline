@@ -57,5 +57,8 @@ namespace Client.Main.Controls.UI.Common
             _dragged = false;
             _originY = 0;
         }
+
+        public bool Update(in Client.Main.Controls.UI.Ornate.OrnatePointer pointer, bool canStart, int rowHeight, out int rows)
+            => Update(pointer.Pressed, pointer.Down, pointer.Position, canStart, rowHeight, out rows);
     }
 }

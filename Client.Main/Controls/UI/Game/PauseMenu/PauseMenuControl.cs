@@ -20,6 +20,10 @@ namespace Client.Main.Controls.UI.Game.PauseMenu
 {
     public class PauseMenuControl : UIControl
     {
+        public void OpenMenu() => Visible = true;
+        public void ResumeGame() => Visible = false;
+        internal int SettingsCategoryCount => 0;
+        internal void ShowSettingsCategory(int index) { }
         private readonly ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger<PauseMenuControl>();
         private EventHandler<System.Collections.Generic.List<(string Name, MUnique.OpenMU.Network.Packets.CharacterClassNumber Class, ushort Level, byte[] Appearance)>> _characterListHandler;
         private EventHandler<LogOutType> _logoutResponseHandler;

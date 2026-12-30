@@ -135,7 +135,76 @@ namespace Client.Main.Controllers
 
             Sprite = new SpriteBatch(_graphicsDevice);
             Font = _contentManager.Load<SpriteFont>(Constants.FONT_NAME);
+            if (string.Equals(Constants.FONT_NAME, "Arial", StringComparison.OrdinalIgnoreCase))
+            {
+                try { SmallFont = _contentManager.Load<SpriteFont>("ArialSmall"); } catch { SmallFont = null; }
+                LoadUiFonts();
+            }
             MuGame.DiagnosticLog?.Invoke($"GraphicsManager.Init complete: Font='{Constants.FONT_NAME}' loaded={(Font != null)}, AlphaRGB={(AlphaRGBEffect != null)}, FXAA={(FXAAEffect != null)}, DynamicLighting={(DynamicLightingEffect != null)}, MainRT={MainRenderTarget?.Width}x{MainRenderTarget?.Height}");
+        }
+
+        private static readonly int[] UiFontSizes = { 9, 10, 11, 13, 15, 17, 19, 22, 26, 30, 35, 42 };
+        private SpriteFont[] _uiFonts;
+        public SpriteFont SmallFont { get; private set; }
+        internal IReadOnlyDictionary<string, string> EffectLoadErrors => _effectLoadErrors;
+        private readonly Dictionary<string, string> _effectLoadErrors = new();
+
+        private void LoadUiFonts()
+        {
+            try
+            {
+                var fonts = new SpriteFont[UiFontSizes.Length];
+                for (int i = 0; i < UiFontSizes.Length; i++)
+                    fonts[i] = _contentManager.Load<SpriteFont>("ArialUi" + UiFontSizes[i]);
+                _uiFonts = fonts;
+            }
+            catch
+            {
+                // On iOS PrebuiltContent currently bundles Arial.xnb only; fall back gracefully.
+                _uiFonts = null;
+            }
+        }
+
+        public static SpriteFont GetUiFont(float desiredSize, out float scale)
+        {
+            const float smallFontSize = 14f;
+            var manager = Instance;
+            if (manager?._uiFonts != null)
+            {
+                float uiScale = MathF.Max(0.01f, UiScaler.Scale);
+                SpriteFont font = GetScreenFont(desiredSize * uiScale, out float pixelScale);
+                scale = pixelScale / uiScale;
+                return font;
+            }
+
+            if (desiredSize <= smallFontSize && manager?.SmallFont != null)
+            {
+                scale = desiredSize / smallFontSize;
+                return manager.SmallFont;
+            }
+
+            scale = desiredSize / Constants.BASE_FONT_SIZE;
+            return manager?.Font;
+        }
+
+        public static SpriteFont GetScreenFont(float pixelSize, out float scale)
+        {
+            var manager = Instance;
+            if (manager?._uiFonts != null)
+            {
+                int best = 0;
+                float bestDiff = MathF.Abs(pixelSize - UiFontSizes[0]);
+                for (int i = 1; i < UiFontSizes.Length; i++)
+                {
+                    float diff = MathF.Abs(pixelSize - UiFontSizes[i]);
+                    if (diff < bestDiff) { bestDiff = diff; best = i; }
+                }
+                scale = pixelSize / UiFontSizes[best];
+                return manager._uiFonts[best];
+            }
+
+            scale = pixelSize / Constants.BASE_FONT_SIZE;
+            return manager?.Font;
         }
 
         private void InitializeFXAAEffect()

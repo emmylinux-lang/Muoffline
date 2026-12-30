@@ -28,6 +28,7 @@ namespace Client.Main.Controls.UI.Game
 {
     public class ChaosMixControl : UIControl
     {
+        public static bool IsMixPending => false;
         // ═══════════════════════════════════════════════════════════════
         // WINDOW DIMENSIONS
         // ═══════════════════════════════════════════════════════════════

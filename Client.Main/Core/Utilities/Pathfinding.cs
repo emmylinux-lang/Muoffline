@@ -30,6 +30,7 @@ namespace Client.Main.Core.Utilities
 
     public static class Pathfinding
     {
+        internal static bool IsDirectPathWalkable(Vector2 from, Vector2 to, WalkableWorldControl world) => false;
         // Reused direction offsets to avoid per-call array allocations in GetNeighbors
         private static readonly Vector2[] Directions = new[]
         {

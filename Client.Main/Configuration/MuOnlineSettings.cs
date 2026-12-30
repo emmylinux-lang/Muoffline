@@ -19,6 +19,12 @@ namespace Client.Main.Configuration
         public int UiVirtualWidth { get; set; } = 1280;
         public int UiVirtualHeight { get; set; } = 720;
         public string QualityPreset { get; set; } = "Auto";
+        public bool IsBorderless { get; set; }
+        public bool ForceMonsterMeshShadows { get; set; }
+        public int DynamicLightUpdateFps { get; set; } = 30;
+        public int AnimationUpdateFps { get; set; } = 60;
+        public bool RemasteredTextures { get; set; }
+        public bool EnableLowGpuModels { get; set; }
     }
 
     public abstract class LeafEffectSettingsBase

@@ -20,7 +20,7 @@ using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Game
 {
-    public class NpcShopControl : UIControl
+    public partial class NpcShopControl : UIControl
     {
         // ═══════════════════════════════════════════════════════════════
         // SHOP MODE
@@ -96,6 +96,7 @@ namespace Client.Main.Controls.UI.Game
         private static NpcShopControl _instance;
 
         private readonly List<InventoryItem> _items = new();
+        private readonly List<(InventoryItem item, Rectangle rect)> _jewelEntries = new();
         private readonly Dictionary<string, Texture2D> _itemTextureCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(InventoryItem item, int width, int height, bool animated), Texture2D> _bmdPreviewCache = new();
 

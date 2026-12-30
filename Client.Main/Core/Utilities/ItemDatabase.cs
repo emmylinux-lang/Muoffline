@@ -14,6 +14,13 @@ namespace Client.Main.Core.Utilities
 {
     public static class ItemDatabase
     {
+        public static bool IsJewelItem(ReadOnlySpan<byte> itemData)
+            => TryGetItemGroupAndNumber(itemData, out var group, out var number) && IsJewelItem(group, number);
+
+        public static bool IsJewelItem(byte group, short number)
+            => (group == 12 && number == 15) ||
+               (group == 14 && number is 13 or 14 or 16 or 22 or 31 or 41 or 42 or 43 or 44);
+
         /// <summary>Lookup cache: (Group, Id) → item definition.</summary>
         private static readonly Lazy<Dictionary<(byte Group, short Id), ItemDefinition>> _definitions;
         private static readonly ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger("ItemDatabase");

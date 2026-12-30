@@ -1,4 +1,5 @@
-﻿using Client.Main;
+using Client.Main;
+using Client.Main.Models;
 using Microsoft.Xna.Framework.Input;
 
 namespace Client.Main.Controls.UI
@@ -10,6 +11,36 @@ namespace Client.Main.Controls.UI
 
         public UIControl()
         {
+            UiThemeManager.ThemeChanged += HandleThemeChanged;
+        }
+
+        protected bool TryConsumeEscape()
+        {
+            if (Scene?.IsKeyboardEscapeConsumedThisFrame == true ||
+                MuGame.Instance.Keyboard.IsKeyUp(Keys.Escape) ||
+                MuGame.Instance.PrevKeyboard.IsKeyDown(Keys.Escape))
+                return false;
+
+            Scene?.ConsumeKeyboardEscape();
+            return true;
+        }
+
+        private void HandleThemeChanged(object sender, UiThemeChangedEventArgs e)
+        {
+            if (Status == GameControlStatus.Disposed)
+                return;
+
+            OnThemeChanged(e);
+        }
+
+        protected virtual void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+        }
+
+        public override void Dispose()
+        {
+            UiThemeManager.ThemeChanged -= HandleThemeChanged;
+            base.Dispose();
         }
     }
 }

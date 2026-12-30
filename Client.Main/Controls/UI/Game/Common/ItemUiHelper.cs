@@ -28,6 +28,26 @@ namespace Client.Main.Controls.UI.Game.Common
         public Color Legendary { get; }
     }
 
+    public readonly record struct ItemTooltipRowStyle(bool Bold, Color? Background);
+
+    public sealed class ItemTooltipLines : List<(string text, Color color)>
+    {
+        private readonly List<ItemTooltipRowStyle> _styles = new();
+
+        internal void Add(string text, Color color, ItemTooltipRowStyle style)
+        {
+            Add((text, color));
+            while (_styles.Count < Count - 1) _styles.Add(default);
+            _styles.Add(style);
+        }
+
+        public ItemTooltipRowStyle GetStyle(int index)
+            => index >= 0 && index < _styles.Count ? _styles[index] : default;
+
+        public static ItemTooltipRowStyle StyleOf(IReadOnlyList<(string Text, Color Color)> lines, int index)
+            => lines is ItemTooltipLines l ? l.GetStyle(index) : default;
+    }
+
     public static class ItemUiHelper
     {
         /// <summary>
@@ -228,6 +248,9 @@ namespace Client.Main.Controls.UI.Game.Common
                 return new Color(130, 190, 255);
             return Color.White;
         }
+
+        public static List<(string text, Color color)> BuildTooltipLines(InventoryItem item, Client.Main.Core.Utilities.ItemTooltip.ItemTooltipContext context)
+            => BuildTooltipLines(item);
 
         public static List<(string text, Color color)> BuildTooltipLines(InventoryItem item)
         {

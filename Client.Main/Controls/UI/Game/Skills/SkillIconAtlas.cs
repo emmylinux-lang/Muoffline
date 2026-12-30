@@ -76,7 +76,7 @@ namespace Client.Main.Controls.UI.Game.Skills
     /// following Webzen Main 5.2 <c>CNewUISkillList::RenderSkillIcon</c> cell coordinates.
     /// Never generates fake or procedural fallback icons.
     /// </summary>
-    public static class SkillIconAtlas
+    public static partial class SkillIconAtlas
     {
         public const int DefaultCellWidth = 20;
         public const int DefaultCellHeight = 28;

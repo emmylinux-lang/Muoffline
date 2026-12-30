@@ -25,6 +25,11 @@ namespace Client.Main.Scenes
 {
     public class SelectCharacterScene : BaseScene
     {
+        internal void DiagnosticsOpenCreation() { }
+        internal void DiagnosticsCloseCreation() { }
+        internal void DiagnosticsOpenDeletion() { }
+        internal void DiagnosticsCloseDeletion() { }
+        internal void DiagnosticsShowMessage(string message = null) { }
         // Fields
         private readonly List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)> _characters;
         private SelectWorld _selectWorld;

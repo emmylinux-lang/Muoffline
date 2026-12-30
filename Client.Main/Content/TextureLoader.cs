@@ -15,6 +15,9 @@ namespace Client.Main.Content
 {
     public class TextureLoader
     {
+        public static string NormalizeTextureKey(string path) => (path ?? string.Empty).Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+        public Texture2D GetTexture2DByKey(string key) => GetTexture2D(key);
+        public Task<Texture2D[]> ReloadRemasteredAsync() => Task.FromResult(Array.Empty<Texture2D>());
         public static TextureLoader Instance { get; } = new TextureLoader();
 
         public Func<TextureData, byte[]> CustomDecompressFunction = null;

@@ -16,6 +16,45 @@ namespace Client.Main.Controls
     /// </summary>
     public class TerrainControl : GameControl
     {
+        internal IReadOnlyList<DynamicLightSnapshot> VisibleLights => System.Array.Empty<DynamicLightSnapshot>();
+        internal int VisibleLightsVersion => 0;
+        internal int VisibleLightsLayoutVersion => 0;
+        public void RefreshTextures() { }
+        internal int LastFrameRegisteredDynamicLights => 0;
+        internal int LastFrameActiveDynamicLights => 0;
+        internal int LastFrameVisibleDynamicLights => 0;
+        internal int LastUploadedDynamicLights => 0;
+        internal string DescribeGrassForDiagnostics() => string.Empty;
+        internal bool TryFindGrassTile(Microsoft.Xna.Framework.Vector3 origin, float maxRadius, out Microsoft.Xna.Framework.Vector2 tile) { tile = Microsoft.Xna.Framework.Vector2.Zero; return false; }
+
+        public int ApplyAttributeChange(Client.Data.ATT.TWFlags flag, bool remove, System.Collections.Generic.IEnumerable<(int StartX, int StartY, int EndX, int EndY)> areas)
+        {
+            var walls = _data?.Attributes?.TerrainWall;
+            if (walls == null)
+                return 0;
+
+            int changed = 0;
+            foreach (var (startX, startY, endX, endY) in areas)
+            {
+                int maxX = System.Math.Min(endX, Constants.TERRAIN_SIZE - 1);
+                int maxY = System.Math.Min(endY, Constants.TERRAIN_SIZE - 1);
+                for (int y = System.Math.Max(startY, 0); y <= maxY; y++)
+                {
+                    for (int x = System.Math.Max(startX, 0); x <= maxX; x++)
+                    {
+                        int index = y * Constants.TERRAIN_SIZE + x;
+                        var before = walls[index];
+                        var after = remove ? before & ~flag : before | flag;
+                        if (after == before)
+                            continue;
+                        walls[index] = after;
+                        changed++;
+                    }
+                }
+            }
+            return changed;
+        }
+
         // --- Sub-systems ---
         private TerrainData _data;
         private TerrainLoader _loader;

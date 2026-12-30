@@ -1,4 +1,4 @@
-﻿using Client.Main.Models;
+using Client.Main.Models;
 using Client.Main.Worlds;
 using Microsoft.Xna.Framework;
 
@@ -6,6 +6,7 @@ namespace Client.Main.Controls.UI.Game.Map
 {
     public class MapListControl : UIControl
     {
+        public void Show() => Visible = true;
         private const int InnerPadding = 10;
         private const int ButtonSpacing = 0;
         private const float ButtonFontSize = 10f;

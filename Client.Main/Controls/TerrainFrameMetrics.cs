@@ -5,6 +5,13 @@ namespace Client.Main.Controls
     /// </summary>
     public sealed class TerrainFrameMetrics
     {
+        public bool UsedIndexBatching { get; set; }
+        public int IndexedCells { get; set; }
+        public int StreamedCells { get; set; }
+        public int IndexUploads { get; set; }
+        public int VertexUploads { get; set; }
+        public int UploadedIndices { get; set; }
+        public int UploadedVertices { get; set; }
         public int DrawCalls { get; internal set; }
         public int DrawnTriangles { get; internal set; }
         public int DrawnBlocks { get; internal set; }

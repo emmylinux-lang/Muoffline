@@ -14,6 +14,26 @@ namespace Client.Main.Networking.PacketHandling
     /// </summary>
     public static class PacketBuilder
     {
+        public static int BuildPlayerShopClosePacket(IBufferWriter<byte> writer)
+        {
+            int length = PlayerShopClose.Length;
+            _ = new PlayerShopClose(writer.GetMemory(length).Slice(0, length));
+            return length;
+        }
+
+        public static int BuildPlayerShopMovePacket(IBufferWriter<byte> writer, byte fromSlot, byte toSlot,
+            ReadOnlySpan<byte> itemData = default, TargetProtocolVersion version = TargetProtocolVersion.Season6)
+        {
+            static bool IsShopSlot(byte slot) => slot >= 204 && slot < 236;
+            if ((!IsShopSlot(fromSlot) && !IsShopSlot(toSlot)) || fromSlot < 12 || toSlot < 12 || fromSlot >= 236 || toSlot >= 236)
+                throw new ArgumentOutOfRangeException(nameof(toSlot), "A player shop move must use valid inventory and shop slots.");
+            var source = IsShopSlot(fromSlot) ? ItemStorageKind.PlayerShop : ItemStorageKind.Inventory;
+            var target = IsShopSlot(toSlot) ? ItemStorageKind.PlayerShop : ItemStorageKind.Inventory;
+            return itemData.IsEmpty
+                ? BuildItemMoveRequestExtendedPacket(writer, source, fromSlot, target, toSlot)
+                : BuildItemMoveRequestPacket(writer, source, fromSlot, itemData, target, toSlot);
+        }
+
         // ──────────────────────── Game Server Packets ─────────────────────────
 
         /// <summary>

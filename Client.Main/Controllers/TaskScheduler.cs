@@ -10,6 +10,7 @@ namespace Client.Main.Controllers
     /// </summary>
     public class TaskScheduler : IDisposable
     {
+        public int LastFrameProcessedTasks => 0;
         private readonly ILogger<TaskScheduler> _logger;
         private readonly ConcurrentPriorityQueue<TaskItem> _taskQueue;
         private readonly CancellationTokenSource _cts = new();

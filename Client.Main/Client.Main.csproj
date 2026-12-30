@@ -37,6 +37,7 @@
     <EmbeddedResource Include="Data\S6\item.bmd" />
     <EmbeddedResource Include="Data\S6\mix.bmd" />
     <EmbeddedResource Include="Data\S6\movereq_eng.bmd" />
+    <EmbeddedResource Include="Data\S6\player.bmd" />
     <EmbeddedResource Include="Data\S6\skill_eng.bmd" />
     <EmbeddedResource Include="Data\S6\text_eng.bmd" />
     <EmbeddedResource Include="Data\S6\itemsettype.bmd" />

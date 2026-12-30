@@ -124,6 +124,9 @@ namespace Client.Main.Controls
     /// </summary>
     public abstract class WorldControl : GameControl
     {
+        internal WorldFrameMetrics FrameMetrics { get; } = new();
+        internal string InitializationError { get; set; }
+        internal bool IsObjectVisibleInSnapshot(WorldObject obj) => obj != null && obj.Visible;
         // --- Fields & Constants ---
         private static long s_nextWorldInstanceId;
         public long WorldInstanceId { get; } = System.Threading.Interlocked.Increment(ref s_nextWorldInstanceId);

@@ -60,6 +60,11 @@ namespace Client.Main.Controllers
         public static float InverseScale { get; private set; } = 1f;
 
         public static Vector2 Offset { get; private set; } = Vector2.Zero;
+
+        public static Vector2 SnapToPixel(Vector2 virtualPosition) => new(
+            (MathF.Round(virtualPosition.X * ScaleX + Offset.X) - Offset.X) * InverseScaleX,
+            (MathF.Round(virtualPosition.Y * ScaleY + Offset.Y) - Offset.Y) * InverseScaleY);
+
         public static Matrix SpriteTransform { get; private set; } = Matrix.Identity;
         public static ScaleMode Mode { get; private set; } = ScaleMode.Uniform;
 

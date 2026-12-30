@@ -12,6 +12,16 @@ namespace Client.Main.Worlds
     [WorldInfo(0, "Lorencia")]
     public class LorenciaWorld : WalkableWorldControl
     {
+        internal sealed class BirdDiagnosticsStub
+        {
+            public void LandNear(Microsoft.Xna.Framework.Vector3 pos, int count) { }
+            public void SampleForDiagnostics() { }
+            public string DescribeForDiagnostics() => string.Empty;
+            public string DescribeSamplesForDiagnostics() => string.Empty;
+            public string DescribeInsideForDiagnostics() => string.Empty;
+            public string DescribeObstacleTypesForDiagnostics() => string.Empty;
+        }
+        internal BirdDiagnosticsStub BirdsForDiagnostics { get; } = new();
         protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(1.000f, 0.900f, 0.750f);

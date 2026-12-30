@@ -18,6 +18,7 @@ namespace Client.Main.Scenes
 {
     public abstract class BaseScene : GameControl
     {
+        public bool IsTextInputActive => FocusControl is Client.Main.Controls.UI.TextFieldControl;
         public new WorldControl World { get; protected set; }
 
         public CursorControl Cursor { get; }
