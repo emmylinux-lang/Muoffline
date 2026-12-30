@@ -226,6 +226,28 @@ namespace Client.Main.Objects
         /// </summary>
         protected virtual bool IsOverlayOnlyMesh(int mesh) => false;
 
+        /// <summary>
+        /// Per-mesh BodyLight multiplier of the base pass.
+        /// </summary>
+        protected virtual Vector3 GetMeshBodyLight(int mesh) => _statusBodyLight;
+
+        private Vector3 _statusBodyLight = Vector3.One;
+
+        /// <summary>
+        /// BodyLight tint of debuffed characters (poison / freeze tints).
+        /// </summary>
+        internal Vector3 StatusBodyLight
+        {
+            get => _statusBodyLight;
+            set
+            {
+                if (_statusBodyLight == value)
+                    return;
+                _statusBodyLight = value;
+                InvalidateBuffers(BUFFER_FLAG_LIGHTING);
+            }
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private ShaderSelection DetermineShaderForMesh(int mesh)
         {

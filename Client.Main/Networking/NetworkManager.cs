@@ -43,6 +43,7 @@ namespace Client.Main.Networking
         private readonly ConnectServerService _connectServerService;
         private readonly CharacterState _characterState;
         private readonly PartyManager _partyManager;
+        private readonly BuffManager _buffManager;
         private readonly ScopeManager _scopeManager;
         private readonly Dictionary<byte, byte> _serverDirectionMap;
         private string _selectedCharacterNameForLogin = string.Empty;
@@ -79,6 +80,7 @@ namespace Client.Main.Networking
         public CharacterService GetCharacterService() => _characterService;
         public ScopeManager GetScopeManager() => _scopeManager;
         public PartyManager GetPartyManager() => _partyManager;
+        public BuffManager GetBuffManager() => _buffManager;
         public TargetProtocolVersion TargetVersion => _packetRouter.TargetVersion;
         public string CurrentHost => _currentHost;
         public int CurrentPort => _currentPort;
@@ -94,6 +96,7 @@ namespace Client.Main.Networking
             _characterState = characterState;
             _scopeManager = scopeManager;
             _partyManager = new PartyManager(_loggerFactory);
+            _buffManager = new BuffManager(_loggerFactory);
 
             var clientVersionBytes = BuildClientVersionBytes(settings.ClientVersion, _logger);
             var clientSerialBytes = BuildClientSerialBytes(settings.ClientSerial, _logger);

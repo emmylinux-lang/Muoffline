@@ -206,6 +206,17 @@ namespace Client.Main
             }
         }
 
+        /// <summary>
+        /// Yields control until the next main-thread update cycle so expensive loading steps
+        /// can spread work across frames without blocking rendering.
+        /// </summary>
+        public static Task YieldToNextFrameAsync(string name = null)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ScheduleOnMainThread(static s => ((TaskCompletionSource)s).TrySetResult(), tcs);
+            return tcs.Task;
+        }
+
         private static bool ValidateSettings(MuOnlineSettings settings, ILogger logger)
         {
             // Reuse the validation logic from MuOnlineConsole's App.axaml.cs

@@ -150,6 +150,29 @@ namespace Client.Main.Controls
         }
         public TerrainFrameMetrics FrameMetrics { get; } = new TerrainFrameMetrics();
 
+        public void ConfigureDeviasSnow(Client.Main.Configuration.DeviasGroundSnowSettings settings)
+        {
+            if (WorldIndex != 3 || _renderer == null) return;
+            _renderer.Snow?.Dispose();
+            _renderer.Snow = settings?.Enabled == true
+                ? new DeviasSnowRenderer(GraphicsDevice, _data, _physics, _visibility, settings)
+                : null;
+            if (_visibility?.LodSteps != null)
+            {
+                for (int i = 0; i < _visibility.LodSteps.Length; i++)
+                    _visibility.LodSteps[i] = settings?.Enabled == true ? 1 : 1 << i;
+            }
+        }
+
+        public void UpdateDeviasSnow(GameTime time, WalkableWorldControl world)
+        {
+            _renderer?.Snow?.ResetMetrics();
+            _renderer?.Snow?.Update(time, world);
+        }
+
+        internal bool HasSnowShadowSurface => _renderer?.Snow != null;
+        internal DeviasSnowRenderer SnowShadowSurface => _renderer?.Snow;
+
         public TerrainControl()
         {
             AutoViewSize = false;

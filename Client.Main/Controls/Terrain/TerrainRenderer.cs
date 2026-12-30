@@ -133,6 +133,7 @@ namespace Client.Main.Controls.Terrain
         public float DistortionFrequency { get; set; } = 0f;
         public float AmbientLight { get; set; } = 0.25f;
         public short WorldIndex { get; set; }
+        internal DeviasSnowRenderer Snow { get; set; }
 
         public int DrawCalls { get; private set; }
         public int DrawnTriangles { get; private set; }
@@ -417,6 +418,17 @@ namespace Client.Main.Controls.Terrain
                 effect.VertexColorEnabled = true;
             }
 
+            Effect snowEffect = !after && Snow != null
+                ? (_useDynamicLightingShader ? GraphicsManager.Instance.DynamicLightingEffect : (ConfigureDynamicLightingEffect() ? GraphicsManager.Instance.DynamicLightingEffect : null))
+                : null;
+            if (!after && Snow != null)
+            {
+                Snow.AmbientLight = AmbientLight;
+                Snow.Draw(snowEffect, opaqueOnly: true);
+                _lastBoundTexture = null;
+                ApplyTerrainTextureSampler();
+            }
+
             foreach (var block in _visibility.VisibleBlocks)
             {
                 if (block?.IsVisible == true)
@@ -433,6 +445,13 @@ namespace Client.Main.Controls.Terrain
                 FlushAllTileIndexBatches();
             else
                 FlushAllTileBatches();
+
+            if (!after && Snow != null)
+            {
+                Snow.AmbientLight = AmbientLight;
+                Snow.Draw(snowEffect);
+            }
+
             _grassRenderer.Flush();
         }
 
@@ -621,6 +640,12 @@ namespace Client.Main.Controls.Terrain
             _graphicsDevice.DepthStencilState = prevDepth;
             _graphicsDevice.RasterizerState = prevRaster;
             shadowEffect.CurrentTechnique = prevTechnique;
+
+            if (Snow != null)
+            {
+                Snow.AmbientLight = AmbientLight;
+                Snow.Draw(shadowEffect, shadow: true);
+            }
         }
 
         private bool ConfigureDynamicLightingEffect()
@@ -1919,6 +1944,8 @@ namespace Client.Main.Controls.Terrain
             _terrainVertexBufferBase = null;
             _terrainVertexBufferAlpha?.Dispose();
             _terrainVertexBufferAlpha = null;
+            Snow?.Dispose();
+            Snow = null;
             GC.SuppressFinalize(this);
         }
     }

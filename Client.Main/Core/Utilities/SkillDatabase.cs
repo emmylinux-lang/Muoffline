@@ -18,6 +18,12 @@ namespace Client.Main.Core.Utilities
 
         /// <summary>Lookup cache: SkillId → skill definition.</summary>
         private static Dictionary<int, SkillBMD> _skillDefinitions = [];
+        private static readonly Lazy<Dictionary<ushort, ushort>> MasterSkillReplacements = new(() =>
+            ServerMasterSkills.All.Where(e => e.Replaced != 0 && e.Replaced != e.Number)
+                .ToDictionary(e => e.Number, e => e.Replaced));
+
+        internal static bool TryGetMasterSkillReplacement(ushort skillId, out ushort replacement) =>
+            MasterSkillReplacements.Value.TryGetValue(skillId, out replacement);
 
         public static async Task Initialize()
         {

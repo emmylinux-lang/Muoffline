@@ -69,8 +69,16 @@ namespace Client.Main.Worlds
             Walker.Position = Walker.TargetPosition;
 
             Terrain.ConfigureGrass(brightness: 1.0f, textureIndices: new byte[] { 1 });
+            Terrain.ConfigureDeviasSnow(MuGame.AppSettings?.Environment?.DeviasGroundSnow ?? new DeviasGroundSnowSettings());
 
             base.AfterLoad();
+        }
+
+        public override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (Status == Models.GameControlStatus.Ready)
+                Terrain.UpdateDeviasSnow(gameTime, this);
         }
 
         protected override void CreateMapTileObjects()

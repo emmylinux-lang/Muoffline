@@ -154,7 +154,7 @@ namespace Client.Main.Objects
                         // Calculate mesh-specific lighting
                         bool isBlend = IsBlendMesh(meshIndex);
                         Vector3 meshLight = needLightCalculation
-                            ? (isBlend ? baseLight * blendMeshLight : baseLight * totalAlpha)
+                            ? (isBlend ? baseLight * blendMeshLight : baseLight * totalAlpha) * GetMeshBodyLight(meshIndex)
                             : cache.CachedLight;
 
                         // Check if this specific mesh needs update - only on real changes

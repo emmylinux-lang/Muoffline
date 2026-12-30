@@ -90,6 +90,7 @@ namespace Client.Main.Objects.Player
         // Vehicle/mount state
         private bool _isRiding;
         private short _currentVehicleIndex = -1;
+        public bool IsRidingFenrir => _isRiding && IsFenrirVehicle(_currentVehicleIndex);
         private float _currentRiderHeightOffset = 0f;
 
         private int _lastEquipmentAnimationStride = -1;

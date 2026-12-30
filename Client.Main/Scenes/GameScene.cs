@@ -105,6 +105,8 @@ namespace Client.Main.Scenes
         private readonly InventoryItem[] _mobileQuickSlotItems = new InventoryItem[4];
         private int _pendingMobileQuickSlotIndex = -1;
         private Core.Client.CharacterState _mobileObservedState;
+        private Client.Main.Effects.BuffEffectController _buffEffectController;
+        internal Client.Main.Effects.BuffEffectController BuffEffects => _buffEffectController;
         private Client.Main.Controls.UI.Mobile.MobileHelperSettingsModal _mobileHelperSettingsModal;
         private Client.Main.Controls.UI.Mobile.MobileGameplaySettingsModal _mobileGameplaySettingsModal;
         private double _huntRangePreviewSeconds;
@@ -803,6 +805,16 @@ namespace Client.Main.Scenes
             _virtualJoystick?.ProcessTouchInput();
             if (World != null && World.Status == GameControlStatus.Ready)
             {
+                if (_buffEffectController == null && MuGame.Network?.GetBuffManager() is { } buffMgr)
+                {
+                    _buffEffectController = new Client.Main.Effects.BuffEffectController(
+                        buffMgr, MuGame.AppLoggerFactory ?? Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+                }
+                if (_hero != null)
+                {
+                    _buffEffectController?.EnsureLocalManaShield(this, _hero.NetworkId);
+                }
+
                 // Apply joystick input before base.Update so Hero animation, speed,
                 // walk/run state, and facing update on the exact same frame (zero 1-frame lag).
                 UpdateJoystickMovement(gameTime);
@@ -3788,6 +3800,8 @@ namespace Client.Main.Scenes
             {
                 _mobileHelperSettingsModal.SaveRequested -= OnMobileHelperSettingsSaved;
             }
+            _buffEffectController?.Dispose();
+            _buffEffectController = null;
             _huntRangeRingEffect?.Dispose();
             _huntRangeRingEffect = null;
             if (_mobileObservedState != null)

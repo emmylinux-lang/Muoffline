@@ -66,6 +66,8 @@ namespace Client.Main.Objects
         // ─────────────────── public helpers
         public ushort RawId => _scope?.RawId ?? 0;
         public new string DisplayName { get; private set; }
+        internal int TileKey => _scope != null ? HashCode.Combine(_scope.PositionX, _scope.PositionY) : 0;
+        internal bool RenderVisuals { get => _renderVisualsThisFrame; set => _renderVisualsThisFrame = value; }
 
         // Pool
         private static readonly System.Collections.Concurrent.ConcurrentBag<DroppedItemObject> _pool = new();
