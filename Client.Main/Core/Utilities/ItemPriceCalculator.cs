@@ -37,6 +37,43 @@ namespace Client.Main.Core.Utilities
         /// Repair price: CalcRepairCost(ItemValue(ip, 2), ...) (ZzzInventory.cpp:1205). npcDiscount = NPC repair shop,
         /// otherwise the inventory self-repair price (x2.5 included, as in the original).
         /// </summary>
+        public static bool TryRepairItemOffline(
+            Core.Client.CharacterState state,
+            byte slot,
+            bool isSelfRepair,
+            out int cost,
+            out string message)
+        {
+            cost = 0;
+            message = string.Empty;
+            if (state == null) { message = "Không tìm thấy dữ liệu nhân vật."; return false; }
+            if (!state.GetInventoryItems().TryGetValue(slot, out var raw) || raw == null || raw.Length == 0)
+            {
+                message = "Không tìm thấy vật phẩm.";
+                return false;
+            }
+            var def = ItemDatabase.GetItemDefinition(raw);
+            if (def == null) { message = "Dữ liệu vật phẩm không hợp lệ."; return false; }
+            var details = ItemDatabase.ParseItemDetails(raw);
+            byte currentDur = ItemDatabase.GetItemDurability(raw);
+            var item = new InventoryItem(def, Microsoft.Xna.Framework.Point.Zero, raw, currentDur, details.Level);
+            if (!IsRepairable(item)) { message = "Vật phẩm này không thể sửa."; return false; }
+            int maxDur = ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
+            if (currentDur >= maxDur) { message = "Độ bền đã đầy."; return false; }
+            cost = Math.Max(1, CalculateRepairPrice(item, npcDiscount: !isSelfRepair));
+            if (state.InventoryZen < (uint)cost) { message = $"Không đủ Zen (cần {cost:N0} Zen)."; return false; }
+            var repairedRaw = (byte[])raw.Clone();
+            if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
+            {
+                message = "Không thể cập nhật độ bền vật phẩm.";
+                return false;
+            }
+            state.UpdateInventoryZen(state.InventoryZen - (uint)cost);
+            state.AddOrUpdateInventoryItem(slot, repairedRaw);
+            message = $"Đã sửa {def.Name} ({maxDur}/{maxDur}, -{cost:N0} Zen).";
+            return true;
+        }
+
         public static int CalculateRepairPrice(InventoryItem item, bool npcDiscount = true)
         {
             var ip = ItemTooltip.SourceItemTooltip.CreateSourceItem(item);

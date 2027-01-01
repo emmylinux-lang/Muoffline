@@ -21,7 +21,7 @@ namespace Client.Main.Controls.UI.Game.Skills
     /// <summary>
     /// Skill icon atlas mapping based on Main 5.2 (CNewUISkillList::RenderSkillIcon).
     /// </summary>
-    internal static class SkillIconAtlas
+    internal static partial class SkillIconAtlas
     {
         public const int IconWidth = 20;
         public const int IconHeight = 28;

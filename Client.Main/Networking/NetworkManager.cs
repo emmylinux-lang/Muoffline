@@ -301,6 +301,7 @@ namespace Client.Main.Networking
         }
 
         private bool _offlineEnterInProgress;
+        public ushort? SelectedServerId { get; set; }
 
         public Task ConnectToConnectServerAsync()
         {

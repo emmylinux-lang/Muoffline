@@ -33,6 +33,8 @@ namespace Client.Main
 
         // Player movement
         public const float MOVE_SPEED = 300f; // 12 * 25 FPS
+        public const float MOVE_SPEED_MULTIPLIER_DEFAULT = MovementSpeedConfig.DefaultSpeedMultiplier;
+        public static float MOVE_SPEED_MULTIPLIER = MOVE_SPEED_MULTIPLIER_DEFAULT;
 
         // UI base
         public const float BASE_FONT_SIZE = 25f;

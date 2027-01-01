@@ -113,6 +113,9 @@ namespace Client.Main.Core.Utilities
         /// </summary>
         public static bool IsLoaded => _skillDefinitions.Count > 0;
 
+        public static byte GetSkillUseType(int skillId) =>
+            GetSkillDefinition(skillId)?.SkillUseType ?? 0;
+
         public static IReadOnlyDictionary<int, SkillBMD> GetAllSkills() => _skillDefinitions;
 
         /// <summary>

@@ -27,7 +27,7 @@ using Client.Main.Controls.UI.Ornate;
 
 namespace Client.Main.Controls.UI.Game.Inventory
 {
-    public class InventoryControl : UIControl, IUiTexturePreloadable
+    public partial class InventoryControl : UIControl, IUiTexturePreloadable
     {
         private const string LayoutJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryLayout.json";
         private const string TextureRectJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryRect.json";

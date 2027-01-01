@@ -17,7 +17,7 @@ namespace Client.Main.Controls.UI.Game.Skills
     /// <summary>
     /// Single skill slot with modern framed rendering and contextual tooltip.
     /// </summary>
-    public class SkillSlotControl : UIControl
+    public partial class SkillSlotControl : UIControl
     {
         private SkillEntryState? _skill;
         private Texture2D? _iconTexture;

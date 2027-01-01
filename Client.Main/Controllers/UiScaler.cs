@@ -21,7 +21,7 @@ namespace Client.Main.Controllers
     /// <summary>
     /// Centralizes UI scaling between the virtual layout resolution and the physical back buffer.
     /// </summary>
-    public static class UiScaler
+    public static partial class UiScaler
     {
         private const float MinScale = 0.0001f;
 

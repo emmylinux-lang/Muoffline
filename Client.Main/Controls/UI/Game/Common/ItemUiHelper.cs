@@ -53,7 +53,7 @@ namespace Client.Main.Controls.UI.Game.Common
             => lines is ItemTooltipLines l ? l.GetStyle(index) : default;
     }
 
-    public static class ItemUiHelper
+    public static partial class ItemUiHelper
     {
         /// <summary>
         /// Max durability: SourceMain5.2 CalcMaxDurability (ZzzInventory.cpp:1553) applied to the item's ITEM data.

@@ -9,6 +9,7 @@ namespace Client.Main.Graphics
     public enum GraphicsQualityPreset
     {
         Auto,
+        VeryLow,
         Low,
         Medium,
         High
@@ -56,6 +57,12 @@ namespace Client.Main.Graphics
         public static GraphicsQualityPreset UserPreset { get; private set; } = GraphicsQualityPreset.Auto;
         public static GraphicsQualityPreset ActivePreset { get; private set; } = GraphicsQualityPreset.High;
         public static GraphicsAdapterInfo LastAdapterInfo { get; private set; } = new GraphicsAdapterInfo(string.Empty, string.Empty, null, null, false, false, false);
+
+        public static bool ProbeHdrSupport(GraphicsDevice device, out string reason)
+        {
+            reason = "Pipeline hiện tại dùng SurfaceFormat.Color (8-bit LDR), chưa hỗ trợ xuất HDR.";
+            return false;
+        }
 
         public static GraphicsQualityPreset ParsePreset(string value)
         {

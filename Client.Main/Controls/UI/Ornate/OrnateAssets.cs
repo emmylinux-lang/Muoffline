@@ -35,6 +35,11 @@ namespace Client.Main.Controls.UI.Ornate
         public static Texture2D SliderKnob => Get("Controls/slider_knob");
         public static Texture2D ArrowLeft => Get("Controls/arrow_left");
         public static Texture2D Close => Get("Controls/close");
+        public static Texture2D HudBar => Get("Hud/bar");
+        public static Texture2D HudOrbRing => Get("Hud/orb_ring");
+        public static Texture2D HudSlot => Get("Hud/slot");
+        public static Texture2D HudSlotActive => Get("Hud/slot_active");
+        public static Texture2D HudLiquid => Get("Hud/liquid");
 
         private static readonly string[] KitPaths =
         {

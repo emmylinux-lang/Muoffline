@@ -35,7 +35,7 @@ using Client.Telemetry;
 
 namespace Client.Main
 {
-    public class MuGame : Game
+    public partial class MuGame : Game
     {
         private const string LocalSettingsFileName = "appsettings.local.json";
         public readonly record struct SlowFrameSnapshot(

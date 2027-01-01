@@ -81,5 +81,7 @@ namespace Client.Main.Core.Client
 
         public bool TryGetInventoryItem(byte slot, out byte[] itemData)
             => _inventoryItems.TryGetValue(slot, out itemData);
+
+        public bool IsInventoryMovePending(byte fromSlot, byte toSlot) => false;
     }
 }

@@ -1,4 +1,4 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
 using Client.Main.Models;
@@ -19,7 +19,7 @@ namespace Client.Main.Controls.UI
         NineSlice
     }
 
-    public class TextFieldControl : UIControl, IUiTexturePreloadable
+    public partial class TextFieldControl : UIControl, IUiTexturePreloadable
     {
         public static Type ControlType = typeof(TextFieldControl);
 

@@ -579,6 +579,19 @@ namespace Client.Main.Controls.UI.Game
             InvalidateStaticSurface();
         }
 
+        public void ToggleWindow()
+        {
+            if (Visible)
+            {
+                CloseWindow();
+            }
+            else
+            {
+                Visible = true;
+                BringToFront();
+            }
+        }
+
         public void CloseWindow()
         {
             if (!Visible) return;
