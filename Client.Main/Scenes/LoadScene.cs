@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls.UI.Loading;
+using Client.Main.Controls.UI.Loading;
 using Client.Main.Controllers;
 using Client.Main.Controls.UI;
 using Client.Main.Core.Utilities;
@@ -371,13 +371,25 @@ namespace Client.Main.Scenes
         private async Task TransitionToNextSceneAsync(CancellationToken ct)
         {
             Type nextSceneType;
+            BaseScene nextScene;
 
-            if (OperatingSystem.IsAndroid())
-                nextSceneType = typeof(ServerConfigScene);
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                nextSceneType = typeof(SelectCharacterScene);
+                var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
+                var list = Core.OfflineSaveService.ToCharacterList(save);
+                nextScene = new SelectCharacterScene(list, MuGame.Network);
+            }
             else
-                nextSceneType = Constants.ENTRY_SCENE == typeof(LoadScene)
-                    ? typeof(LoginScene)
-                    : Constants.ENTRY_SCENE;
+            {
+                if (OperatingSystem.IsAndroid())
+                    nextSceneType = typeof(ServerConfigScene);
+                else
+                    nextSceneType = Constants.ENTRY_SCENE == typeof(LoadScene)
+                        ? typeof(LoginScene)
+                        : Constants.ENTRY_SCENE;
+                nextScene = (BaseScene)Activator.CreateInstance(nextSceneType)!;
+            }
 
             UpdateProgress(p =>
             {
@@ -386,7 +398,6 @@ namespace Client.Main.Scenes
                 p.IsDownloading = false;
             });
 
-            var nextScene = (BaseScene)Activator.CreateInstance(nextSceneType)!;
             try
             {
                 await nextScene.InitializeWithProgressReporting((text, prog) =>

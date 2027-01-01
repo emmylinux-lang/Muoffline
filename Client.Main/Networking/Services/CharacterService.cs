@@ -1130,6 +1130,12 @@ namespace Client.Main.Networking.Services
         /// </summary>
         public async Task<bool> SelectCharacterAsync(string characterName, CancellationToken cancellationToken = default)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                _logger.LogInformation("OfflineMode: SelectCharacterAsync for {Name}", characterName);
+                MuGame.OfflineSaveService?.SelectActiveCharacter(characterName);
+                return true;
+            }
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot select character.");
@@ -1387,6 +1393,49 @@ namespace Client.Main.Networking.Services
         public async Task SendConsumeItemRequestAsync(byte itemSlot, byte targetSlot = 0,
             ConsumeItemRequest.FruitUsage fruitUsage = default)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                if (_characterState.TryGetInventoryItem(itemSlot, out var raw) && raw != null && raw.Length >= 3)
+                {
+                    if (Core.Utilities.ItemDatabase.TryGetItemGroupAndNumber(raw, out byte group, out short number))
+                    {
+                        int hpPct = Core.S6.S6CombatRules.GetHealingPotionPercent(group, number);
+                        int mpPct = Core.S6.S6CombatRules.GetManaPotionPercent(group, number);
+                        if (hpPct > 0 || mpPct > 0)
+                        {
+                            if (hpPct > 0)
+                            {
+                                uint heal = Core.S6.S6CombatRules.CalculatePotionRestoreAmount(_characterState.MaximumHealth, hpPct);
+                                _characterState.UpdateCurrentHealthShield(
+                                    Math.Min(_characterState.MaximumHealth, _characterState.CurrentHealth + heal),
+                                    _characterState.CurrentShield);
+                            }
+                            if (mpPct > 0)
+                            {
+                                uint restore = Core.S6.S6CombatRules.CalculatePotionRestoreAmount(_characterState.MaximumMana, mpPct);
+                                _characterState.UpdateCurrentManaAbility(
+                                    Math.Min(_characterState.MaximumMana, _characterState.CurrentMana + restore),
+                                    _characterState.CurrentAbility);
+                            }
+
+                            byte dur = Core.Utilities.ItemDatabase.ParseItemDetails(raw).Durability;
+                            if (dur > 1)
+                            {
+                                var updated = (byte[])raw.Clone();
+                                int durIndex = Core.Utilities.ItemDataParser.TryParseExtendedItemData(updated, out _) ? 3 : 2;
+                                updated[durIndex] = (byte)(dur - 1);
+                                _characterState.AddOrUpdateInventoryItem(itemSlot, updated);
+                            }
+                            else
+                            {
+                                _characterState.RemoveInventoryItem(itemSlot);
+                            }
+                            MuGame.OfflineSaveService?.RequestAutoSave(_characterState);
+                        }
+                    }
+                }
+                return;
+            }
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send consume item request.");
@@ -1472,6 +1521,12 @@ namespace Client.Main.Networking.Services
         /// <param name="attribute">The attribute to be increased.</param>
         public async Task SendIncreaseCharacterStatPointRequestAsync(CharacterStatAttribute attribute)
         {
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                if (Core.Utilities.CharacterStatCalculator.TryApplyStatDelta(_characterState, attribute, 1, out _))
+                    MuGame.OfflineSaveService?.RequestAutoSave(_characterState);
+                return;
+            }
             if (!_connectionManager.IsConnected)
             {
                 _logger.LogError("Not connected — cannot send stat increase request.");

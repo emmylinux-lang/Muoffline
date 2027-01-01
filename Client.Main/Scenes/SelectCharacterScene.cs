@@ -1,4 +1,4 @@
-﻿using Client.Main.Controls.UI;
+using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game;
 using Client.Main.Controls.UI.Game.Common;
@@ -61,6 +61,11 @@ namespace Client.Main.Scenes
         // Constructors
         public SelectCharacterScene(List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)> characters, NetworkManager networkManager)
         {
+            if (characters == null && MuGame.AppSettings?.OfflineMode == true)
+            {
+                var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
+                characters = Core.OfflineSaveService.ToCharacterList(save);
+            }
             _characters = characters ?? new List<(string Name, CharacterClassNumber Class, ushort Level, byte[] Appearance)>();
             _networkManager = networkManager ?? throw new ArgumentNullException(nameof(networkManager));
             _logger = MuGame.AppLoggerFactory.CreateLogger<SelectCharacterScene>();
@@ -941,6 +946,28 @@ namespace Client.Main.Scenes
             // Close dialog
             CloseCharacterCreationDialog();
 
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                var saveService = MuGame.OfflineSaveService;
+                if (saveService == null)
+                {
+                    MessageWindow.Show("Error: Offline save service not available.");
+                    return;
+                }
+
+                var created = saveService.CreateCharacter(data.Name, data.Class, out string error);
+                if (created == null)
+                {
+                    MessageWindow.Show(string.IsNullOrWhiteSpace(error) ? "Could not create character." : error);
+                    return;
+                }
+
+                var updatedList = Core.OfflineSaveService.ToCharacterList(saveService.Current);
+                _networkManager?.ProcessCharacterList(updatedList);
+                MessageWindow.Show($"Created character '{created.Name}'!");
+                return;
+            }
+
             // Send create character request
             var characterService = _networkManager?.GetCharacterService();
             if (characterService != null)
@@ -1049,6 +1076,25 @@ namespace Client.Main.Scenes
         private void ConfirmDeletion(string characterName, string securityCode)
         {
             _logger.LogInformation("User confirmed deletion of '{Name}' with security code.", characterName);
+            if (MuGame.AppSettings?.OfflineMode == true)
+            {
+                var saveService = MuGame.OfflineSaveService;
+                string error = string.Empty;
+                if (saveService == null || !saveService.DeleteCharacter(characterName, out error))
+                {
+                    MessageWindow.Show(string.IsNullOrWhiteSpace(error) ? "Could not delete character." : error);
+                }
+                else
+                {
+                    _currentlySelectedCharacterName = null;
+                    var updatedList = Core.OfflineSaveService.ToCharacterList(saveService.Current);
+                    _networkManager?.ProcessCharacterList(updatedList);
+                    MessageWindow.Show($"Deleted character '{characterName}'.");
+                }
+
+                CloseDeletionDialog();
+                return;
+            }
             var characterService = _networkManager?.GetCharacterService();
             if (characterService != null)
             {

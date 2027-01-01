@@ -300,8 +300,20 @@ namespace Client.Main.Networking
             await _characterService.SendWarpCommandRequestAsync(warpInfoIndex, commandKey);
         }
 
+        private bool _offlineEnterInProgress;
+
         public Task ConnectToConnectServerAsync()
         {
+            if (_settings.OfflineMode)
+            {
+                _logger.LogInformation("OfflineMode is true. Bypassing network connection and initializing offline state.");
+                _offlineEnterInProgress = false;
+                UpdateState(ClientConnectionState.ConnectedToGameServer);
+                var save = MuGame.OfflineSaveService?.LoadOrCreate() ?? Core.OfflineSaveService.CreateDefaultSave();
+                var list = Core.OfflineSaveService.ToCharacterList(save);
+                ProcessCharacterList(list);
+                return Task.CompletedTask;
+            }
             lock (_loginSync)
             {
                 if (_managerCts.IsCancellationRequested || _connectionManager.IsConnected)
@@ -486,6 +498,35 @@ namespace Client.Main.Networking
 
         public async Task<bool> SendSelectCharacterRequestAsync(string characterName)
         {
+            if (_settings.OfflineMode)
+            {
+                if (string.IsNullOrWhiteSpace(characterName))
+                    return false;
+                if (_offlineEnterInProgress)
+                {
+                    _logger.LogWarning("OfflineMode: duplicate select character request for '{CharacterName}' ignored (already entering game).", characterName);
+                    return true;
+                }
+                _offlineEnterInProgress = true;
+                _logger.LogInformation("OfflineMode: entering game as '{CharacterName}'.", characterName);
+                _selectedCharacterNameForLogin = characterName;
+                var saveService = MuGame.OfflineSaveService;
+                saveService?.SelectActiveCharacter(characterName);
+                saveService?.ApplyToCharacterState(_characterState);
+                _characterState.Name = characterName;
+                _characterState.IsInGame = true;
+                UpdateState(ClientConnectionState.InGame);
+                try
+                {
+                    EnteredGame?.Invoke(this, EventArgs.Empty);
+                }
+                catch
+                {
+                    _offlineEnterInProgress = false;
+                    throw;
+                }
+                return true;
+            }
             long attempt;
             Task timeout;
             Task<bool> sending;
