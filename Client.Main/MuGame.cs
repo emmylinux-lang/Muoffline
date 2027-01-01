@@ -87,6 +87,8 @@ namespace Client.Main
         public static ILoggerProvider PlatformLoggerProvider { get; set; }
         public static MuOnlineSettings AppSettings { get; private set; }
         public static NetworkManager Network { get; private set; }
+        public static Core.OfflineSaveService OfflineSaveService { get; private set; }
+        public static Core.OfflineWorldService OfflineWorldService { get; private set; }
         public static string ConfigDirectory { get; private set; }
         public static string LocalSettingsPath => Path.Combine(ConfigDirectory ?? AppContext.BaseDirectory, LocalSettingsFileName);
         public static Controllers.TaskScheduler TaskScheduler => _taskScheduler;
@@ -577,6 +579,16 @@ namespace Client.Main
             _scopeManager = new ScopeManager(AppLoggerFactory, _characterState);
             Network = new NetworkManager(AppLoggerFactory, AppSettings, _characterState, _scopeManager);
             bootLogger.LogInformation("✅ Network Manager initialized.");
+
+            OfflineSaveService = new Core.OfflineSaveService(AppSettings.OfflineSaveFile, AppLoggerFactory);
+            OfflineSaveService.LoadOrCreate();
+            OfflineWorldService = new Core.OfflineWorldService(OfflineSaveService, AppLoggerFactory);
+            if (AppSettings.OfflineMode)
+            {
+                OfflineSaveService.ApplyToCharacterState(_characterState);
+                OfflineWorldService.Start();
+                bootLogger.LogInformation("✅ OfflineMode enabled: OfflineSaveService and OfflineWorldService started.");
+            }
 
             // Initialize TaskScheduler
             _taskScheduler = new Controllers.TaskScheduler(AppLoggerFactory, _mainThreadDispatcher);
@@ -1240,6 +1252,8 @@ namespace Client.Main
             if (Interlocked.Exchange(ref _resourcesReleased, 1) != 0)
                 return;
 
+            OfflineWorldService?.Dispose();
+            OfflineSaveService?.Dispose();
             DisposeNetworkSafely();
             _taskScheduler?.Dispose();
             DisposeTelemetrySafely();

@@ -88,7 +88,7 @@ namespace Client.Main.Core.Client
     /// Holds the state of the currently logged-in character, including basic info, stats, inventory, and skills.
     /// This class is responsible for tracking and updating the character's attributes as received from the server.
     /// </summary>
-    public class CharacterState
+    public sealed partial class CharacterState
     {
         private readonly ILogger<CharacterState> _logger;
 

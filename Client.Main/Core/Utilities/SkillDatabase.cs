@@ -111,6 +111,8 @@ namespace Client.Main.Core.Utilities
         /// <summary>
         /// Gets all loaded skills.
         /// </summary>
+        public static bool IsLoaded => _skillDefinitions.Count > 0;
+
         public static IReadOnlyDictionary<int, SkillBMD> GetAllSkills() => _skillDefinitions;
 
         /// <summary>
