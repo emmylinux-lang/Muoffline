@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Microsoft.Extensions.Logging;
+using Client.Main.Core.S6;
 using Client.Main.Models;
+using MUnique.OpenMU.Network.Packets;
+using Direction = Client.Main.Models.Direction;
 
 namespace Client.Main.Core
 {
@@ -11,6 +14,7 @@ namespace Client.Main.Core
         public int Id { get; set; }
         public string Name { get; set; } = string.Empty;
         public ushort MonsterId { get; set; }
+        public ushort Level { get; set; }
         public byte MapId { get; set; }
         public byte X { get; set; }
         public byte Y { get; set; }
@@ -18,7 +22,17 @@ namespace Client.Main.Core
         public byte SpawnY { get; set; }
         public uint CurrentHealth { get; set; }
         public uint MaximumHealth { get; set; }
+        public int DamageMin { get; set; }
+        public int DamageMax { get; set; }
+        public int Defense { get; set; }
+        public int AttackRate { get; set; }
+        public int DefenseRate { get; set; }
+        public int AttackSpeedMs { get; set; } = 1600;
+        public int AttackRange { get; set; } = 1;
+        public int RespawnSeconds { get; set; } = 10;
+        public byte MaxItemLevel { get; set; }
         public uint BaseExperience { get; set; }
+        public long NextAttackTick { get; set; }
         public bool IsAlive { get; set; } = true;
         public long RespawnTick { get; set; }
     }
@@ -35,10 +49,12 @@ namespace Client.Main.Core
         private bool _disposed;
         private long _lastTickTime;
         private long _nextHeroAttackTick;
+        private ushort _loadedMapId = ushort.MaxValue;
         private int _weaponHitCounter;
         private int _armorHitCounter;
         private int _armorRotateIndex;
 
+        public S6RateSettings Rates { get; set; } = S6RateSettings.WebzenDefault;
         public bool IsRunning => _isRunning;
         public List<OfflineMonsterInfo> Monsters { get; } = new();
         public Func<bool> HelperEnabledProvider { get; set; }
@@ -68,14 +84,15 @@ namespace Client.Main.Core
             {
                 if (_isRunning || _disposed) return;
 
-                InitializeLorenciaMonsters();
+                ushort mapId = _saveService.Current?.Character?.MapId ?? OfflineSaveService.DefaultMapId;
+                InitializeMonstersForMap(mapId);
                 _isRunning = true;
                 _lastTickTime = Environment.TickCount64;
                 _nextHeroAttackTick = _lastTickTime;
                 _weaponHitCounter = 0;
                 _armorHitCounter = 0;
                 _simulationTimer.Change(1000, 200);
-                _logger?.LogInformation("OfflineWorldService started with {Count} monsters in Lorencia.", Monsters.Count);
+                _logger?.LogInformation("OfflineWorldService started on map {MapId} with {Count} Webzen S6 monsters.", mapId, Monsters.Count);
             }
         }
 
@@ -90,48 +107,61 @@ namespace Client.Main.Core
             }
         }
 
-        private void InitializeLorenciaMonsters()
+        private void InitializeMonstersForMap(ushort mapId)
         {
             Monsters.Clear();
-            var monsterTemplates = new[]
+            _loadedMapId = mapId;
+
+            var spawns = S6MonsterDatabase.GetSpawnsForMap(mapId);
+            if (spawns.Count == 0 && mapId != 0)
             {
-                (name: "Bull Fighter", id: (ushort)0, hp: 120u, exp: 35u, count: 4),
-                (name: "Hound", id: (ushort)1, hp: 90u, exp: 25u, count: 4),
-                (name: "Budge Dragon", id: (ushort)2, hp: 150u, exp: 50u, count: 3),
-                (name: "Spider", id: (ushort)3, hp: 70u, exp: 18u, count: 4),
-                (name: "Elite Bull Fighter", id: (ushort)4, hp: 200u, exp: 80u, count: 2),
-                (name: "Lich", id: (ushort)6, hp: 250u, exp: 110u, count: 2),
-                (name: "Giant", id: (ushort)7, hp: 320u, exp: 150u, count: 2),
-                (name: "Skeleton Warrior", id: (ushort)14, hp: 400u, exp: 200u, count: 2)
-            };
+                _logger?.LogInformation("No cataloged S6 offline spawns for map {MapId}; keeping monster list empty.", mapId);
+                return;
+            }
 
             int index = 0;
-            foreach (var template in monsterTemplates)
+            for (int s = 0; s < spawns.Count; s++)
             {
-                for (int i = 0; i < template.count; i++)
+                var spawn = spawns[s];
+                var template = S6MonsterDatabase.GetOrEstimate(spawn.MonsterId);
+                int spread = Math.Max(0, (int)spawn.Spread);
+                ulong baseExp = S6ExperienceTable.CalculateMonsterExperience(template.Level, template.Level, Rates.ExperienceRate);
+
+                for (int i = 0; i < spawn.Count; i++)
                 {
-                    byte spawnX = (byte)(120 + _rand.Next(21));
-                    byte spawnY = (byte)(120 + _rand.Next(21));
+                    int ox = spread > 0 ? _rand.Next(-spread, spread + 1) : 0;
+                    int oy = spread > 0 ? _rand.Next(-spread, spread + 1) : 0;
+                    byte spawnX = (byte)Math.Clamp(spawn.X + ox, 0, 255);
+                    byte spawnY = (byte)Math.Clamp(spawn.Y + oy, 0, 255);
+
                     Monsters.Add(new OfflineMonsterInfo
                     {
                         Id = ++index,
-                        Name = template.name,
-                        MonsterId = template.id,
-                        MapId = 0,
+                        Name = template.Name,
+                        MonsterId = template.MonsterId,
+                        Level = template.Level,
+                        MapId = (byte)Math.Min((ushort)255, mapId),
                         SpawnX = spawnX,
                         SpawnY = spawnY,
                         X = spawnX,
                         Y = spawnY,
-                        MaximumHealth = template.hp,
-                        CurrentHealth = template.hp,
-                        BaseExperience = template.exp,
+                        MaximumHealth = template.MaxHealth,
+                        CurrentHealth = template.MaxHealth,
+                        DamageMin = template.DamageMin,
+                        DamageMax = template.DamageMax,
+                        Defense = template.Defense,
+                        AttackRate = template.AttackRate,
+                        DefenseRate = template.DefenseRate,
+                        AttackSpeedMs = Math.Max(400, template.AttackSpeedMs),
+                        AttackRange = Math.Max(1, (int)template.AttackRange),
+                        RespawnSeconds = Math.Max(1, template.RespawnSeconds),
+                        MaxItemLevel = template.MaxItemLevel,
+                        BaseExperience = (uint)Math.Min(uint.MaxValue, baseExp),
                         IsAlive = true
                     });
                 }
             }
         }
-
-        private long _nextMonsterAttackTick;
 
         private void OnSimulationTick(object state)
         {
@@ -148,9 +178,16 @@ namespace Client.Main.Core
                     if (save?.Character == null) return;
 
                     var c = save.Character;
+                    if (_loadedMapId != c.MapId)
+                        InitializeMonstersForMap(c.MapId);
+
                     var cls = OfflineSaveService.ParseClass(c.Class);
                     var equip = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(c.EquippedItems);
                     int totalDefense = Utilities.CharacterStatCalculator.CalculateBaseDefense(cls, c.Agility) + equip.Defense;
+                    int playerAttackRate = Utilities.CharacterStatCalculator.CalculatePvMAttackRate(cls, c.Level, c.Strength, c.Agility, c.Leadership);
+                    int playerDefenseRate = Utilities.CharacterStatCalculator.CalculatePvMDefenseRate(cls, c.Agility) + equip.DefenseRate;
+                    if (equip.DefenseRatePercent > 0)
+                        playerDefenseRate += playerDefenseRate * equip.DefenseRatePercent / 100;
                     ushort attackSpeed = Utilities.CharacterStatCalculator.CalculateAttackSpeed(cls, c.Agility, equip.AttackSpeed);
 
                     for (int i = 0; i < Monsters.Count; i++)
@@ -162,6 +199,7 @@ namespace Client.Main.Core
                             m.CurrentHealth = m.MaximumHealth;
                             m.X = m.SpawnX;
                             m.Y = m.SpawnY;
+                            m.NextAttackTick = 0;
                         }
                     }
 
@@ -211,6 +249,14 @@ namespace Client.Main.Core
                             double cooldownSec = Utilities.CharacterStatCalculator.CalculateBasicAttackCooldownSeconds(attackSpeed);
                             _nextHeroAttackTick = now + (long)(cooldownSec * 1000.0);
 
+                            DegradeWeaponDurability(c);
+
+                            if (!S6CombatRules.RollHit(playerAttackRate, target.DefenseRate, _rand))
+                            {
+                                // Webzen S6 PvM Miss check (AttackRate vs monster DefenseRate).
+                                return;
+                            }
+
                             var (basePhysMin, basePhysMax) = Utilities.CharacterStatCalculator.CalculateBasePhysicalDamage(
                                 cls, c.Strength, c.Agility, c.Vitality, c.Energy);
                             var (baseMagMin, baseMagMax) = Utilities.CharacterStatCalculator.CalculateBaseMagicalDamage(cls, c.Energy);
@@ -225,25 +271,23 @@ namespace Client.Main.Core
                                 maxDmg = magMax;
                             }
 
-                            uint damage = (uint)Utilities.CharacterStatCalculator.RollDamage(
+                            int rawDamage = Utilities.CharacterStatCalculator.RollDamage(
                                 minDmg, maxDmg, equip.CritRate, equip.ExcDmgRatePercent, equip.ExcDmgPercent,
                                 _rand, out _, out _);
-
-                            DegradeWeaponDurability(c);
+                            uint damage = (uint)S6CombatRules.CalculatePvMDamageReduction(rawDamage, target.Defense, c.Level);
 
                             if (target.CurrentHealth <= damage)
                             {
                                 target.CurrentHealth = 0;
                                 target.IsAlive = false;
-                                target.RespawnTick = now + _rand.Next(5000, 10001);
+                                target.RespawnTick = now + target.RespawnSeconds * 1000L;
 
                                 if (equip.LifeOnKillCount > 0 && c.MaximumHealth > 0)
                                     c.CurrentHealth = Math.Min(c.MaximumHealth, c.CurrentHealth + (uint)(c.MaximumHealth / 8 * equip.LifeOnKillCount));
                                 if (equip.ManaOnKillCount > 0 && c.MaximumMana > 0)
                                     c.CurrentMana = Math.Min(c.MaximumMana, c.CurrentMana + (uint)(c.MaximumMana / 8 * equip.ManaOnKillCount));
 
-                                ulong expGain = target.BaseExperience * 10;
-                                AddExperience(c, expGain, totalDefense, target.Name);
+                                AwardMonsterExperience(c, cls, target, totalDefense);
                                 ProcessDrop(c, target, equip.ZenDropBonusPercent);
 
                                 _saveService.MarkDirty();
@@ -276,44 +320,40 @@ namespace Client.Main.Core
                         {
                             int stepX = Math.Sign(nearest.X - c.PositionX);
                             int stepY = Math.Sign(nearest.Y - c.PositionY);
-                            c.PositionX = (byte)(c.PositionX + stepX);
-                            c.PositionY = (byte)(c.PositionY + stepY);
+                            c.PositionX = (byte)Math.Clamp(c.PositionX + stepX, 0, 255);
+                            c.PositionY = (byte)Math.Clamp(c.PositionY + stepY, 0, 255);
 
                             Direction moveDir = DirectionExtensions.GetDirectionFromMovementDelta(stepX, stepY);
                             c.Direction = (byte)moveDir;
                         }
                     }
 
-                    if (now >= _nextMonsterAttackTick)
+                    bool tookHit = false;
+                    for (int i = 0; i < Monsters.Count; i++)
                     {
-                        _nextMonsterAttackTick = now + 500;
-                        bool tookHit = false;
-                        for (int i = 0; i < Monsters.Count; i++)
-                        {
-                            var m = Monsters[i];
-                            if (!m.IsAlive) continue;
-                            int dx = m.X - c.PositionX;
-                            int dy = m.Y - c.PositionY;
-                            if (dx * dx + dy * dy <= 4)
-                            {
-                                int rawMonsterDmg = Math.Max(1, 10 + m.MonsterId * 3);
-                                uint monsterDmg = (uint)Utilities.CharacterStatCalculator.CalculateIncomingDamage(rawMonsterDmg, totalDefense);
-                                tookHit = true;
-                                if (c.CurrentHealth > monsterDmg)
-                                {
-                                    c.CurrentHealth -= monsterDmg;
-                                }
-                                else
-                                {
-                                    c.CurrentHealth = 0;
-                                }
-                                MonsterAttacked?.Invoke(m);
-                            }
-                        }
+                        var m = Monsters[i];
+                        if (!m.IsAlive || now < m.NextAttackTick) continue;
 
-                        if (tookHit)
-                            DegradeArmorDurability(c);
+                        int dx = m.X - c.PositionX;
+                        int dy = m.Y - c.PositionY;
+                        int rangeSq = m.AttackRange * m.AttackRange + 1;
+                        if (dx * dx + dy * dy <= Math.Max(4, rangeSq))
+                        {
+                            m.NextAttackTick = now + m.AttackSpeedMs;
+                            MonsterAttacked?.Invoke(m);
+
+                            if (!S6CombatRules.RollHit(m.AttackRate, playerDefenseRate, _rand))
+                                continue;
+
+                            uint monsterDmg = (uint)S6CombatRules.RollMonsterDamage(
+                                m.DamageMin, m.DamageMax, totalDefense, m.Level, _rand);
+                            tookHit = true;
+                            c.CurrentHealth = c.CurrentHealth > monsterDmg ? c.CurrentHealth - monsterDmg : 0;
+                        }
                     }
+
+                    if (tookHit)
+                        DegradeArmorDurability(c);
                 }
                 catch (Exception ex)
                 {
@@ -328,7 +368,7 @@ namespace Client.Main.Core
                 return;
 
             _weaponHitCounter++;
-            if (_weaponHitCounter < 6)
+            if (_weaponHitCounter < S6CombatRules.WeaponDurabilityHitInterval)
                 return;
             _weaponHitCounter = 0;
 
@@ -366,7 +406,7 @@ namespace Client.Main.Core
                 return;
 
             _armorHitCounter++;
-            if (_armorHitCounter < 5)
+            if (_armorHitCounter < S6CombatRules.ArmorDurabilityHitInterval)
                 return;
             _armorHitCounter = 0;
 
@@ -402,8 +442,31 @@ namespace Client.Main.Core
             }
         }
 
-        private void AddExperience(OfflineCharacterData c, ulong exp, int totalDefense, string sourceName = null)
+        private void AwardMonsterExperience(OfflineCharacterData c, CharacterClassNumber cls, OfflineMonsterInfo monster, int totalDefense)
         {
+            if (c.Level >= S6GameRules.MaxLevel && S6ClassRules.IsThirdClass(cls))
+            {
+                ulong masterExp = S6ExperienceTable.CalculateMasterMonsterExperience(
+                    monster.Level, c.Level + c.MasterLevel, Rates.MasterExperienceRate);
+                AddMasterExperience(c, masterExp, monster.Name);
+                return;
+            }
+
+            ulong exp = S6ExperienceTable.CalculateMonsterExperience(monster.Level, c.Level, Rates.ExperienceRate);
+            AddExperience(c, cls, exp, totalDefense, monster.Name);
+        }
+
+        private void AddExperience(OfflineCharacterData c, CharacterClassNumber cls, ulong exp, int totalDefense, string sourceName = null)
+        {
+            if (c.Level >= S6GameRules.MaxLevel)
+                return;
+
+            // Normalize ExperienceForNextLevel to the exact cumulative Webzen S6 threshold.
+            c.ExperienceForNextLevel = S6ExperienceTable.GetRequiredExpForNextLevel(c.Level);
+            ulong minFloor = S6ExperienceTable.GetCumulativeExpForLevel(c.Level);
+            if (c.Experience < minFloor)
+                c.Experience = minFloor;
+
             c.Experience += exp;
             if (exp > 0)
             {
@@ -411,14 +474,13 @@ namespace Client.Main.Core
                 EmitSystemMessage($"Nhận được +{exp:N0} EXP{src}.");
             }
 
-            while (c.Experience >= c.ExperienceForNextLevel && c.Level < 400)
+            while (c.Level < S6GameRules.MaxLevel && c.Experience >= c.ExperienceForNextLevel)
             {
-                c.Experience -= c.ExperienceForNextLevel;
                 c.Level++;
-                c.LevelUpPoints += 5;
-                c.ExperienceForNextLevel = (ulong)(c.Level * c.Level * 100 + 2000);
+                ushort pts = S6ClassRules.GetLevelUpPoints(cls);
+                c.LevelUpPoints = (ushort)Math.Min(S6GameRules.MaxStatValue, c.LevelUpPoints + pts);
+                c.ExperienceForNextLevel = S6ExperienceTable.GetRequiredExpForNextLevel(c.Level);
 
-                var cls = OfflineSaveService.ParseClass(c.Class);
                 c.MaximumHealth = Utilities.CharacterStatCalculator.CalculateMaxHealth(cls, c.Level, c.Vitality);
                 c.MaximumMana = Utilities.CharacterStatCalculator.CalculateMaxMana(cls, c.Level, c.Energy);
                 c.MaximumAbility = Utilities.CharacterStatCalculator.CalculateMaxAbility(cls, c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership);
@@ -428,67 +490,100 @@ namespace Client.Main.Core
                 c.CurrentShield = c.MaximumShield;
                 c.CurrentAbility = c.MaximumAbility;
 
-                _logger?.LogInformation("Character {Name} leveled up to Level {Level}!", c.Name, c.Level);
-                EmitSystemMessage($"Lên cấp {c.Level}! (+5 điểm tiềm năng)");
+                _logger?.LogInformation("Character {Name} leveled up to Level {Level} (+{Pts} pts)!", c.Name, c.Level, pts);
+                EmitSystemMessage($"Lên cấp {c.Level}! (+{pts} điểm tiềm năng)");
+            }
+
+            ulong maxExp = S6ExperienceTable.GetCumulativeExpForLevel(S6GameRules.MaxLevel);
+            if (c.Level >= S6GameRules.MaxLevel && c.Experience > maxExp)
+                c.Experience = maxExp;
+        }
+
+        private void AddMasterExperience(OfflineCharacterData c, ulong exp, string sourceName = null)
+        {
+            if (exp == 0 || c.MasterLevel >= S6GameRules.MaxMasterLevel)
+                return;
+
+            c.MasterExperienceForNextLevel = S6ExperienceTable.GetRequiredMasterExpForNextLevel(c.MasterLevel);
+            ulong minFloor = S6ExperienceTable.GetCumulativeMasterExpForLevel(c.MasterLevel);
+            if (c.MasterExperience < minFloor)
+                c.MasterExperience = minFloor;
+
+            c.MasterExperience += exp;
+            string src = string.IsNullOrWhiteSpace(sourceName) ? string.Empty : $" ({sourceName})";
+            EmitSystemMessage($"Nhận được +{exp:N0} Master EXP{src}.");
+
+            while (c.MasterLevel < S6GameRules.MaxMasterLevel && c.MasterExperience >= c.MasterExperienceForNextLevel)
+            {
+                c.MasterLevel++;
+                ushort pts = S6ClassRules.GetMasterLevelUpPoints();
+                c.MasterLevelUpPoints = (ushort)Math.Min(S6GameRules.MaxStatValue, c.MasterLevelUpPoints + pts);
+                c.MasterExperienceForNextLevel = S6ExperienceTable.GetRequiredMasterExpForNextLevel(c.MasterLevel);
+
+                _logger?.LogInformation("Character {Name} reached Master Level {Level} (+{Pts} pts)!", c.Name, c.MasterLevel, pts);
+                EmitSystemMessage($"Lên Master Level {c.MasterLevel}! (+{pts} điểm Master)");
             }
         }
 
         private void ProcessDrop(OfflineCharacterData c, OfflineMonsterInfo monster, int zenDropBonusPercent = 0)
         {
             var helperCfg = HelperEnabledProvider?.Invoke() == true ? HelperConfigProvider?.Invoke() : null;
-            int roll = _rand.Next(100);
-            if (roll < 60)
-            {
-                if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootZen)
-                    return;
+            var drop = S6DropTable.RollDrop(monster.Level, monster.MaxItemLevel, zenDropBonusPercent, Rates, _rand);
 
-                uint zenAmount = (uint)(500 + monster.MonsterId * 200 + _rand.Next(1000));
-                if (zenDropBonusPercent > 0)
-                    zenAmount = (uint)Math.Min(uint.MaxValue, (long)zenAmount + (long)zenAmount * zenDropBonusPercent / 100);
-                c.Zen += zenAmount;
-                EmitSystemMessage($"Nhặt được {zenAmount:N0} Zen.");
-            }
-            else if (roll < 85)
+            switch (drop.Kind)
             {
-                if (_rand.Next(2) == 0)
-                {
-                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.MatchesNameFilter("Healing Potion") && !helperCfg.MatchesNameFilter("Bình Máu"))
+                case S6DropKind.Zen:
+                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootZen)
                         return;
 
-                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateHealingPotion(0, 3)))
-                        EmitSystemMessage("Nhặt được Bình Máu (x3).");
-                    else
-                        EmitSystemMessage("Túi đồ đã đầy, không thể nhặt Bình Máu.");
-                }
-                else
-                {
-                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.MatchesNameFilter("Short Sword"))
+                    uint before = c.Zen;
+                    c.Zen = S6GameRules.ClampAddZen(c.Zen, drop.ZenAmount);
+                    uint gained = c.Zen >= before ? c.Zen - before : 0;
+                    if (gained > 0)
+                        EmitSystemMessage($"Nhặt được {gained:N0} Zen.");
+                    break;
+
+                case S6DropKind.Potion:
+                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.MatchesNameFilter(drop.DisplayName))
                         return;
 
-                    if (TryAddInventoryItem(c, OfflineItemCodec.CreateShortSword(0)))
-                        EmitSystemMessage("Nhặt được Short Sword.");
+                    var potion = OfflineItemCodec.CreateItem(0, drop.Group, drop.Number, level: 0, durability: drop.Durability);
+                    if (TryAddInventoryItem(c, potion))
+                        EmitSystemMessage($"Nhặt được {drop.DisplayName} (x{drop.Durability}).");
                     else
-                        EmitSystemMessage("Túi đồ đã đầy, không thể nhặt Short Sword.");
-                }
-            }
-            else
-            {
-                (byte group, short number, string name)[] jewelTemplates =
-                {
-                    (14, 13, "Jewel of Bless"),
-                    (14, 14, "Jewel of Soul"),
-                    (12, 15, "Jewel of Chaos"),
-                    (14, 16, "Jewel of Life")
-                };
-                var jewel = jewelTemplates[_rand.Next(jewelTemplates.Length)];
-                if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootJewels && !helperCfg.MatchesNameFilter(jewel.name))
-                    return;
+                        EmitSystemMessage($"Túi đồ đã đầy, không thể nhặt {drop.DisplayName}.");
+                    break;
 
-                var jewelItem = OfflineItemCodec.CreateItem(0, group: jewel.group, number: jewel.number, level: 0, durability: 1);
-                if (TryAddInventoryItem(c, jewelItem))
-                    EmitSystemMessage($"Nhặt được {jewel.name}.");
-                else
-                    EmitSystemMessage($"Túi đồ đã đầy, không thể nhặt {jewel.name}.");
+                case S6DropKind.Jewel:
+                    if (helperCfg != null && !helperCfg.LootAll && !helperCfg.LootJewels && !helperCfg.MatchesNameFilter(drop.DisplayName))
+                        return;
+
+                    var jewel = OfflineItemCodec.CreateItem(0, drop.Group, drop.Number, level: 0, durability: 1);
+                    if (TryAddInventoryItem(c, jewel))
+                        EmitSystemMessage($"Nhặt được {drop.DisplayName}.");
+                    else
+                        EmitSystemMessage($"Túi đồ đã đầy, không thể nhặt {drop.DisplayName}.");
+                    break;
+
+                case S6DropKind.Equipment:
+                    bool isExc = drop.ExcellentFlags > 0;
+                    if (helperCfg != null && !helperCfg.LootAll &&
+                        !(isExc && helperCfg.LootExcellent) &&
+                        !helperCfg.MatchesNameFilter(drop.DisplayName))
+                        return;
+
+                    var def = Utilities.ItemDatabase.GetItemDefinition(drop.Group, drop.Number);
+                    byte dur = def != null && def.BaseDurability > 0 ? (byte)Math.Clamp(def.BaseDurability, 1, 255) : (byte)20;
+                    var equipItem = OfflineItemCodec.CreateItem(
+                        0, drop.Group, drop.Number, drop.Level, dur,
+                        optionLevel: 0, hasLuck: drop.HasLuck, hasSkill: drop.HasSkill, excellentFlags: drop.ExcellentFlags);
+                    string prefix = isExc ? "Excellent " : string.Empty;
+                    string suffix = drop.Level > 0 ? $" +{drop.Level}" : string.Empty;
+                    if (TryAddInventoryItem(c, equipItem))
+                        EmitSystemMessage($"Nhặt được {prefix}{drop.DisplayName}{suffix}.");
+                    else
+                        EmitSystemMessage($"Túi đồ đã đầy, không thể nhặt {prefix}{drop.DisplayName}{suffix}.");
+                    break;
             }
         }
 
@@ -519,20 +614,25 @@ namespace Client.Main.Core
             for (int i = 0; i < c.InventoryItems.Count; i++)
             {
                 var item = c.InventoryItems[i];
-                if (item != null && item.Group == OfflineItemCodec.GroupPotions && (item.Number == OfflineItemCodec.ItemHealingPotion || item.Number == OfflineItemCodec.ItemSmallHealingPotion))
+                if (item == null)
+                    continue;
+
+                int healPct = S6CombatRules.GetHealingPotionPercent(item.Group, item.Number);
+                if (healPct <= 0)
+                    continue;
+
+                uint healAmount = S6CombatRules.CalculatePotionRestoreAmount(c.MaximumHealth, healPct);
+                c.CurrentHealth = Math.Min(c.MaximumHealth, c.CurrentHealth + healAmount);
+                if (item.Durability > 1)
                 {
-                    c.CurrentHealth = Math.Min(c.MaximumHealth, c.CurrentHealth + 50);
-                    if (item.Durability > 1)
-                    {
-                        item.Durability--;
-                        OfflineItemCodec.SyncDataHex(item);
-                    }
-                    else
-                    {
-                        c.InventoryItems.RemoveAt(i);
-                    }
-                    break;
+                    item.Durability--;
+                    OfflineItemCodec.SyncDataHex(item);
                 }
+                else
+                {
+                    c.InventoryItems.RemoveAt(i);
+                }
+                break;
             }
         }
 
@@ -548,4 +648,3 @@ namespace Client.Main.Core
         }
     }
 }
-

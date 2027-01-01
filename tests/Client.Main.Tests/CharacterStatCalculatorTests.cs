@@ -28,6 +28,7 @@ internal static class Program
         Phase4EffectsTests.RunAll(Run, True);
         Phase3GpuTests.RunAll(Run, True);
         AdminCoreTests.RunAll(Run, True);
+        S6RulesTests.RunAll(Run, True);
 
         Console.WriteLine();
         Console.WriteLine($"Summary: {_passed} passed, {_failed} failed.");

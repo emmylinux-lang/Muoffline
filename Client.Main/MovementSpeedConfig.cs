@@ -74,11 +74,11 @@ namespace Client.Main
         public const int RunningGearMinLevel = 5;
 
         /// <summary>
-        /// TODO(gameplay-decision): In original MU 5.2 / OpenMU, only MG, DL, RF, boots+5 (ground), gloves+5 (underwater),
-        /// or mounts/wings can transition walk -&gt; run. Set false to strictly enforce gear checks in offline mode too.
-        /// Online mode ALWAYS enforces gear checks to match OpenMU and prevent rubber-banding.
+        /// Strict Webzen Season 6 rule: only MG, DL, RF, boots+5 (ground), gloves+5 (underwater),
+        /// or mounts/wings can transition walk -&gt; run in both offline and online modes.
+        /// Driven by <see cref="Client.Main.Core.S6.S6GameRules.AllowRunWithoutGear"/>.
         /// </summary>
-        public const bool OfflineAllowRunWithoutGear = true;
+        public const bool OfflineAllowRunWithoutGear = Client.Main.Core.S6.S6GameRules.AllowRunWithoutGear;
 
         /// <summary>Safe zone / walk speed in MU client units per 25 FPS tick (3.00 tiles/s, 333.33 ms/tile).</summary>
         public const float WalkSpeedUnits = 12f;

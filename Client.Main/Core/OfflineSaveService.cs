@@ -107,12 +107,12 @@ namespace Client.Main.Core
     {
         public const string DefaultSaveFileName = "mu_offline_save.json";
         public const string DefaultCharacterName = "OfflineHero";
-        public const ushort DefaultLevel = 400;
-        public const ushort DefaultLevelUpPoints = 65000;
+        public const ushort DefaultLevel = S6.S6GameRules.StartingLevel;
+        public const ushort DefaultLevelUpPoints = S6.S6GameRules.StartingLevelUpPoints;
         public const ushort DefaultMapId = 0; // Lorencia
-        public const byte DefaultPositionX = 130;
-        public const byte DefaultPositionY = 130;
-        public const uint DefaultZen = 10000;
+        public const byte DefaultPositionX = 125;
+        public const byte DefaultPositionY = 125;
+        public const uint DefaultZen = S6.S6GameRules.StartingZen;
         public const int MaxCharacters = 5;
 
         private const int AutoSaveDebounceMs = 1500;
@@ -381,16 +381,13 @@ namespace Client.Main.Core
 
         public static OfflineSaveData CreateDefaultSave()
         {
-            const CharacterClassNumber defaultClass = CharacterClassNumber.BladeMaster;
+            const CharacterClassNumber defaultClass = S6.S6ClassRules.DefaultStarterClass;
             var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(defaultClass);
             ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
-            var equipped = new List<OfflineItemData>();
-            equipped.AddRange(OfflineItemCodec.CreateClass380Weapons(defaultClass));
-            equipped.AddRange(OfflineItemCodec.CreateClass380Equipment(defaultClass));
+            var spawn = S6.S6ClassRules.GetStarterSpawn(defaultClass);
 
             var derived = Utilities.CharacterStatCalculator.CalculateAll(defaultClass, DefaultLevel, str, agi, vit, ene, cmd);
-            var equipBonuses = Utilities.CharacterStatCalculator.CalculateEquipmentBonuses(equipped);
-            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(defaultClass, agi) + equipBonuses.Defense;
+            int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(defaultClass, agi);
             uint maxHp = derived.MaxHealth;
             uint maxMp = derived.MaxMana;
             uint maxAg = derived.MaxAbility;
@@ -403,11 +400,15 @@ namespace Client.Main.Core
                 Level = DefaultLevel,
                 Resets = 0,
                 Experience = 0,
-                ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(DefaultLevel),
+                ExperienceForNextLevel = S6.S6ExperienceTable.GetRequiredExpForNextLevel(DefaultLevel),
                 LevelUpPoints = DefaultLevelUpPoints,
-                MapId = DefaultMapId,
-                PositionX = DefaultPositionX,
-                PositionY = DefaultPositionY,
+                MasterLevel = 0,
+                MasterExperience = 0,
+                MasterExperienceForNextLevel = S6.S6ExperienceTable.GetRequiredMasterExpForNextLevel(0),
+                MasterLevelUpPoints = 0,
+                MapId = spawn.MapId,
+                PositionX = spawn.X,
+                PositionY = spawn.Y,
                 Strength = str,
                 Agility = agi,
                 Vitality = vit,
@@ -422,15 +423,13 @@ namespace Client.Main.Core
                 CurrentAbility = maxAg,
                 MaximumAbility = maxAg,
                 Zen = DefaultZen,
+                // Mark legacy auto-upgrade migrations applied so Webzen S6 Lv.1 characters stay genuine.
                 Starter380GearApplied = true,
                 Class3And380WeaponsApplied = true,
-                EquippedItems = equipped,
+                EquippedItems = new List<OfflineItemData>(),
                 InventoryItems = new List<OfflineItemData>
                 {
-                    OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 10),
-                    OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 10),
-                    OfflineItemCodec.CreateAntidote((byte)(OfflineItemCodec.InventoryStartSlot + 2), count: 5),
-                    OfflineItemCodec.CreateTownPortalScroll((byte)(OfflineItemCodec.InventoryStartSlot + 3), count: 5)
+                    OfflineItemCodec.CreateItem(OfflineItemCodec.InventoryStartSlot, OfflineItemCodec.GroupPotions, 0, level: 0, durability: S6.S6ClassRules.StarterAppleCount)
                 },
                 Skills = CreateStarterSkills(defaultClass)
             };
@@ -630,7 +629,8 @@ namespace Client.Main.Core
 
                 var baseStats = Utilities.CharacterStatCalculator.GetBaseStats(characterClass);
                 ushort str = baseStats.Strength, agi = baseStats.Agility, vit = baseStats.Vitality, ene = baseStats.Energy, cmd = baseStats.Leadership;
-                const ushort startLevel = 1;
+                const ushort startLevel = S6.S6GameRules.StartingLevel;
+                var spawn = S6.S6ClassRules.GetStarterSpawn(characterClass);
                 var derived = Utilities.CharacterStatCalculator.CalculateAll(characterClass, startLevel, str, agi, vit, ene, cmd);
                 int totalDef = Utilities.CharacterStatCalculator.CalculateBaseDefense(characterClass, agi);
                 uint maxSd = Utilities.CharacterStatCalculator.CalculateMaxShield(startLevel, str, agi, vit, ene, cmd, totalDef);
@@ -642,11 +642,15 @@ namespace Client.Main.Core
                     Level = startLevel,
                     Resets = 0,
                     Experience = 0,
-                    ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(startLevel),
+                    ExperienceForNextLevel = S6.S6ExperienceTable.GetRequiredExpForNextLevel(startLevel),
                     LevelUpPoints = 0,
-                    MapId = DefaultMapId,
-                    PositionX = DefaultPositionX,
-                    PositionY = DefaultPositionY,
+                    MasterLevel = 0,
+                    MasterExperience = 0,
+                    MasterExperienceForNextLevel = S6.S6ExperienceTable.GetRequiredMasterExpForNextLevel(0),
+                    MasterLevelUpPoints = 0,
+                    MapId = spawn.MapId,
+                    PositionX = spawn.X,
+                    PositionY = spawn.Y,
                     Strength = str,
                     Agility = agi,
                     Vitality = vit,
@@ -667,8 +671,7 @@ namespace Client.Main.Core
                     EquippedItems = new List<OfflineItemData>(),
                     InventoryItems = new List<OfflineItemData>
                     {
-                        OfflineItemCodec.CreateHealingPotion(OfflineItemCodec.InventoryStartSlot, count: 5),
-                        OfflineItemCodec.CreateManaPotion((byte)(OfflineItemCodec.InventoryStartSlot + 1), count: 5),
+                        OfflineItemCodec.CreateItem(OfflineItemCodec.InventoryStartSlot, OfflineItemCodec.GroupPotions, 0, level: 0, durability: S6.S6ClassRules.StarterAppleCount)
                     },
                     Skills = CreateStarterSkills(characterClass)
                 };
@@ -847,7 +850,10 @@ namespace Client.Main.Core
                 ? c.ExperienceForNextLevel
                 : CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, c.Level));
             state.UpdateLevelAndExperience(c.Level, c.Experience, nextExp, c.LevelUpPoints);
-            state.UpdateMasterLevelAndExperience(c.MasterLevel, c.MasterExperience, Math.Max(1UL, c.MasterExperienceForNextLevel), c.MasterLevelUpPoints);
+            ulong nextMasterExp = c.MasterExperienceForNextLevel > 1UL
+                ? c.MasterExperienceForNextLevel
+                : S6.S6ExperienceTable.GetRequiredMasterExpForNextLevel(c.MasterLevel);
+            state.UpdateMasterLevelAndExperience(c.MasterLevel, c.MasterExperience, nextMasterExp, c.MasterLevelUpPoints);
             state.UpdateStats(c.Strength, c.Agility, c.Vitality, c.Energy, c.Leadership);
 
             uint maxHp = Math.Max(1u, c.MaximumHealth);
@@ -956,7 +962,9 @@ namespace Client.Main.Core
 
             c.MasterLevel = state.MasterLevel;
             c.MasterExperience = state.MasterExperience;
-            c.MasterExperienceForNextLevel = Math.Max(1UL, state.MasterExperienceForNextLevel);
+            c.MasterExperienceForNextLevel = state.MasterExperienceForNextLevel > 1UL
+                ? state.MasterExperienceForNextLevel
+                : S6.S6ExperienceTable.GetRequiredMasterExpForNextLevel(state.MasterLevel);
             c.MasterLevelUpPoints = state.MasterLevelUpPoints;
 
             c.MapId = state.MapId;
@@ -1167,7 +1175,8 @@ namespace Client.Main.Core
             }
             if (character.ExperienceForNextLevel <= 1)
                 character.ExperienceForNextLevel = CharacterState.CalculateExperienceForNextLevel(Math.Max((ushort)1, character.Level));
-            if (character.MasterExperienceForNextLevel == 0) character.MasterExperienceForNextLevel = 1;
+            if (character.MasterExperienceForNextLevel <= 1)
+                character.MasterExperienceForNextLevel = S6.S6ExperienceTable.GetRequiredMasterExpForNextLevel(character.MasterLevel);
             if (character.MaximumHealth == 0) character.MaximumHealth = 1;
             if (character.MaximumMana == 0) character.MaximumMana = 1;
 

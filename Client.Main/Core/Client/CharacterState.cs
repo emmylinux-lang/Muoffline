@@ -1178,32 +1178,17 @@ namespace Client.Main.Core.Client
 
         /// <summary>
         /// Computes the standard MU Online cumulative EXP threshold required to reach <paramref name="targetLevel"/>.
-        /// Returns 0 for level 0 or 1.
+        /// Returns 0 for level 0 or 1. Delegates to <see cref="S6.S6ExperienceTable"/>.
         /// </summary>
         public static ulong CalculateCumulativeExpForLevel(int targetLevel)
-        {
-            if (targetLevel <= 1)
-                return 0UL;
-
-            ulong prev = (ulong)(targetLevel - 1);
-            ulong exp = (prev + 9UL) * prev * prev * 10UL;
-            if (targetLevel > 256)
-            {
-                ulong extra = (ulong)(targetLevel - 256);
-                exp += (extra + 9UL) * extra * extra * 1000UL;
-            }
-
-            return exp;
-        }
+            => S6.S6ExperienceTable.GetCumulativeExpForLevel(targetLevel);
 
         /// <summary>
         /// Computes the standard MU Online cumulative EXP threshold needed to advance past <paramref name="currentLevel"/>.
+        /// Delegates to <see cref="S6.S6ExperienceTable"/>.
         /// </summary>
         public static ulong CalculateExperienceForNextLevel(ushort currentLevel)
-        {
-            int nextLevel = Math.Max(2, currentLevel + 1);
-            return Math.Max(100UL, CalculateCumulativeExpForLevel(nextLevel));
-        }
+            => S6.S6ExperienceTable.GetRequiredExpForNextLevel(currentLevel);
 
         /// <summary>
         /// Updates the character's level, experience, and level up points.
