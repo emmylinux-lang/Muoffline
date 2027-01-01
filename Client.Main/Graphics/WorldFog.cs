@@ -1,27 +1,24 @@
 #nullable enable
-using Client.Main.Controllers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace Client.Main.Graphics
 {
     /// <summary>
-    /// Ground-hugging height fog parameters for a world.
-    /// <see cref="Density"/> is fog opacity at full distance on the ground (0 = off).
+    /// World-scoped linear fog state pushed into DynamicLighting.fx each frame.
+    /// Disabled by default so existing worlds render unchanged; worlds like
+    /// Valley of Loren opt in (source GMBattleCastle black GL_FOG 2000-2700).
     /// </summary>
-    public readonly record struct HeightFogPreset(
-        Vector3 Color,
-        float Density,
-        float Falloff = 1f / 140f,
-        float Start = 450f,
-        float Range = 2600f)
+    /// <summary>
+    /// Height fog of one world. <see cref="Density"/> is the fog amount at full distance on the ground (0 = off),
+    /// <see cref="Falloff"/> halves it every 1/Falloff world units above the base, <see cref="Start"/> /
+    /// <see cref="Range"/> fade it in with distance from the camera so nearby ground stays clear.
+    /// </summary>
+    public readonly record struct HeightFogPreset(Vector3 Color, float Density, float Falloff = 1f / 140f, float Start = 450f, float Range = 2600f)
     {
         public static readonly HeightFogPreset None = default;
     }
 
-    /// <summary>
-    /// Shared linear distance fog and height fog state pushed into world shaders each frame.
-    /// </summary>
     public static class WorldFog
     {
         public static bool Enabled;
@@ -30,14 +27,15 @@ namespace Client.Main.Graphics
         public static float End = 2700f;
 
         /// <summary>
-        /// General distance fog used across all worlds when no world-specific linear fog overrides it.
+        /// General distance fog of game worlds (<see cref="Constants.DISTANCE_FOG_START"/> /
+        /// <see cref="Constants.DISTANCE_FOG_END"/>), used when no world-specific fog is active.
         /// </summary>
         public static bool DistanceFogEnabled;
         public static Vector3 DistanceColor = new(0f, 0f, 0f);
 
         /// <summary>Ground-hugging height fog of the current world (Density 0 = off).</summary>
         public static HeightFogPreset Height;
-        /// <summary>World Z the height fog is measured from (set each frame near the camera target ground).</summary>
+        /// <summary>World Z the height fog is measured from (set each frame near the player's ground).</summary>
         public static float HeightBase;
 
         public static void Apply(Effect effect, Vector3 cameraPosition)
@@ -65,6 +63,11 @@ namespace Client.Main.Graphics
             effect.Parameters["FogCameraPosition"]?.SetValue(cameraPosition);
         }
 
+        /// <summary>
+        /// Same fog for MonoGame's built-in effects (AlphaTestEffect / BasicEffect draw alpha-blended map objects such
+        /// as the Icarus walls). Their fog uses view depth instead of radial distance; at the far plane both reach
+        /// full fog, so objects fade out instead of being cut off at the render limit.
+        /// </summary>
         public static void Apply(IEffectFog effect)
         {
             bool distanceFog = !Enabled && DistanceFogEnabled;
@@ -78,19 +81,19 @@ namespace Client.Main.Graphics
         }
 
         /// <summary>
-        /// Temporarily disables fog (or restores active world fog) on all shared effects.
-        /// Off-screen 3D previews (inventory items, mobile character preview) must disable fog
-        /// because preview models sit outside the world camera range and would render black.
+        /// Turns the fog off (<paramref name="enabled"/> = false) or re-applies the current world fog on every shared
+        /// world effect. Off-screen renders that reuse these effects (inventory item previews) must disable it:
+        /// their models sit far from the world camera and would come out fully fogged, i.e. black.
         /// </summary>
         public static void SetOnSharedEffects(bool enabled)
         {
-            var graphics = GraphicsManager.Instance;
+            var graphics = Controllers.GraphicsManager.Instance;
             if (graphics == null)
                 return;
 
             if (enabled)
             {
-                Vector3 cameraPosition = Camera.Instance?.Position ?? Vector3.Zero;
+                Vector3 cameraPosition = Camera.Instance.Position;
                 if (graphics.DynamicLightingEffect != null) Apply(graphics.DynamicLightingEffect, cameraPosition);
                 if (graphics.ItemMaterialEffect != null) Apply(graphics.ItemMaterialEffect, cameraPosition);
                 if (graphics.MonsterMaterialEffect != null) Apply(graphics.MonsterMaterialEffect, cameraPosition);

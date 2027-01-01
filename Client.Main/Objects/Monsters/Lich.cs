@@ -1,10 +1,10 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls;
+using Client.Main.Core.Utilities;
 using Client.Main.Models;
 using Client.Main.Objects.Effects;
 using Client.Main.Objects.Player;
-using Client.Main.Core.Utilities;
 using Microsoft.Xna.Framework;
 using System.Threading.Tasks;
 
@@ -41,18 +41,16 @@ namespace Client.Main.Objects.Monsters
         {
             base.OnIdle();
             Vector3 listenerPosition = ((WalkableWorldControl)World).Walker.Position;
-            // Play one of the idle sounds (index 0 or 1)
-            SoundController.Instance.PlayBufferWithAttenuation("Sound/mWizard1.wav", Position, listenerPosition); // Index 0 -> Sound 20
-            // SoundController.Instance.PlayBufferWithAttenuation("Sound/mWizard2.wav", Position, listenerPosition); // Index 1 -> Sound 21
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mWizard1.wav" : "Sound/mWizard2.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, Position, listenerPosition);
         }
 
         public override void OnPerformAttack(int attackType = 1)
         {
             base.OnPerformAttack(attackType);
             Vector3 listenerPosition = ((WalkableWorldControl)World).Walker.Position;
-            // Play one of the attack sounds (index 2 or 3)
-            SoundController.Instance.PlayBufferWithAttenuation("Sound/mWizardAttack1.wav", Position, listenerPosition); // Index 2 -> Sound 22
-            // SoundController.Instance.PlayBufferWithAttenuation("Sound/mWizardAttack2.wav", Position, listenerPosition); // Index 3 -> Sound 23
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mWizardAttack1.wav" : "Sound/mWizardAttack2.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, Position, listenerPosition);
 
             if (attackType != 2 || World is not WalkableWorldControl world)
                 return;
@@ -61,32 +59,25 @@ namespace Client.Main.Objects.Monsters
             if (targetId == 0 || !world.TryGetWalkerById(targetId, out _))
                 return;
 
-            int boneIndex = _rightHandWeapon?.ParentBoneLink ?? 41;
-            Vector3 localOffset = new Vector3(0f, -130f, 0f);
+            PerformSkillAttack(world, targetId);
+        }
 
-            Vector3 SourceProvider()
-            {
-                var bones = GetBoneTransforms();
-                if (bones != null && boneIndex >= 0 && boneIndex < bones.Length)
-                {
-                    Matrix boneWorld = bones[boneIndex] * WorldPosition;
-                    return Vector3.Transform(localOffset, boneWorld);
-                }
+        protected virtual void PerformSkillAttack(WalkableWorldControl world, ushort targetId)
+        {
+            if (!world.TryGetWalkerById(targetId, out var target))
+                return;
 
-                return WorldPosition.Translation;
-            }
-
-            Vector3 TargetProvider()
-            {
-                if (world.TryGetWalkerById(targetId, out var target))
-                    return target.WorldPosition.Translation + Vector3.UnitZ * 80f;
-
-                return WorldPosition.Translation + Vector3.UnitZ * 80f;
-            }
-
-            var effect = new ScrollOfLightningEffect(SourceProvider, TargetProvider);
+            var effect = new ScrollOfMeteoriteEffect(target.WorldPosition.Translation);
             world.Objects.Add(effect);
             _ = effect.Load();
+        }
+
+        public override void OnReceiveDamage()
+        {
+            base.OnReceiveDamage();
+            Vector3 listenerPosition = ((WalkableWorldControl)World).Walker.Position;
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mWizardAttack1.wav" : "Sound/mWizardAttack2.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, Position, listenerPosition);
         }
 
         public override void OnDeathAnimationStart()

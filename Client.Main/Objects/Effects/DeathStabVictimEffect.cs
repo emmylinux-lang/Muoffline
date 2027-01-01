@@ -85,8 +85,8 @@ namespace Client.Main.Objects.Effects
                 bone2Index = (bone2Index + 1) % boneCount;
             }
 
-            Vector3 bone1Pos = Vector3.Transform(boneTransforms[bone1Index].Translation, _victim.WorldPosition);
-            Vector3 bone2Pos = Vector3.Transform(boneTransforms[bone2Index].Translation, _victim.WorldPosition);
+            Vector3 bone1Pos = boneTransforms[bone1Index].Translation;
+            Vector3 bone2Pos = boneTransforms[bone2Index].Translation;
 
             Vector3 midPoint = (bone1Pos + bone2Pos) * 0.5f;
             float distance = Vector3.Distance(bone1Pos, bone2Pos);
@@ -127,15 +127,16 @@ namespace Client.Main.Objects.Effects
                 return;
 
             int lightningCount = 0;
-            for (int i = World.Objects.Count - 1; i >= 0; i--)
+            var objects = World.Objects.GetSnapshotArray();
+            for (int i = objects.Length - 1; i >= 0; i--)
             {
-                if (World.Objects[i] is JointThunderEffect)
+                if (objects[i] is JointThunderEffect effect)
                 {
                     lightningCount++;
                     if (lightningCount > MaxActiveLightningBolts)
                     {
-                        World.Objects[i].Dispose();
-                        World.Objects.RemoveAt(i);
+                        effect.Dispose();
+                        World.Objects.Remove(effect);
                     }
                 }
             }

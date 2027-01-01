@@ -5,6 +5,12 @@ namespace Client.Main.Objects.Monsters
     public class IllusionOfKundun : Schriker
     {
         public IllusionOfKundun() { Scale = 1.5f; }
+
+        protected override string IdleSound1 => "Sound/mLvIdle1.wav";
+        protected override string IdleSound2 => "Sound/mLvIdle2.wav";
+        protected override string AttackSound1 => "Sound/mLvAttack1.wav";
+        protected override string AttackSound2 => "Sound/mLvAttack2.wav";
+        protected override string DeathSound => "Sound/mLvDeath.wav";
     }
 
     [NpcInfo(181, "Illusion of Kundun")]

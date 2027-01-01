@@ -3,6 +3,7 @@ using MUnique.OpenMU.Network.Packets.ServerToClient;
 using Client.Main.Core.Utilities;
 using Client.Main.Core.Models;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using MUnique.OpenMU.Network.Packets;
@@ -12,6 +13,7 @@ using System.Collections.Generic;
 using Client.Main.Models;
 using Client.Main.Objects;
 using Client.Main.Objects.Player;
+using Client.Main.Objects.Monsters;
 using Client.Main.Objects.Effects;
 using Client.Main.Core.Client;
 using Client.Main.Configuration;
@@ -33,31 +35,27 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         internal static string[] RecentHitPackets => _recentHitPackets;
         internal static int RecentHitPacketIndex => System.Threading.Volatile.Read(ref _recentHitPacketIndex);
 
-        private static bool IsSpawnTargetWorldValid(WalkableWorldControl world, ushort mapId)
-        {
-            return world != null &&
-                   world.Status == GameControlStatus.Ready &&
-                   world.MapId == mapId &&
-                   ReferenceEquals(world.Scene?.World, world);
-        }
-
         // ─────────────────────────── Fields ───────────────────────────
         private readonly ILogger<ScopeHandler> _logger;
         private readonly ScopeManager _scopeManager;
         private readonly CharacterState _characterState;
         private readonly NetworkManager _networkManager;
         private readonly PartyManager _partyManager;
+        private readonly MuOnlineSettings _settings;
         private readonly TargetProtocolVersion _targetVersion;
         private readonly ILoggerFactory _loggerFactory;
-        private readonly bool _useExtendedWalkFormat;
+        private readonly bool _useExtendedWalkAndItemFormat;
         private readonly Dictionary<byte, byte> _serverToClientDirMap;
 
-        private static readonly List<NpcScopeObject> _pendingNpcsMonsters = new List<NpcScopeObject>();
-        private static readonly List<PlayerScopeObject> _pendingPlayers = new List<PlayerScopeObject>();
         private static readonly ConcurrentQueue<NpcSpawnRequest> _npcSpawnQueue = new();
+        private static readonly ConcurrentQueue<PlayerSpawnRequest> _playerSpawnQueue = new();
+        private static readonly ConcurrentDictionary<NpcSpawnRequest, byte> _scheduledNpcSpawns = new();
         private static int _npcSpawnsInFlight;
+        private static long _nextNpcScopeReconcileTick;
+        private static int _playerSpawnWorkerRunning;
         private const int MaxNpcSpawnsPerFrame = 8;
         private const int MaxConcurrentNpcSpawns = 8;
+        private const int NpcScopeReconcileIntervalMs = 750;
         private static ScopeHandler _activeInstance;
 
         // ─────────────────────── Constructors ────────────────────────
@@ -75,14 +73,13 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             _characterState = characterState;
             _networkManager = networkManager;
             _partyManager = partyManager;
+            _settings = settings;
             _targetVersion = targetVersion;
             _loggerFactory = loggerFactory;
             _activeInstance = this;
 
-            // Determine if server sends ObjectWalkedExtended based on client version.
-            // OpenMU uses [MinimumClient(106, 3)] for Extended format (version >= 1.06.3).
-            _useExtendedWalkFormat = targetVersion >= TargetProtocolVersion.Season6
-                                    && ParseClientVersionMajorMinor(settings.ClientVersion) >= 107;
+            // OpenMU uses the same [MinimumClient(106, 3)] cutoff for walks and item data.
+            _useExtendedWalkAndItemFormat = networkManager.GetCharacterService().UseExtendedItemFormat;
 
             // Build server→client direction map (inverse of the client→server DirectionMap).
             _serverToClientDirMap = new Dictionary<byte, byte>();
@@ -95,26 +92,24 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 }
             }
 
-            _logger.LogInformation("ScopeHandler: UseExtendedWalkFormat={Extended}, ServerToClientDirMap entries={Count}",
-                _useExtendedWalkFormat, _serverToClientDirMap.Count);
+            _logger.LogInformation(
+                "ScopeHandler: UseExtendedWalkFormat={ExtendedWalk}, ServerToClientDirMap entries={Count}",
+                _useExtendedWalkAndItemFormat,
+                _serverToClientDirMap.Count);
         }
 
-        /// <summary>
-        /// Parses "X.YYz" client version string to major*100+minor (e.g. "2.04d" → 204, "1.04d" → 104).
-        /// </summary>
-        private static int ParseClientVersionMajorMinor(string clientVersion)
+        private void QueueNpcSpawn(NpcScopeObject npc, WalkableWorldControl world = null)
         {
-            if (string.IsNullOrEmpty(clientVersion) || clientVersion.Length < 4)
-                return 0;
+            world ??= MuGame.Instance?.ActiveScene?.World as WalkableWorldControl;
+            // A loading world will import its own snapshot. Never consume a destination
+            // packet in a previous world, even when both visits have the same map ID.
+            if (npc == null || !IsSpawnTargetWorldValid(world, npc.MapId) ||
+                !ReferenceEquals(_scopeManager.GetScopeObjectByMaskedId(npc.Id), npc))
+                return;
 
-            // Format: "X.YYz" where X=season, YY=episode, z=patch letter
-            if (int.TryParse(clientVersion.AsSpan(0, 1), out int season)
-                && int.TryParse(clientVersion.AsSpan(2, 2), out int episode))
-            {
-                return season * 100 + episode;
-            }
-
-            return 0;
+            var request = new NpcSpawnRequest(world.WorldInstanceId, npc);
+            if (_scheduledNpcSpawns.TryAdd(request, 0))
+                _npcSpawnQueue.Enqueue(request);
         }
 
         /// <summary>
@@ -147,30 +142,112 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         }
 
         // ───────────────────── Internal API ────────────────────────
-        /// <summary>
-        /// Retrieves and clears pending player spawns.
-        /// </summary>
-        internal static List<PlayerScopeObject> TakePendingPlayers()
+        private void EnsureNearbyScopedNpcsMaterialized(WalkableWorldControl world)
         {
-            lock (_pendingPlayers)
+            if (world?.Walker == null || _scopeManager == null)
+                return;
+
+            const int nearbyTileRange = 12;
+            const int nearbyTileRangeSq = nearbyTileRange * nearbyTileRange;
+            int queued = 0;
+
+            foreach (var scopeObject in _scopeManager.GetScopeItems(ScopeObjectType.Npc))
             {
-                var copy = _pendingPlayers.ToList();
-                _pendingPlayers.Clear();
-                return copy;
+                if (scopeObject is not NpcScopeObject npc)
+                    continue;
+
+                int dx = npc.PositionX - _characterState.PositionX;
+                int dy = npc.PositionY - _characterState.PositionY;
+                if ((dx * dx) + (dy * dy) > nearbyTileRangeSq)
+                    continue;
+
+                ushort maskedId = (ushort)(npc.Id & 0x7FFF);
+                if (world.TryGetWalkerById(maskedId, out var existing) && ReferenceEquals(existing.ScopeEntry, npc))
+                {
+                    if (existing.Status == GameControlStatus.Ready &&
+                        (existing.Hidden || !world.IsObjectVisibleInSnapshot(existing)))
+                    {
+                        world.ActivateObjectForRendering(
+                            existing,
+                            forceFullVisibilityRebuild: true);
+                    }
+
+                    continue;
+                }
+
+                QueueNpcSpawn(npc, world);
+                queued++;
+            }
+
+            if (queued > 0)
+            {
+                _logger.LogDebug("Queued {Count} nearby scoped NPC/monster spawns after local damage packet.", queued);
+                PumpNpcSpawnQueue(world, 32);
             }
         }
 
         /// <summary>
-        /// Retrieves and clears pending NPC and monster spawns.
+        /// A superseded map load may have read the same players already. Import from
+        /// live scope without consuming entries needed by the replacement world.
         /// </summary>
-        internal static List<NpcScopeObject> TakePendingNpcsMonsters()
+        internal static List<PlayerScopeObject> SnapshotPendingPlayers(ushort mapId)
         {
-            lock (_pendingNpcsMonsters)
+            var result = new List<PlayerScopeObject>();
+            var handler = _activeInstance;
+            if (handler == null || handler._characterState.MapId != mapId)
+                return result;
+
+            foreach (var entry in handler._scopeManager.GetScopeItems(ScopeObjectType.Player))
             {
-                var copy = _pendingNpcsMonsters.ToList();
-                _pendingNpcsMonsters.Clear();
-                return copy;
+                if (entry is PlayerScopeObject player && IsCurrentPlayer(mapId, player))
+                    result.Add(player);
             }
+            return result;
+        }
+
+        internal static bool IsCurrentPlayer(ushort mapId, PlayerScopeObject player)
+        {
+            var handler = _activeInstance;
+            return handler != null && player.MapId == mapId &&
+                   handler._characterState.MapId == mapId && player.Id != handler._characterState.Id &&
+                   ReferenceEquals(handler._scopeManager.GetScopeObjectByMaskedId(player.Id), player);
+        }
+
+        internal static void EnqueuePendingNpcsMonsters(WalkableWorldControl world)
+        {
+            var handler = _activeInstance;
+            if (handler == null || handler._characterState.MapId != world.MapId)
+                return;
+
+            foreach (var entry in handler._scopeManager.GetScopeItems(ScopeObjectType.Npc))
+            {
+                if (entry is NpcScopeObject npc && !ReferenceEquals(world.FindWalkerById(npc.Id)?.ScopeEntry, npc))
+                    handler.QueueNpcSpawn(npc, world);
+            }
+        }
+
+        // Import and normal packet handling can finish in either order. The first
+        // publication wins for one descriptor. A new descriptor replaces a stale actor.
+        internal static bool TryPublishWalker(WalkableWorldControl world, WalkerObject walker)
+        {
+            var entry = walker.ScopeEntry;
+            if (walker.Status != GameControlStatus.Ready || !IsSpawnTargetWorldValid(world, entry.MapId) ||
+                !ReferenceEquals(_activeInstance?._scopeManager.GetScopeObjectByMaskedId(entry.Id), entry))
+                return false;
+
+            if (world.TryGetWalkerById(entry.Id, out var existing) &&
+                (ReferenceEquals(world.Walker, existing) || ReferenceEquals(existing.ScopeEntry, entry)))
+                return false;
+
+            // Movement may have arrived after Load() began, before a walker existed.
+            walker.Location = new Vector2(entry.PositionX, entry.PositionY);
+            walker.SnapToTerrainHeight(updateCamera: false);
+            if (walker.Hidden)
+                walker.PrepareRenderResourcesForFirstFrame();
+            if (existing != null)
+                WorldMutationQueue.RemoveAndDispose(world, existing);
+            world.Objects.Add(walker);
+            return true;
         }
 
         // ───────────────────── Packet Handlers ──────────────────────
@@ -191,117 +268,289 @@ namespace Client.Main.Networking.PacketHandling.Handlers
 
         private void ParseAndAddCharactersToScope(Memory<byte> packet)
         {
-            var scope = new AddCharactersToScopeRef(packet.Span);
-
-            for (int i = 0; i < scope.CharacterCount; i++)
+            // Each parser validates its complete layout before publishing. Preserve the
+            // legacy-first order when both layouts could match a single packet.
+            if (!TryParseLegacyCharactersScopePacket(packet) && !TryParseExtendedCharacterScopePacket(packet))
             {
-                var c = scope[i];
-                ushort raw = c.Id;
-                ushort masked = (ushort)(raw & 0x7FFF);
-                var cls = ClassFromAppearance(c.Appearance);
-
-                // Capture any active effects from the packet
-                if (c.EffectCount > 0)
-                {
-                    for (int e = 0; e < c.EffectCount; e++)
-                    {
-                        byte effectId = c[e].Id;
-                        _characterState.ActivateBuff(effectId, raw);
-                        ElfBuffEffectManager.Instance?.HandleBuff(effectId, raw, true);
-                    }
-                }
-
-                // Always update the manager, even for the local player
-                _scopeManager.AddOrUpdatePlayerInScope(masked, raw, c.CurrentPositionX, c.CurrentPositionY, c.Name);
-
-                // Spawn remote players immediately if the world is ready,
-                // otherwise buffer for later
-                if (MuGame.Instance.ActiveScene?.World is WalkableWorldControl w
-                    && w.Status == GameControlStatus.Ready)
-                {
-                    if (masked != _characterState.Id) // Don't spawn self as a remote player
-                    {
-                        SpawnRemotePlayerIntoWorld(w, masked, raw, c.CurrentPositionX, c.CurrentPositionY, c.Name, cls, c.Appearance.ToArray());
-                    }
-                }
-                else if (masked != _characterState.Id)
-                {
-                    lock (_pendingPlayers)
-                    {
-                        if (!_pendingPlayers.Any(p => p.Id == masked))
-                        {
-                            _pendingPlayers.Add(new PlayerScopeObject(masked, raw, c.CurrentPositionX, c.CurrentPositionY, c.Name, cls, c.Appearance.ToArray()));
-                        }
-                    }
-                }
+                _logger.LogWarning("Failed to parse AddCharacterToScope packet (0x12). Length={Length}", packet.Length);
             }
         }
 
-        private static CharacterClassNumber ClassFromAppearance(ReadOnlySpan<byte> app)
+        private bool TryParseLegacyCharactersScopePacket(Memory<byte> packet)
+        {
+            try
+            {
+                if (!IsLikelyLegacyCharactersScopePacket(packet.Span))
+                {
+                    return false;
+                }
+
+                var scope = new AddCharactersToScopeRef(packet.Span);
+
+                for (int i = 0; i < scope.CharacterCount; i++)
+                {
+                    var c = scope[i];
+                    ushort raw = c.Id;
+
+                    if (c.EffectCount > 0)
+                    {
+                        for (int e = 0; e < c.EffectCount; e++)
+                        {
+                            byte effectId = c[e].Id;
+                            _characterState.ActivateBuff(effectId, raw);
+                            ElfBuffEffectManager.Instance?.HandleBuff(effectId, raw, true);
+                        }
+                    }
+
+                    UpsertAndSpawnRemotePlayer(
+                        raw,
+                        c.CurrentPositionX,
+                        c.CurrentPositionY,
+                        c.Name,
+                        ClassFromStandardAppearance(c.Appearance),
+                        c.Appearance);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Legacy AddCharactersToScope parse failed.");
+                return false;
+            }
+        }
+
+        private bool TryParseExtendedCharacterScopePacket(Memory<byte> packet)
+        {
+            try
+            {
+                if (!TryParseExtendedPacketMetadata(packet.Span, out byte serverClassValue, out int effectCount))
+                {
+                    return false;
+                }
+
+                var character = new AddCharacterToScopeExtended(packet);
+                ushort raw = character.Id;
+                var appearanceAndEffects = character.AppearanceAndEffects;
+                var appearance = appearanceAndEffects.Slice(2, 25);
+
+                for (int i = 0; i < effectCount; i++)
+                {
+                    byte effectId = appearanceAndEffects[28 + i];
+                    _characterState.ActivateBuff(effectId, raw);
+                    ElfBuffEffectManager.Instance?.HandleBuff(effectId, raw, true);
+                }
+
+                UpsertAndSpawnRemotePlayer(
+                    raw,
+                    character.CurrentPositionX,
+                    character.CurrentPositionY,
+                    character.Name,
+                    MapClassValueToEnum(serverClassValue),
+                    appearance);
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Extended AddCharacterToScope parse failed.");
+                return false;
+            }
+        }
+
+        private void UpsertAndSpawnRemotePlayer(
+            ushort rawId,
+            byte x,
+            byte y,
+            string name,
+            CharacterClassNumber cls,
+            ReadOnlySpan<byte> appearance)
+        {
+            ushort maskedId = (ushort)(rawId & 0x7FFF);
+
+            var player = _scopeManager.AddOrUpdatePlayerInScope(
+                maskedId, rawId, x, y, name, cls, appearance.ToArray());
+            if (player == null || maskedId == _characterState.Id)
+                return;
+
+            // Both the immediate spawn and the loading screen use the same descriptor.
+            if (MuGame.Instance?.ActiveScene?.World is WalkableWorldControl w
+                && w.Status == GameControlStatus.Ready
+                && w.MapId == player.MapId)
+            {
+                _playerSpawnQueue.Enqueue(new PlayerSpawnRequest(w, player));
+                TryStartPlayerSpawnWorker();
+            }
+        }
+
+        private static CharacterClassNumber ClassFromStandardAppearance(ReadOnlySpan<byte> app)
         {
             if (app.Length == 0) return CharacterClassNumber.DarkWizard;
-            int raw = (app[0] >> 3) & 0b1_1111;
-            return raw switch
-            {
-                0 or 2 or 3 or 4 or 6 or 7 or 8 or 10 or 11 or 12 or 13 or
-                16 or 17 or 20 or 22 or 23 or 24 or 25 => (CharacterClassNumber)raw,
-                _ => CharacterClassNumber.DarkWizard
-            };
+            return MapClassValueToEnum((app[0] >> 3) & 0b1_1111);
         }
 
-        private void SpawnRemotePlayerIntoWorld(
-                WalkableWorldControl world,
-                ushort maskedId,
-                ushort rawId,
-                byte x,
-                byte y,
-                string name,
-                CharacterClassNumber cls,
-                ReadOnlyMemory<byte> appearanceData)
+        private static bool IsLikelyLegacyCharactersScopePacket(ReadOnlySpan<byte> packet)
         {
-            _logger.LogDebug($"[Spawn] Received request for {name} ({maskedId:X4}).");
-
-            // Process player spawning asynchronously without blocking
-            _ = Task.Run(async () =>
+            if (packet.Length < 5)
             {
-                try
+                return false;
+            }
+
+            int characterCount = packet[4];
+            int offset = 5;
+            for (int i = 0; i < characterCount; i++)
+            {
+                if (offset + 36 > packet.Length)
                 {
-                    await ProcessPlayerSpawnAsync(world, maskedId, rawId, x, y, name, cls, appearanceData);
+                    return false;
                 }
-                catch (Exception ex)
+
+                if (!IsLikelyLegacyCharacterName(packet.Slice(offset + 22, 10)))
                 {
-                    _logger.LogError(ex, $"[Spawn] Error processing player spawn for {name} ({maskedId:X4}).");
+                    return false;
                 }
-            });
+
+                int effectCount = packet[offset + 35];
+                offset += 36 + effectCount;
+                if (offset > packet.Length)
+                {
+                    return false;
+                }
+            }
+
+            return offset == packet.Length;
         }
 
-        private async Task ProcessPlayerSpawnAsync(
-                WalkableWorldControl world,
-                ushort maskedId,
-                ushort rawId,
-                byte x,
-                byte y,
-                string name,
-                CharacterClassNumber cls,
-                ReadOnlyMemory<byte> appearanceData)
+        private static bool IsLikelyLegacyCharacterName(ReadOnlySpan<byte> rawNameBytes)
         {
-            _logger.LogDebug($"[Spawn] Starting creation for {name} ({maskedId:X4}).");
+            bool seenNonZeroByte = false;
+            bool foundTerminator = false;
 
-            if (MuGame.Instance.ActiveScene?.World != world || world.Status != GameControlStatus.Ready)
+            for (int i = 0; i < rawNameBytes.Length; i++)
             {
-                _logger.LogWarning($"[Spawn] World changed or not ready. Aborting spawn for {name}.");
+                byte b = rawNameBytes[i];
+                if (b == 0)
+                {
+                    foundTerminator = true;
+                    continue;
+                }
+
+                if (foundTerminator)
+                {
+                    return false;
+                }
+
+                if (b < 0x20 || b == 0x7F)
+                {
+                    return false;
+                }
+
+                seenNonZeroByte = true;
+            }
+
+            return seenNonZeroByte;
+        }
+
+        private static bool TryParseExtendedPacketMetadata(ReadOnlySpan<byte> packet, out byte serverClassValue, out int effectCount)
+        {
+            serverClassValue = 0;
+            effectCount = 0;
+
+            if (packet.Length < 54)
+            {
+                return false;
+            }
+
+            var appearanceAndEffects = packet[26..];
+            if (appearanceAndEffects.Length < 28)
+            {
+                return false;
+            }
+
+            byte flags = appearanceAndEffects[1];
+            if ((flags & 0xC0) != 0)
+            {
+                return false;
+            }
+
+            serverClassValue = appearanceAndEffects[0];
+            if (!IsKnownServerClassValue(serverClassValue))
+            {
+                return false;
+            }
+
+            effectCount = appearanceAndEffects[27];
+            return appearanceAndEffects.Length == 28 + effectCount;
+        }
+
+        private static CharacterClassNumber MapClassValueToEnum(int value)
+        {
+            return IsKnownServerClassValue(value)
+                ? (CharacterClassNumber)value
+                : CharacterClassNumber.DarkWizard;
+        }
+
+        private static bool IsKnownServerClassValue(int value)
+        {
+            return value is 0 or 2 or 3 or 4 or 6 or 7 or 8 or 10 or 11 or 12 or 13 or
+                16 or 17 or 20 or 22 or 23 or 24 or 25;
+        }
+
+        private void TryStartPlayerSpawnWorker()
+        {
+            if (Interlocked.CompareExchange(ref _playerSpawnWorkerRunning, 1, 0) != 0)
+                return;
+
+            _ = ProcessPlayerSpawnQueueAsync();
+        }
+
+        private async Task ProcessPlayerSpawnQueueAsync()
+        {
+            try
+            {
+                while (_playerSpawnQueue.TryDequeue(out var request))
+                {
+                    try
+                    {
+                        await ProcessPlayerSpawnAsync(request.World, request.Player);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "[Spawn] Error processing player spawn for {Name} ({MaskedId:X4}).", request.Player.Name, request.Player.Id);
+                    }
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _playerSpawnWorkerRunning, 0);
+                if (!_playerSpawnQueue.IsEmpty)
+                    TryStartPlayerSpawnWorker();
+            }
+        }
+
+        private async Task ProcessPlayerSpawnAsync(WalkableWorldControl world, PlayerScopeObject player)
+        {
+            ushort maskedId = player.Id;
+            string name = player.Name;
+            _logger.LogDebug("[Spawn] Starting creation for {Name} ({MaskedId:X4}).", name, maskedId);
+
+            if (MuGame.Instance?.ActiveScene?.World != world || world.Status != GameControlStatus.Ready ||
+                !IsCurrentPlayer(world.MapId, player))
+            {
+                _logger.LogWarning("[Spawn] World changed or not ready. Aborting spawn for {Name}.", name);
                 return;
             }
 
-            var p = new PlayerObject(new AppearanceData(appearanceData))
+            var p = new PlayerObject(new AppearanceData(player.AppearanceData))
             {
                 NetworkId = maskedId,
-                CharacterClass = cls,
+                ScopeEntry = player,
+                CharacterClass = player.Class,
                 Name = name,
-                Location = new Vector2(x, y),
+                Location = new Vector2(player.PositionX, player.PositionY),
                 World = world
             };
-            _logger.LogDebug($"[Spawn] PlayerObject created for {name}.");
+            _logger.LogDebug("[Spawn] PlayerObject created for {Name}.", name);
 
             var preloadTask = p.PreloadAppearanceModelsAsync();
 
@@ -310,11 +559,11 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             {
                 var loadTask = p.Load();
                 await Task.WhenAll(preloadTask, loadTask);
-                _logger.LogDebug($"[Spawn] Assets preloaded and Load() completed for {name}.");
+                _logger.LogDebug("[Spawn] Assets preloaded and Load() completed for {Name}.", name);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"[Spawn] Error loading assets for {name} ({maskedId:X4}).");
+                _logger.LogError(ex, "[Spawn] Error loading assets for {Name} ({MaskedId:X4}).", name, maskedId);
                 MuGame.ScheduleOnMainThread(() => p.Dispose());
                 return;
             }
@@ -323,66 +572,125 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             MuGame.ScheduleOnMainThread(() =>
             {
                 // Double-check world is still valid
-                if (MuGame.Instance.ActiveScene?.World != world || world.Status != GameControlStatus.Ready)
+                if (MuGame.Instance?.ActiveScene?.World != world || world.Status != GameControlStatus.Ready ||
+                    !IsCurrentPlayer(world.MapId, player))
                 {
-                    _logger.LogWarning($"[Spawn] World changed or not ready during spawn. Aborting spawn for {name}.");
+                    _logger.LogWarning("[Spawn] World changed or not ready during spawn. Aborting spawn for {Name}.", name);
                     p.Dispose();
                     return;
                 }
 
-                if (world.WalkerObjectsById.TryGetValue(maskedId, out WalkerObject existingWalker))
+                if (!TryPublishWalker(world, p))
                 {
-                    _logger.LogWarning($"[Spawn] Stale object for {name} found. Removing before adding new.");
-                    world.Objects.Remove(existingWalker);
-                    existingWalker.Dispose();
-                }
-
-                if (world.FindPlayerById(maskedId) != null)
-                {
-                    _logger.LogWarning($"[Spawn] PlayerObject for {name} already exists. Aborting.");
                     p.Dispose();
                     return;
                 }
-
-                world.Objects.Add(p);
-                _logger.LogDebug($"[Spawn] Added {name} to world.Objects.");
 
                 ElfBuffEffectManager.Instance?.EnsureBuffsForPlayer(maskedId);
 
-                // Set final position
-                if (p.World != null && p.World.Terrain != null)
-                {
-                    p.MoveTargetPosition = p.TargetPosition;
-                    p.Position = p.TargetPosition;
-                }
-                else
-                {
-                    float worldX = p.Location.X * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
-                    float worldY = p.Location.Y * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
-                    p.MoveTargetPosition = new Vector3(worldX, worldY, 0);
-                    p.Position = p.MoveTargetPosition;
-                }
-                _logger.LogInformation($"[Spawn] Successfully spawned {name} ({maskedId:X4}) into world.");
+                if ((player.RawId & 0x8000) != 0)
+                    CharacterSpawnEffect.Start(p);
+
+                _logger.LogDebug("[Spawn] Successfully spawned {Name} ({MaskedId:X4}) into world.", name, maskedId);
             });
         }
 
         [PacketHandler(0x13, PacketRouter.NoSubCode)] // AddNpcToScope
         public Task HandleAddNpcToScopeAsync(Memory<byte> packet)
         {
-            ParseAndQueueNpcSpawns(packet.ToArray());
+            ParseAndQueueNpcSpawns(packet);
             return Task.CompletedTask;
         }
 
-        [PacketHandler(0x16, PacketRouter.NoSubCode)] // AddMonstersToScope
-        public Task HandleAddMonstersToScopeAsync(Memory<byte> packet)
+        /// <summary>Summoned monsters and transformed players spawned through the NPC queue: masked id → shown name.</summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<ushort, (string Name, bool IsPlayer)> _monsterNameOverrides = new();
+
+        /// <summary>
+        /// AddSummonedMonstersToScope (C2 0x1F): monsters summoned by players (Elf / Summoner skills).
+        /// Shown like normal monsters with the owner in the name (ReceiveCreateSummonViewport, GlobalText 485).
+        /// </summary>
+        [PacketHandler(0x1F, PacketRouter.NoSubCode)]
+        public Task HandleAddSummonedMonstersToScopeAsync(Memory<byte> packet)
         {
-            ParseAndQueueNpcSpawns(packet.ToArray());
+            var span = packet.Span;
+            if (span.Length < 5) return Task.CompletedTask;
+            int count = span[4];
+            int offset = 5;
+            for (int i = 0; i < count && offset + 20 <= span.Length; i++)
+            {
+                var entry = span[offset..];
+                ushort rawId = (ushort)((entry[0] << 8) | entry[1]);
+                ushort type = (ushort)((entry[2] << 8) | entry[3]);
+                byte x = entry[4], y = entry[5];
+                byte direction = (byte)((entry[8] >> 4) & 0x0F);
+                string owner = ReadFixedString(entry.Slice(9, 10));
+                int effects = entry[19];
+                if (entry.Length < 20 + effects)
+                {
+                    _logger.LogWarning("Summoned monster scope packet has truncated effects at index {Index}.", i);
+                    break;
+                }
+                offset += 20 + effects;
+
+                ushort maskedId = (ushort)(rawId & 0x7FFF);
+                string monster = NpcDatabase.GetNpcName(type);
+                string name = string.IsNullOrEmpty(owner) ? monster : $"{monster} ({owner})";
+                _monsterNameOverrides[maskedId] = (name, false);
+                QueueNpcSpawn(_scopeManager.AddOrUpdateNpcInScope(
+                    maskedId, rawId, x, y, type, name, isSummoned: true, direction: (byte)MapServerDirection(direction)));
+            }
+
             return Task.CompletedTask;
         }
 
-        private void ParseAndQueueNpcSpawns(byte[] packetData)
+        /// <summary>
+        /// AddTransformedCharactersToScope (C2 0x45): players wearing a transformation ring. The client shows the
+        /// monster given by Skin with the character name (ReceiveCreateTransformViewport: CreateMonster + KIND_PLAYER).
+        /// </summary>
+        [PacketHandler(0x45, PacketRouter.NoSubCode)]
+        public Task HandleAddTransformedCharactersToScopeAsync(Memory<byte> packet)
         {
-            Memory<byte> packet = packetData;
+            var span = packet.Span;
+            if (span.Length < 5) return Task.CompletedTask;
+            int count = span[4];
+            int offset = 5;
+            for (int i = 0; i < count && offset + 38 <= span.Length; i++)
+            {
+                var entry = span[offset..];
+                ushort rawId = (ushort)((entry[0] << 8) | entry[1]);
+                byte x = entry[2], y = entry[3];
+                ushort skin = (ushort)((entry[4] << 8) | entry[5]);
+                string name = ReadFixedString(entry.Slice(6, 10));
+                byte direction = (byte)((entry[18] >> 4) & 0x0F);
+                int effects = entry[37];
+                if (entry.Length < 38 + effects)
+                {
+                    _logger.LogWarning("Transformed character scope packet has truncated effects at index {Index}.", i);
+                    break;
+                }
+                offset += 38 + effects;
+
+                ushort maskedId = (ushort)(rawId & 0x7FFF);
+                if (maskedId == _characterState.Id)
+                    continue; // the hero keeps its own player model
+
+                _monsterNameOverrides[maskedId] = (name, true);
+                QueueNpcSpawn(_scopeManager.AddOrUpdateNpcInScope(
+                    maskedId, rawId, x, y, skin, name, direction: (byte)MapServerDirection(direction)));
+                _logger.LogDebug("Transformed player {Name} ({Id:X4}) shown as monster {Skin}.", name, maskedId, skin);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private static string ReadFixedString(ReadOnlySpan<byte> data)
+        {
+            int end = data.IndexOf((byte)0);
+            return System.Text.Encoding.UTF8.GetString(end < 0 ? data : data[..end]);
+        }
+
+        private void ParseAndQueueNpcSpawns(Memory<byte> packet)
+        {
             int npcCount = 0, firstOffset = 0, dataSize = 0;
             Func<Memory<byte>, (ushort id, ushort type, byte x, byte y, byte direction)> readNpc = null!;
 
@@ -393,7 +701,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     npcCount = s6.NpcCount;
                     firstOffset = 5;
                     dataSize = AddNpcsToScope.NpcData.Length;
-                    readNpc = m => { var d = new AddNpcsToScope.NpcData(m); return (d.Id, d.TypeNumber, d.CurrentPositionX, d.CurrentPositionY, d.Rotation); };
+                    readNpc = m => { var d = new AddNpcsToScope.NpcData(m); return (d.Id, (ushort)(d.TypeNumber & 0x03FF), d.CurrentPositionX, d.CurrentPositionY, d.Rotation); };
                     break;
                 case TargetProtocolVersion.Version097:
                     var v97 = new AddNpcsToScope095(packet);
@@ -414,10 +722,9 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     return;
             }
 
-            _logger.LogInformation("ScopeHandler: AddNpcToScope received {Count} objects.", npcCount);
+            _logger.LogDebug("ScopeHandler: AddNpcToScope received {Count} objects.", npcCount);
 
             int currentPacketOffset = firstOffset;
-            ushort currentMapId = _characterState.MapId;
 
             for (int i = 0; i < npcCount; i++)
             {
@@ -427,17 +734,33 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     break;
                 }
 
+                // Season 6 appends EffectCount bytes to each fixed NPC record.
+                // They must be skipped even though scope buff application is separate.
+                int extraEffects = _targetVersion == TargetProtocolVersion.Season6
+                    ? packet.Span[currentPacketOffset + dataSize - 1]
+                    : 0;
+                if (currentPacketOffset + dataSize + extraEffects > packet.Length)
+                {
+                    _logger.LogWarning("ScopeHandler: Packet too short for NPC effects at index {Index}.", i);
+                    break;
+                }
+
                 var (rawId, type, x, y, direction) = readNpc(packet.Slice(currentPacketOffset));
-                currentPacketOffset += dataSize;
+                currentPacketOffset += dataSize + extraEffects;
 
                 ushort maskedId = (ushort)(rawId & 0x7FFF);
                 string name = NpcDatabase.GetNpcName(type);
 
-                _scopeManager.AddOrUpdateNpcInScope(maskedId, rawId, x, y, type, name);
-
-                _npcSpawnQueue.Enqueue(new NpcSpawnRequest(maskedId, rawId, x, y, direction, type, name, currentMapId));
+                _monsterNameOverrides.TryRemove(maskedId, out _);
+                QueueNpcSpawn(_scopeManager.AddOrUpdateNpcInScope(
+                    maskedId, rawId, x, y, type, name, direction: (byte)MapServerDirection(direction)));
             }
         }
+
+        internal static int PendingNpcSpawnWorkCount =>
+            _npcSpawnQueue.Count + Math.Max(0, Volatile.Read(ref _npcSpawnsInFlight));
+
+        internal static bool HasPendingNpcSpawnWork => PendingNpcSpawnWorkCount > 0;
 
         internal static void PumpNpcSpawnQueue(WalkableWorldControl world, int maxPerFrame = MaxNpcSpawnsPerFrame)
         {
@@ -447,7 +770,17 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             }
 
             var handler = _activeInstance;
-            if (handler == null || _npcSpawnQueue.IsEmpty)
+            if (handler == null || world.MapId != handler._characterState.MapId)
+            {
+                return;
+            }
+
+            // Reconciliation is internally throttled and per-world spawn tracking
+            // prevents duplicates even while other NPCs are still loading. Running it here
+            // avoids starving a missing stationary NPC behind unrelated spawn work.
+            handler.ReconcileMissingScopedNpcs(world);
+
+            if (_npcSpawnQueue.IsEmpty)
             {
                 return;
             }
@@ -457,183 +790,245 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 && Volatile.Read(ref _npcSpawnsInFlight) < MaxConcurrentNpcSpawns
                 && _npcSpawnQueue.TryDequeue(out var request))
             {
-                if (request.MapId != handler._characterState.MapId)
+                if (world.WorldInstanceId != request.WorldId ||
+                    !ReferenceEquals(handler._scopeManager.GetScopeObjectByMaskedId(request.Npc.Id), request.Npc))
                 {
-                    handler._logger.LogDebug("Discarding queued NPC/Monster spawn {SpawnId:X4} for map {RequestMap} after map changed to {CurrentMap}.", request.MaskedId, request.MapId, handler._characterState.MapId);
+                    _scheduledNpcSpawns.TryRemove(request, out _);
                     continue;
                 }
 
                 startedThisFrame++;
-                handler.StartNpcSpawn(request);
+                _ = handler.StartNpcSpawnAsync(request, world);
             }
         }
 
-        private void StartNpcSpawn(NpcSpawnRequest request)
+        private void ReconcileMissingScopedNpcs(WalkableWorldControl world)
         {
-            if (request.MapId != _characterState.MapId)
+            long now = Environment.TickCount64;
+            long next = Volatile.Read(ref _nextNpcScopeReconcileTick);
+            if (now < next)
+                return;
+
+            if (Interlocked.CompareExchange(
+                    ref _nextNpcScopeReconcileTick,
+                    now + NpcScopeReconcileIntervalMs,
+                    next) != next)
             {
-                _logger.LogDebug("Skipping queued NPC/Monster spawn {SpawnId:X4} for stale map {RequestMap} (current: {CurrentMap}).", request.MaskedId, request.MapId, _characterState.MapId);
                 return;
             }
 
-            Interlocked.Increment(ref _npcSpawnsInFlight);
-
-            _ = ProcessNpcSpawnAsync(request).ContinueWith(t =>
+            int queued = 0;
+            foreach (var scopeObject in _scopeManager.GetScopeItems(ScopeObjectType.Npc))
             {
-                if (t.IsFaulted && t.Exception != null)
+                if (scopeObject is not NpcScopeObject npc)
+                    continue;
+
+                ushort maskedId = (ushort)(npc.Id & 0x7FFF);
+                if (world.TryGetWalkerById(maskedId, out WalkerObject existing) &&
+                    ReferenceEquals(existing.ScopeEntry, npc))
                 {
-                    _logger.LogError(t.Exception, "ScopeHandler: Error processing NPC/Monster spawn {SpawnId:X4}.", request.MaskedId);
-                }
+                    bool readyExisting =
+                        ReferenceEquals(existing.World, world) &&
+                        existing.Status == GameControlStatus.Ready &&
+                        world.Objects.Contains(existing);
 
-                Interlocked.Decrement(ref _npcSpawnsInFlight);
-            }, global::System.Threading.Tasks.TaskScheduler.Default);
-        }
-
-        private Task ProcessNpcSpawnAsync(NpcSpawnRequest request)
-        {
-            if (request.MapId != _characterState.MapId)
-            {
-                _logger.LogDebug("Dropping NPC/Monster spawn {SpawnId:X4} queued for map {RequestMap} after map changed to {CurrentMap}.", request.MaskedId, request.MapId, _characterState.MapId);
-                return Task.CompletedTask;
-            }
-
-            return ProcessNpcSpawnAsync(request.MaskedId, request.RawId, request.X, request.Y, request.Direction, request.Type, request.Name);
-        }
-
-        private async Task ProcessNpcSpawnAsync(ushort maskedId, ushort rawId, byte x, byte y, byte direction, ushort type, string name)
-        {
-            if (MuGame.Instance.ActiveScene?.World is not WalkableWorldControl worldRef || worldRef.Status != GameControlStatus.Ready)
-            {
-                lock (_pendingNpcsMonsters)
-                {
-                    if (!_pendingNpcsMonsters.Any(p => p.Id == maskedId))
+                    if (readyExisting)
                     {
-                        _pendingNpcsMonsters.Add(new NpcScopeObject(maskedId, rawId, x, y, type, name) { Direction = (byte)MapServerDirection(direction) });
+                        if (existing.Hidden || !world.IsObjectVisibleInSnapshot(existing))
+                        {
+                            world.ActivateObjectForRendering(
+                                existing,
+                                forceFullVisibilityRebuild: true);
+                        }
+
+                        // An idle walker that is not on the server's tile missed a walk: walk it there.
+                        if (!existing.IsMoving && !existing.MovementIntent && existing.IsAlive())
+                        {
+                            var scopeTile = new Vector2(npc.PositionX, npc.PositionY);
+                            float drift = MathF.Max(MathF.Abs((int)existing.Location.X - scopeTile.X),
+                                MathF.Abs((int)existing.Location.Y - scopeTile.Y));
+                            if (drift > 1f)
+                                existing.MoveFromServerWalk(scopeTile);
+                        }
+
+                        continue;
                     }
+
+                    bool initializationStillPending =
+                        ReferenceEquals(existing.World, world) &&
+                        existing.Status is GameControlStatus.NonInitialized or GameControlStatus.Initializing &&
+                        world.IsObjectInitializationPending(existing);
+
+                    if (initializationStillPending)
+                        continue;
+
+                    world.RemoveObject(existing);
+                    if (existing.Status != GameControlStatus.Disposed)
+                        existing.Dispose();
                 }
-                return;
+
+                QueueNpcSpawn(npc, world);
+                queued++;
             }
+
+            if (queued > 0)
+            {
+                _logger.LogInformation(
+                    "Reconciled {Count} scoped NPC/monster entries missing from the ready world.",
+                    queued);
+            }
+        }
+
+        private static bool IsSpawnTargetWorldValid(WalkableWorldControl world, ushort mapId)
+        {
+            return world != null &&
+                   world.Status == GameControlStatus.Ready &&
+                   world.MapId == mapId &&
+                   ReferenceEquals(world.Scene?.World, world);
+        }
+
+        private async Task StartNpcSpawnAsync(NpcSpawnRequest request, WalkableWorldControl world)
+        {
+            Interlocked.Increment(ref _npcSpawnsInFlight);
+            try
+            {
+                await ProcessNpcSpawnAsync(request.Npc, world).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "ScopeHandler: Error processing NPC/Monster spawn {SpawnId:X4}.", request.Npc.Id);
+            }
+            finally
+            {
+                _scheduledNpcSpawns.TryRemove(request, out _);
+                Interlocked.Decrement(ref _npcSpawnsInFlight);
+            }
+        }
+
+        private async Task ProcessNpcSpawnAsync(NpcScopeObject npc, WalkableWorldControl worldRef)
+        {
+            ushort maskedId = npc.Id;
+            ushort rawId = npc.RawId;
+            ushort type = npc.TypeNumber;
+            ushort mapId = npc.MapId;
+            if (!IsSpawnTargetWorldValid(worldRef, mapId) ||
+                !ReferenceEquals(_scopeManager.GetScopeObjectByMaskedId(maskedId), npc))
+                return;
 
             if (!NpcDatabase.TryGetNpcType(type, out var npcClassType))
             {
-                _logger.LogWarning($"ScopeHandler: NPC type not found in NpcDatabase for TypeID {type}.");
+                _logger.LogWarning("ScopeHandler: NPC type not found in NpcDatabase for TypeID {TypeId}.", type);
                 return;
             }
 
             if (!(Activator.CreateInstance(npcClassType) is WalkerObject obj))
             {
-                _logger.LogWarning($"ScopeHandler: Could not create instance of NPC type {npcClassType} for TypeID {type}.");
+                _logger.LogWarning("ScopeHandler: Could not create instance of NPC type {NpcClassType} for TypeID {TypeId}.", npcClassType, type);
                 return;
             }
 
             // Configure the object's properties
             obj.NetworkId = maskedId;
-            obj.Location = new Vector2(x, y);
-            obj.Direction = MapServerDirection(direction);
+            obj.ScopeEntry = npc;
+            if (obj is MonsterObject summoned)
+                summoned.IsSummoned = npc.IsSummoned;
+            if (obj is MonsterObject named && _monsterNameOverrides.TryGetValue(maskedId, out var nameOverride))
+            {
+                named.DisplayNameOverride = nameOverride.Name;
+                named.IsTransformedPlayer = nameOverride.IsPlayer;
+            }
+            obj.Location = new Vector2(npc.PositionX, npc.PositionY);
+            obj.Direction = (Client.Main.Models.Direction)npc.Direction;
             obj.World = worldRef;
+            obj.Hidden = true;
 
             // Load assets in background
             try
             {
                 await obj.Load();
-                if (obj is ModelObject modelObj)
-                {
-                    // Skip preloading to avoid blocking
-                }
+                await obj.PrepareGpuTexturesForFirstFrameAsync().ConfigureAwait(false);
 
                 if (obj.Status != GameControlStatus.Ready)
                 {
-                    _logger.LogWarning($"ScopeHandler: NPC/Monster {maskedId} ({obj.GetType().Name}) loaded but status is {obj.Status}.");
+                    throw new InvalidOperationException(
+                        $"NPC/Monster {maskedId:X4} ({obj.GetType().Name}) finished Load() with status {obj.Status}.");
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"ScopeHandler: Error loading NPC/Monster {maskedId} ({obj.GetType().Name}).");
+                _logger.LogError(ex, "ScopeHandler: Error loading NPC/Monster {MaskedId:X4} ({WalkerType}).", maskedId, obj.GetType().Name);
                 MuGame.ScheduleOnMainThread(() => obj.Dispose());
                 return;
             }
 
-            // Add to world on main thread
-            MuGame.ScheduleOnMainThread(() =>
+            if (!ReferenceEquals(_scopeManager.GetScopeObjectByMaskedId(maskedId), npc))
             {
-                // Double-check world is still valid and object doesn't already exist
-                if (MuGame.Instance.ActiveScene?.World != worldRef || worldRef.Status != GameControlStatus.Ready)
-                {
-                    obj.Dispose();
-                    return;
-                }
-
-                // Check and remove stale objects quickly
-                if (worldRef.WalkerObjectsById.TryGetValue(maskedId, out WalkerObject existingWalker))
-                {
-                    _logger.LogWarning($"ScopeHandler: Stale/Duplicate NPC/Monster ID {maskedId:X4} ({existingWalker.GetType().Name}) found in WalkerObjectsById. Removing it before adding new {name} (Type: {type}).");
-
-                    existingWalker.Dispose();
-                    worldRef.Objects.Remove(existingWalker);
-                }
-
-                // Quick check for duplicates using cached walkers
-                if (worldRef.FindWalkerById(maskedId) != null)
-                {
-                    obj.Dispose();
-                    return;
-                }
-
-                worldRef.Objects.Add(obj);
-
-                // Set final position
-                if (obj.World?.Terrain != null)
-                {
-                    obj.MoveTargetPosition = obj.TargetPosition;
-                    obj.Position = obj.TargetPosition;
-                }
-                else
-                {
-                    _logger.LogError($"ScopeHandler: obj.World or obj.World.Terrain is null for NPC/Monster {maskedId} ({obj.GetType().Name}) AFTER loading and adding. This indicates a problem.");
-                    float worldX = obj.Location.X * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
-                    float worldY = obj.Location.Y * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
-                    obj.MoveTargetPosition = new Vector3(worldX, worldY, 0);
-                    obj.Position = obj.MoveTargetPosition;
-                }
-
-                // Play Appear animation for monsters that have MonsterActionType.Appear mapped
-                if (obj is MonsterObject monster && obj is ModelObject modelObj)
-                {
-                    // Check if monster has Appear animation available
-                    if (modelObj.Model?.Actions != null &&
-                        (int)MonsterActionType.Appear < modelObj.Model.Actions.Length &&
-                        modelObj.Model.Actions[(int)MonsterActionType.Appear] != null)
-                    {
-                        // Play MonsterActionType.Appear animation for dramatic spawn effect
-                        monster.PlayAction((ushort)MonsterActionType.Appear);
-                    }
-                }
-            });
-        }
-
-        private readonly struct NpcSpawnRequest
-        {
-            public NpcSpawnRequest(ushort maskedId, ushort rawId, byte x, byte y, byte direction, ushort type, string name, ushort mapId)
-            {
-                MaskedId = maskedId;
-                RawId = rawId;
-                X = x;
-                Y = y;
-                Direction = direction;
-                Type = type;
-                Name = name;
-                MapId = mapId;
+                MuGame.ScheduleOnMainThread(() => obj.Dispose());
+                return;
             }
 
-            public ushort MaskedId { get; }
-            public ushort RawId { get; }
-            public byte X { get; }
-            public byte Y { get; }
-            public byte Direction { get; }
-            public ushort Type { get; }
-            public string Name { get; }
-            public ushort MapId { get; }
+            // Keep the spawn marked as scheduled until the main-thread insertion has
+            // completed. Otherwise the reconciliation pass can enqueue the same NPC again
+            // in the small window between background loading and world insertion.
+            var insertionCompletion = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                try
+                {
+                    if (!TryPublishWalker(worldRef, obj))
+                    {
+                        obj.Dispose();
+                        insertionCompletion.TrySetResult(false);
+                        return;
+                    }
+
+                    if ((rawId & 0x8000) != 0 && obj is MonsterObject monster &&
+                        obj.Model?.Actions != null &&
+                        (int)MonsterActionType.Appear < obj.Model.Actions.Length &&
+                        obj.Model.Actions[(int)MonsterActionType.Appear] != null)
+                    {
+                        monster.PlayAction((ushort)MonsterActionType.Appear);
+                        monster.OnAppearAnimationStart();
+                    }
+                    else if (obj is Nightmare nightmare && IsNightmareTeleportSpawn(rawId, type, mapId))
+                    {
+                        nightmare.PlayTeleport(arriving: true);
+                    }
+
+                    insertionCompletion.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    WorldMutationQueue.RemoveAndDispose(worldRef, obj);
+                    insertionCompletion.TrySetException(ex);
+                }
+            }, MainThreadDispatcher.WorkPriority.High, $"ProcessNpcSpawn.Publish.{maskedId:X4}");
+
+            bool inserted = await insertionCompletion.Task.ConfigureAwait(false);
+            if (!inserted)
+                return;
+
+            await MuGame.YieldToNextFrameAsync(
+                $"ProcessNpcSpawn.Activate.{maskedId:X4}",
+                MainThreadDispatcher.WorkPriority.High);
+
+            if (IsSpawnTargetWorldValid(worldRef, mapId) &&
+                ReferenceEquals(_scopeManager.GetScopeObjectByMaskedId(maskedId), npc) &&
+                worldRef.FindWalkerById(maskedId) == obj)
+            {
+                worldRef.ActivateObjectForRendering(obj, forceFullVisibilityRebuild: true);
+            }
+            else
+            {
+                worldRef.RemoveObject(obj);
+                obj.Dispose();
+            }
         }
+
+        private readonly record struct NpcSpawnRequest(long WorldId, NpcScopeObject Npc);
+        private readonly record struct PlayerSpawnRequest(WalkableWorldControl World, PlayerScopeObject Player);
 
         [PacketHandler(0x25, PacketRouter.NoSubCode)]
         public async Task HandleAppearanceChangedAsync(Memory<byte> packet)
@@ -683,7 +1078,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     _logger.LogDebug("Parsed AppearanceChangedExtended for ID {Id:X4}: Slot={Slot}, Group={Group}, Number={Number}, Type={Type}, Level={Level}",
                         extMaskedId, extItemSlot, extItemGroup, extItemNumber, extFinalItemType, extItemLevel);
 
-                    _logger.LogInformation("[ScopeHandler] AppearanceChangedExtended ID {Id:X4}: ExcFlags=0x{ExcFlags:X2}, AncDisc=0x{AncDisc:X2}, SetComplete={SetComplete}",
+                    _logger.LogDebug("[ScopeHandler] AppearanceChangedExtended ID {Id:X4}: ExcFlags=0x{ExcFlags:X2}, AncDisc=0x{AncDisc:X2}, SetComplete={SetComplete}",
                         extMaskedId, extExcellentFlags, extAncientDiscriminator, extIsAncientSetComplete);
 
                     await HandleEquipAsync(extMaskedId, extItemSlot, extItemGroup, extItemNumber, extFinalItemType, extItemLevel,
@@ -760,7 +1155,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 _logger.LogDebug("Parsed AppearanceChanged for ID {Id:X4}: Slot={Slot}, Group={Group}, Number={Number}, Type={Type}, Level={Level}",
                     stdMaskedId, itemSlot, itemGroup, itemNumber, finalItemType, itemLevel);
 
-                _logger.LogInformation("[ScopeHandler] AppearanceChanged ID {Id:X4}: ExcFlags=0x{ExcFlags:X2}, AncDisc=0x{AncDisc:X2}, SetComplete={SetComplete}",
+                _logger.LogDebug("[ScopeHandler] AppearanceChanged ID {Id:X4}: ExcFlags=0x{ExcFlags:X2}, AncDisc=0x{AncDisc:X2}, SetComplete={SetComplete}",
                     stdMaskedId, excellentFlags, ancientDiscriminator, isAncientSetComplete);
 
                 await HandleEquipAsync(stdMaskedId, itemSlot, itemGroup, itemNumber, finalItemType, itemLevel,
@@ -838,7 +1233,9 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         {
             try
             {
-                RecordHitPacket(packet.Span);
+                bool logHit = _logger.IsEnabled(LogLevel.Debug);
+                if (logHit)
+                    RecordHitPacket(packet.Span);
 
                 bool isExtendedPacket = packet.Length >= ObjectHitExtended.Length;
                 ushort rawId;
@@ -880,23 +1277,22 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 }
 
                 ushort maskedId = (ushort)(rawId & 0x7FFF);
-                uint totalDmg = healthDmg + shieldDmg;
+                ulong totalDmg = (ulong)healthDmg + shieldDmg;
 
                 float? healthFraction = null;
                 float? shieldFraction = null;
-                const float statusScale = 1f / 255f;
+                const float statusScale = 1f / 250f; // Extended status uses 250 for full and 255 for unknown.
 
                 if (healthStatus is { } hs && hs != byte.MaxValue)
                 {
                     healthFraction = Math.Clamp(hs * statusScale, 0f, 1f);
                 }
-                else if (healthStatus.HasValue)
+                else if (logHit)
                 {
-                    _logger.LogDebug("ObjectHit 0x11: HealthStatus unknown (0xFF) for {Id:X4}.", maskedId);
-                }
-                else
-                {
-                    _logger.LogDebug("ObjectHit 0x11: HealthStatus missing (short packet) for {Id:X4}.", maskedId);
+                    if (healthStatus.HasValue)
+                        _logger.LogDebug("ObjectHit 0x11: HealthStatus unknown (0xFF) for {Id:X4}.", maskedId);
+                    else
+                        _logger.LogDebug("ObjectHit 0x11: HealthStatus missing (short packet) for {Id:X4}.", maskedId);
                 }
 
                 if (shieldStatus is { } ss && ss != byte.MaxValue)
@@ -904,45 +1300,64 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     shieldFraction = Math.Clamp(ss * statusScale, 0f, 1f);
                 }
 
-                // Log damage event with type information
-                string objectName = _scopeManager.TryGetScopeObjectName(maskedId, out var nm) ? (nm ?? "Object") : "Object";
-                _logger.LogInformation(
-                    "💥 {ObjectName} (ID: {Id:X4}) received hit: HP {HpDmg}, SD {SdDmg}, Type: {DamageKind}, 2x: {IsDouble}, 3x: {IsTriple}",
-                    objectName, maskedId, healthDmg, shieldDmg, damageKind, isDoubleDamage, isTripleDamage
-                );
+                if (logHit)
+                {
+                    string objectName = _scopeManager.TryGetScopeObjectName(maskedId, out var nm) ? (nm ?? "Object") : "Object";
+                    _logger.LogDebug(
+                        "💥 {ObjectName} (ID: {Id:X4}) received hit: HP {HpDmg}, SD {SdDmg}, Type: {DamageKind}, 2x: {IsDouble}, 3x: {IsTriple}",
+                        objectName, maskedId, healthDmg, shieldDmg, damageKind, isDoubleDamage, isTripleDamage);
+                }
+
+                var hitEntry = _scopeManager.GetScopeObjectByMaskedId(maskedId);
+                long generation = _scopeManager.CurrentWorldGeneration;
 
                 // Display floating damage text on the main thread
                 MuGame.ScheduleOnMainThread(() =>
                 {
-                    if (MuGame.Instance.ActiveScene?.World is not WorldControl world)
-                    {
-                        _logger.LogWarning("Cannot show damage text: Active world is not ready.");
+                    if (!TryGetEventWorld(generation, out var world))
                         return;
-                    }
 
-                    WalkerObject target = null;
-                    if (maskedId == _characterState.Id && world is WalkableWorldControl walkable)
+                    WalkerObject target;
+                    if (maskedId == _characterState.Id)
                     {
-                        target = walkable.Walker;
+                        EnsureNearbyScopedNpcsMaterialized(world);
+                        target = world.Walker;
                         if (target == null)
                         {
                             _logger.LogWarning("Local player (ID {Id:X4}) hit but walker is null.", maskedId);
                             return;
                         }
                     }
-                    else if (!world.TryGetWalkerById(maskedId, out target))
+                    else if (!world.TryGetWalkerById(maskedId, out target) ||
+                             !ReferenceEquals(target.ScopeEntry, hitEntry))
                     {
                         _logger.LogWarning("Cannot find walker {Id:X4} to show damage text.", maskedId);
                         return;
                     }
 
-                    var headPos = target.WorldPosition.Translation
-                                + Vector3.UnitZ * (target.BoundingBoxWorld.Max.Z - target.WorldPosition.Translation.Z + 30f);
-
                     if (target is MonsterObject monster)
                     {
                         monster.UpdateHealthFractions(healthFraction, shieldFraction, healthDmg, shieldDmg);
+                        if (totalDmg > 0 && !monster.IsDead)
+                        {
+                            monster.SpawnHitEffect();
+                            monster.OnReceiveDamage();
+                            // Preserve either normal attack while reacting to the hit.
+                            if (monster.CurrentAction != (int)MonsterActionType.Attack1 &&
+                                monster.CurrentAction != (int)MonsterActionType.Attack2 &&
+                                monster.CurrentAction != (int)MonsterActionType.Shock)
+                                monster.PlayAction((byte)MonsterActionType.Shock);
+                        }
                     }
+                    else if (totalDmg > 0 && target is PlayerObject hitPlayer && world.Walker != null &&
+                             !hitPlayer.SuppressesHitReaction)
+                    {
+                        PlayPlayerHitSound(hitPlayer, world);
+                    }
+
+                    // This setting controls only floating text, not health or hit reactions.
+                    if (!_settings.PacketLogging.ShowDamage)
+                        return;
 
                     // Use server-provided damage type for authentic MU Online colors
                     Color dmgColor;
@@ -969,9 +1384,9 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                                 DamageKind.IgnoreDefenseCyan => Color.Cyan,
                                 DamageKind.ExcellentLightGreen => Color.LightGreen,
                                 DamageKind.CriticalBlue => Color.DeepSkyBlue,
-                                DamageKind.LightPink => Color.LightPink,
+                                DamageKind.ReflectedLightPink => Color.LightPink,
                                 DamageKind.PoisonDarkGreen => Color.DarkGreen,
-                                DamageKind.ReflectedDarkPink => Color.DeepPink,
+                                DamageKind.DarkPink => Color.DeepPink,
                                 DamageKind.White => Color.White,
                                 _ => Color.Red // fallback to normal red
                             };
@@ -992,33 +1407,35 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                         maskedId,
                         dmgColor
                     );
-                    world.Objects.Add(txt);
-                    _logger.LogDebug("Spawned DamageTextObject '{Text}' for {Id:X4}", txt.Text, maskedId);
+                    WorldMutationQueue.Add(world, txt);
+                    if (logHit)
+                        _logger.LogDebug("Spawned DamageTextObject '{Text}' for {Id:X4}", txt.Text, maskedId);
                 });
 
                 // Update local player's health/shield
                 if (maskedId == _characterState.Id)
                 {
                     uint currentHpBeforeHit = _characterState.CurrentHealth;
-                    uint newHp = (uint)Math.Max(0, (int)_characterState.CurrentHealth - (int)healthDmg);
-                    uint newSd = (uint)Math.Max(0, (int)_characterState.CurrentShield - (int)shieldDmg);
+                    uint currentSdBeforeHit = _characterState.CurrentShield;
+                    uint newHp = currentHpBeforeHit - Math.Min(currentHpBeforeHit, healthDmg);
+                    uint newSd = currentSdBeforeHit - Math.Min(currentSdBeforeHit, shieldDmg);
                     _characterState.UpdateCurrentHealthShield(newHp, newSd);
 
-                    MuGame.ScheduleOnMainThread(() =>
+                    if (totalDmg > 0)
                     {
-                        if (MuGame.Instance.ActiveScene is GameScene gs && gs.Hero != null)
+                        MuGame.ScheduleOnMainThread(() =>
                         {
-                            gs.Hero.OnPlayerTookDamage();
-                        }
-                    });
+                            if (TryGetEventWorld(generation, out var hitWorld) && hitWorld.Walker is PlayerObject hero)
+                                hero.OnPlayerTookDamage();
+                        });
+                    }
 
                     if (newHp == 0 && currentHpBeforeHit > 0)
                     {
                         _logger.LogWarning("💀 Local player (ID: {Id:X4}) died!", maskedId);
                         MuGame.ScheduleOnMainThread(() =>
                         {
-                            if (MuGame.Instance.ActiveScene?.World is WalkableWorldControl walkableWorld &&
-                                walkableWorld.Walker != null)
+                            if (TryGetEventWorld(generation, out var walkableWorld) && walkableWorld.Walker != null)
                             {
                                 var localPlayer = walkableWorld.Walker;
 
@@ -1035,20 +1452,6 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                             }
                         });
                     }
-                }
-                else
-                {
-                    // Optionally trigger hit animation for NPCs/monsters
-                    MuGame.ScheduleOnMainThread(() =>
-                    {
-                        if (MuGame.Instance.ActiveScene?.World is WorldControl world
-                          && world.TryGetWalkerById(maskedId, out var walker) && walker is MonsterObject monster)
-                        {
-                            monster.OnReceiveDamage();
-                            monster.PlayAction((byte)MonsterActionType.Shock);
-                            _logger.LogDebug("Triggering hit animation for {Type} {Id:X4}", walker.GetType().Name, maskedId);
-                        }
-                    });
                 }
             }
             catch (Exception ex)
@@ -1074,183 +1477,98 @@ namespace Client.Main.Networking.PacketHandling.Handlers
 
         private void ParseAndAddDroppedItemsToScope(Memory<byte> packet)
         {
-            const int HeaderSize = 4; // size+code
-            const int PrefixSize = HeaderSize + 1; // +count byte
-
-            if (_targetVersion >= TargetProtocolVersion.Season6)
+            const int prefixSize = 5; // C2 header and count
+            const int entryHeaderSize = 4; // id, x, y
+            var span = packet.Span;
+            if (span.Length < prefixSize || span[0] is not (0xC2 or 0xC4) || span[3] != 0x20 ||
+                BinaryPrimitives.ReadUInt16BigEndian(span[1..]) != span.Length)
             {
-                if (packet.Length < PrefixSize)
+                _logger.LogWarning("Invalid ItemsDropped header ({Length} bytes).", span.Length);
+                return;
+            }
+
+            int count = span[4];
+            // OpenMU sends Zen separately under the same code. Its 24-bit amount has
+            // different offsets in 0.75 and 0.97/classic. Extended Zen uses 0x2F.
+            uint? zen = null;
+            if (count == 1 && _targetVersion == TargetProtocolVersion.Version075 &&
+                span.Length == MoneyDropped075.Length && span[9] == 0xEF)
+            {
+                MoneyDropped075 money = packet;
+                zen = money.Amount;
+            }
+            else if (count == 1 && _targetVersion != TargetProtocolVersion.Version075 && !_useExtendedWalkAndItemFormat &&
+                     span.Length == MoneyDropped.Length && span[9] == 15 && (span[14] >> 4) == 14)
+            {
+                MoneyDropped money = packet;
+                zen = money.Amount;
+            }
+
+            if (zen is uint amount)
+            {
+                ushort rawId = BinaryPrimitives.ReadUInt16BigEndian(span[5..]);
+                ushort maskedId = (ushort)(rawId & 0x7FFF);
+                var money = _scopeManager.AddOrUpdateMoneyInScope(maskedId, rawId, span[7], span[8], amount);
+                _logger.LogDebug("Dropped Money: Amount={Amount}, ID={Id:X4}", amount, maskedId);
+                EnqueueDroppedItemProcessing(money, maskedId, "Sound/pDropMoney.wav", (rawId & 0x8000) != 0);
+                return;
+            }
+
+            int payloadLength = span.Length - prefixSize;
+            int fixedSize = _targetVersion switch
+            {
+                TargetProtocolVersion.Version075 => payloadLength == count * (entryHeaderSize + 7) ? 7 : 3,
+                TargetProtocolVersion.Version097 => payloadLength == count * (entryHeaderSize + 11) ? 11 : 4,
+                TargetProtocolVersion.Season6 => _useExtendedWalkAndItemFormat ? 0 : 12,
+                _ => -1
+            };
+
+            // Validate every boundary before publishing a drop. The one-byte count
+            // bounds the temporary length table to 255 bytes.
+            Span<byte> lengths = stackalloc byte[count];
+            int offset = prefixSize;
+            for (int i = 0; i < count; i++)
+            {
+                offset += entryHeaderSize;
+                int length = fixedSize;
+                if (offset > span.Length || length < 0 ||
+                    (length == 0 && !ItemDataParser.TryGetExtendedItemLength(span[offset..], out length)) ||
+                    length > span.Length - offset)
                 {
-                    _logger.LogWarning("ItemsDropped packet too short: {Length}", packet.Length);
+                    _logger.LogWarning("Invalid dropped item at index {Index}.", i);
                     return;
                 }
-                byte itemCount = packet.Span[4];
-                _logger.LogInformation("Received ItemsDropped (S6+): {Count} items.", itemCount);
-
-                int offset = PrefixSize;
-                for (int i = 0; i < itemCount; i++)
-                {
-                    if (offset + 4 > packet.Length)
-                    {
-                        _logger.LogWarning("Packet too short for item {Index}.", i);
-                        break;
-                    }
-
-                    ushort rawId = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(packet.Span.Slice(offset, 2));
-                    ushort maskedId = (ushort)(rawId & 0x7FFF);
-                    byte x = packet.Span[offset + 2];
-                    byte y = packet.Span[offset + 3];
-                    int itemDataOffset = offset + 4;
-
-                    if (itemDataOffset >= packet.Length)
-                    {
-                        _logger.LogWarning("Packet missing item data for item {Index}.", i);
-                        break;
-                    }
-
-                    ReadOnlySpan<byte> itemSpan = packet.Span.Slice(itemDataOffset);
-                    if (!ItemDataParser.TryGetExtendedItemLength(itemSpan, out int itemLen) || itemDataOffset + itemLen > packet.Length)
-                    {
-                        itemLen = Math.Min(itemSpan.Length, 12);
-                    }
-
-                    var data = itemSpan.Slice(0, itemLen);
-                    offset = itemDataOffset + itemLen;
-
-                    bool isMoney = ItemDataParser.TryGetGroupAndNumber(data, out var group, out var number)
-                                   && group == 14
-                                   && number == 15;
-                    ScopeObject dropObj;
-
-                    if (isMoney)
-                    {
-                        uint amount = (uint)(data.Length >= 5 ? data[4] : 0);
-                        dropObj = new MoneyScopeObject(maskedId, rawId, x, y, amount);
-                        _scopeManager.AddOrUpdateMoneyInScope(maskedId, rawId, x, y, amount);
-                        _logger.LogDebug("Dropped Money: Amount={Amount}, ID={Id:X4}", amount, maskedId);
-
-                        // Process dropped money asynchronously
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await ProcessDroppedItemAsync(dropObj, maskedId, "Sound/pDropMoney.wav");
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, $"Error processing dropped money {maskedId:X4}");
-                            }
-                        });
-                    }
-                    else
-                    {
-                        byte[] dataCopy = data.ToArray();
-                        dropObj = new ItemScopeObject(maskedId, rawId, x, y, dataCopy);
-                        _scopeManager.AddOrUpdateItemInScope(maskedId, rawId, x, y, dataCopy);
-                        _logger.LogDebug("Dropped Item: ID={Id:X4}, DataLen={Len}", maskedId, data.Length);
-
-                        // Process dropped item asynchronously
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                string itemName = ItemDatabase.GetItemName(dataCopy) ?? string.Empty;
-                                string soundPath = itemName.StartsWith("Jewel", StringComparison.OrdinalIgnoreCase)
-                                    ? "Sound/eGem.wav"
-                                    : "Sound/pDropItem.wav";
-
-                                await ProcessDroppedItemAsync(dropObj, maskedId, soundPath);
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, $"Error processing dropped item {maskedId:X4}");
-                            }
-                        });
-                    }
-                }
+                lengths[i] = (byte)length;
+                offset += length;
             }
-            else if (_targetVersion == TargetProtocolVersion.Version075)
+            if (offset != span.Length)
             {
-                // This block also needs to play sounds, similar to S6+ logic
-                if (packet.Length < MoneyDropped075.Length)
-                {
-                    _logger.LogWarning("Dropped Object packet too short: {Length}", packet.Length);
-                    return;
-                }
-                var legacy = new MoneyDropped075(packet);
-                _logger.LogInformation("Received Dropped Object (0.75): Count={Count}.", legacy.ItemCount);
-
-                if (legacy.ItemCount == 1)
-                {
-                    ushort rawId = legacy.Id;
-                    ushort maskedId = (ushort)(rawId & 0x7FFF);
-                    byte x = legacy.PositionX;
-                    byte y = legacy.PositionY;
-                    ScopeObject dropObj;
-
-                    if (legacy.MoneyGroup == 14 && legacy.MoneyNumber == 15) // Money identification
-                    {
-                        uint amount = legacy.Amount;
-                        dropObj = new MoneyScopeObject(maskedId, rawId, x, y, amount);
-                        _scopeManager.AddOrUpdateMoneyInScope(maskedId, rawId, x, y, amount);
-                        _logger.LogDebug("Dropped Money (0.75): Amount={Amount}, ID={Id:X4}", amount, maskedId);
-
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                var newScopeObject = new MoneyScopeObject(maskedId, rawId, x, y, amount);
-                                await ProcessDroppedItemAsync(newScopeObject, maskedId, "Sound/pDropMoney.wav");
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, $"Error processing dropped money (0.75) {maskedId:X4}");
-                            }
-                        });
-                    }
-                    else // Item identification
-                    {
-                        const int dataOffset = 9, dataLen075 = 7;
-                        if (packet.Length >= dataOffset + dataLen075)
-                        {
-                            var data = packet.Span.Slice(dataOffset, dataLen075).ToArray();
-                            dropObj = new ItemScopeObject(maskedId, rawId, x, y, data);
-                            _scopeManager.AddOrUpdateItemInScope(maskedId, rawId, x, y, data);
-                            _logger.LogDebug("Dropped Item (0.75): ID={Id:X4}, DataLen={Len}", maskedId, dataLen075);
-
-                            _ = Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    var newScopeObject = new ItemScopeObject(maskedId, rawId, x, y, data);
-                                    string itemName = ItemDatabase.GetItemName(data) ?? string.Empty;
-                                    string soundPath = itemName.StartsWith("Jewel", StringComparison.OrdinalIgnoreCase)
-                                        ? "Sound/eGem.wav"
-                                        : "Sound/pDropItem.wav";
-
-                                    await ProcessDroppedItemAsync(newScopeObject, maskedId, soundPath);
-                                }
-                                catch (Exception ex)
-                                {
-                                    _logger.LogError(ex, $"Error processing dropped item (0.75) {maskedId:X4}");
-                                }
-                            });
-                        }
-                        else
-                        {
-                            _logger.LogWarning("Cannot extract item data from droppacket (0.75).");
-                            return;
-                        }
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning("Multiple items in one packet not handled (Count={Count}).", legacy.ItemCount);
-                }
+                _logger.LogWarning("Unexpected trailing data in ItemsDropped ({Count} items).", count);
+                return;
             }
-            else
+
+            offset = prefixSize;
+            for (int i = 0; i < count; i++)
             {
-                _logger.LogWarning("Unsupported version for ItemsDropped (0x20): {Version}", _targetVersion);
+                ushort rawId = BinaryPrimitives.ReadUInt16BigEndian(span[offset..]);
+                ushort maskedId = (ushort)(rawId & 0x7FFF);
+                byte x = span[offset + 2];
+                byte y = span[offset + 3];
+                offset += entryHeaderSize;
+                ReadOnlySpan<byte> data = span.Slice(offset, lengths[i]);
+                offset += lengths[i];
+                if (data.Length is 3 or 4)
+                    data = ItemDataParser.ReadStoredItem(data, _targetVersion);
+
+                var item = _scopeManager.AddOrUpdateItemInScope(maskedId, rawId, x, y, data);
+                _logger.LogDebug("Dropped Item: ID={Id:X4}, DataLen={Len}", maskedId, data.Length);
+                ItemDataParser.TryGetGroupAndNumber(data, out var group, out var number);
+                string soundPath = ItemDatabase.IsGemstone(group, number)
+                    ? "Sound/Jewel_Sound.wav"
+                    : ItemDatabase.IsStandardJewel(group, number)
+                        ? "Sound/eGem.wav"
+                        : "Sound/pDropItem.wav";
+                EnqueueDroppedItemProcessing(item, maskedId, soundPath, (rawId & 0x8000) != 0);
             }
         }
 
@@ -1281,7 +1599,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
 
             var removed = new ItemDropRemoved(packet);
             byte count = removed.ItemCount;
-            _logger.LogInformation("Received ItemDropRemoved: {Count} objects.", count);
+            _logger.LogDebug("Received ItemDropRemoved: {Count} objects.", count);
 
             const int idSize = 2;
             int expectedLen = prefix + count * idSize;
@@ -1291,44 +1609,44 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 _logger.LogWarning("Packet shorter than expected – adjusted removal count to {Count}.", count);
             }
 
-            // Process removals asynchronously
-            _ = Task.Run(() =>
+            long generation = _scopeManager.CurrentWorldGeneration;
+            var objectsToRemove = new List<ushort>(count);
+
+            for (int i = 0; i < count; i++)
             {
-                var objectsToRemove = new List<ushort>();
-
-                for (int i = 0; i < count; i++)
+                try
                 {
-                    try
-                    {
-                        var entry = removed[i];
-                        ushort rawId = entry.Id;
-                        ushort masked = (ushort)(rawId & 0x7FFF);
+                    var entry = removed[i];
+                    ushort rawId = entry.Id;
+                    ushort masked = (ushort)(rawId & 0x7FFF);
 
-                        _scopeManager.RemoveObjectFromScope(masked);
-                        objectsToRemove.Add(masked);
-                    }
-                    catch (Exception ex)
+                    if (_scopeManager.GetScopeObjectByMaskedId(masked) is PlayerScopeObject or NpcScopeObject)
+                        continue;
+
+                    _pendingDrops.TryRemove(masked, out _);
+                    _scopeManager.RemoveObjectFromScope(masked);
+                    objectsToRemove.Add(masked);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error processing dropped item removal at idx {Idx}.", i);
+                }
+            }
+
+            // Remove objects on main thread in one batched action.
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (!TryGetEventWorld(generation, out var world)) return;
+
+                foreach (var masked in objectsToRemove)
+                {
+                    var obj = world.FindDroppedItemById(masked);
+                    if (obj != null && !obj.Represents(_scopeManager.GetScopeObjectByMaskedId(masked)))
                     {
-                        _logger.LogError(ex, "Error processing dropped item removal at idx {Idx}.", i);
+                        WorldMutationQueue.RemoveAndRecycle(world, obj);
+                        _logger.LogDebug("Removed DroppedItemObject {Id:X4} from world (scope gone).", masked);
                     }
                 }
-
-                // Remove objects on main thread
-                MuGame.ScheduleOnMainThread(() =>
-                {
-                    if (MuGame.Instance.ActiveScene?.World is not WalkableWorldControl world) return;
-
-                    foreach (var masked in objectsToRemove)
-                    {
-                        var obj = world.FindDroppedItemById(masked);
-                        if (obj != null)
-                        {
-                            world.Objects.Remove(obj);
-                            obj.Recycle();
-                            _logger.LogDebug("Removed DroppedItemObject {Id:X4} from world (scope gone).", masked);
-                        }
-                    }
-                });
             });
         }
 
@@ -1348,9 +1666,15 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 uint amount = drop.Amount;
                 byte x = drop.PositionX;
                 byte y = drop.PositionY;
+                bool isFreshDrop = drop.IsFreshDrop;
 
-                _scopeManager.AddOrUpdateMoneyInScope(masked, raw, x, y, amount);
-                _logger.LogInformation("💰 MoneyDroppedExtended: ID={Id:X4}, Amount={Amount}, Pos=({X},{Y})", masked, amount, x, y);
+                var entry = _scopeManager.AddOrUpdateMoneyInScope(masked, raw, x, y, amount);
+                _logger.LogDebug("💰 MoneyDroppedExtended: ID={Id:X4}, Amount={Amount}, Pos=({X},{Y})", masked, amount, x, y);
+                EnqueueDroppedItemProcessing(
+                    entry,
+                    masked,
+                    "Sound/pDropMoney.wav",
+                    isFreshDrop);
             }
             catch (Exception ex)
             {
@@ -1364,56 +1688,51 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         {
             var outPkt = new MapObjectOutOfScope(packet);
             int count = outPkt.ObjectCount;
+            ushort selfId = (ushort)(_characterState.Id & 0x7FFF);
+            long generation = _scopeManager.CurrentWorldGeneration;
+            var objectsToRemove = new List<ushort>(count);
 
-            // Process removal asynchronously to avoid blocking
-            _ = Task.Run(() =>
+            for (int i = 0; i < count; i++)
             {
-                var objectsToRemove = new List<ushort>();
-                for (int i = 0; i < count; i++)
+                ushort raw = outPkt[i].Id;
+                ushort masked = (ushort)(raw & 0x7FFF);
+                if (masked == selfId && selfId != 0 && selfId != 0x7FFF)
                 {
-                    ushort raw = outPkt[i].Id;
-                    ushort masked = (ushort)(raw & 0x7FFF);
-                    objectsToRemove.Add(masked);
-                    _scopeManager.RemoveObjectFromScope(masked);
+                    _logger.LogDebug("Ignoring OutOfScope for local player ID {Id:X4}.", masked);
+                    continue;
                 }
 
-                // Remove objects on main thread in batches
-                MuGame.ScheduleOnMainThread(() =>
+                objectsToRemove.Add(masked);
+                _monsterNameOverrides.TryRemove(masked, out _);
+                _networkManager.GetGensManager().RemovePlayer(masked);
+                _scopeManager.RemoveObjectFromScope(masked);
+            }
+
+            // A fresh spawn can publish at higher priority than this removal.
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (!TryGetEventWorld(generation, out var world))
+                    return;
+
+                foreach (var masked in objectsToRemove)
                 {
-                    if (MuGame.Instance.ActiveScene?.World is not WalkableWorldControl world) return;
+                    var current = _scopeManager.GetScopeObjectByMaskedId(masked);
+                    RemoveStaleWalker(world, world.FindWalkerById(masked), current);
 
-                    foreach (var masked in objectsToRemove)
-                    {
-                        // ---- 1) Player --------------------------------------------------
-                        var player = world.FindPlayerById(masked);
-                        if (player != null)
-                        {
-                            world.Objects.Remove(player);
-                            player.Dispose();
-                            continue;
-                        }
-
-                        // ---- 2) Walker / NPC --------------------------------------------
-                        var walker = world.FindWalkerById(masked);
-                        if (walker != null)
-                        {
-                            world.Objects.Remove(walker);
-                            walker.Dispose();
-                            continue;
-                        }
-
-                        // ---- 3) Dropped item --------------------------------------------
-                        var drop = world.FindDroppedItemById(masked);
-                        if (drop != null)
-                        {
-                            world.Objects.Remove(drop);
-                            drop.Dispose();
-                        }
-                    }
-                });
+                    var drop = world.FindDroppedItemById(masked);
+                    if (drop != null && !drop.Represents(current))
+                        WorldMutationQueue.RemoveAndRecycle(world, drop);
+                }
             });
 
             return Task.CompletedTask;
+        }
+
+        private static void RemoveStaleWalker(WalkableWorldControl world, WalkerObject walker, ScopeObject current)
+        {
+            if (walker != null && walker != world.Walker && ReferenceEquals(walker.World, world) &&
+                (current == null || !ReferenceEquals(walker.ScopeEntry, current)))
+                WorldMutationQueue.RemoveAndDispose(world, walker);
         }
 
         [PacketHandler(0x15, PacketRouter.NoSubCode)] // ObjectMoved
@@ -1437,32 +1756,24 @@ namespace Client.Main.Networking.PacketHandling.Handlers
 
                 _scopeManager.TryUpdateScopeObjectPosition(maskedId, x, y);
 
-                // Update visual position on the main thread
+                // Ignore old corrections if a newer spawn has already reused this ID.
+                var movedEntry = _scopeManager.GetScopeObjectByMaskedId(maskedId);
+                long generation = _scopeManager.CurrentWorldGeneration;
+                if (maskedId == _characterState.Id && !_networkManager.UpdateHeroPosition(maskedId, x, y, generation))
+                    return Task.CompletedTask;
+
                 MuGame.ScheduleOnMainThread(() =>
                 {
-                    if (MuGame.Instance.ActiveScene?.World is WalkableWorldControl world)
+                    if (TryGetEventWorld(generation, out var world))
                     {
                         var objToMove = world.FindWalkerById(maskedId);
-                        if (objToMove != null)
+                        if (objToMove != null && (objToMove == world.Walker || ReferenceEquals(objToMove.ScopeEntry, movedEntry)))
                         {
-                            if (maskedId == _characterState.Id)
-                            {
-                                objToMove.ApplyServerPositionCorrection(x, y);
-                            }
-                            else
-                            {
-                                objToMove.Location = new Vector2(x, y);
-                            }
+                            objToMove.Location = new Vector2(x, y);
                             _logger.LogDebug("Updated visual position for {Type} {Id:X4}", objToMove.GetType().Name, maskedId);
                         }
                     }
                 });
-
-                if (maskedId == _characterState.Id)
-                {
-                    _logger.LogInformation("🏃‍♂️ Local character moved to ({X},{Y})", x, y);
-                    _characterState.UpdatePosition(x, y);
-                }
             }
             catch (Exception ex)
             {
@@ -1479,8 +1790,9 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             ushort raw;
             ushort maskedId;
             byte x, y;
+            Vector2? source = null;
 
-            if (_useExtendedWalkFormat && packet.Length >= ObjectWalkedExtended.GetRequiredSize(0))
+            if (_useExtendedWalkAndItemFormat && packet.Length >= ObjectWalkedExtended.GetRequiredSize(0))
             {
                 // Server sends ObjectWalkedExtended for client versions >= 1.06.3 (e.g. 2.04d).
                 // Bytes [5-6] = SourceX/Y, [7-8] = TargetX/Y.
@@ -1489,6 +1801,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 maskedId = (ushort)(raw & 0x7FFF);
                 x = walkExtended.TargetX;
                 y = walkExtended.TargetY;
+                source = new Vector2(walkExtended.SourceX, walkExtended.SourceY);
             }
             else
             {
@@ -1502,14 +1815,14 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             }
 
             _scopeManager.TryUpdateScopeObjectPosition(maskedId, x, y);
-            if (maskedId == _characterState.Id)
-            {
-                _characterState.UpdatePosition(x, y);
-            }
+            var walkedEntry = _scopeManager.GetScopeObjectByMaskedId(maskedId);
+            long generation = _scopeManager.CurrentWorldGeneration;
+            if (maskedId == _characterState.Id && !_networkManager.UpdateHeroPosition(maskedId, x, y, generation))
+                return Task.CompletedTask;
 
             MuGame.ScheduleOnMainThread(() =>
             {
-                if (MuGame.Instance.ActiveScene?.World is not WalkableWorldControl world)
+                if (!TryGetEventWorld(generation, out var world))
                     return;
 
                 // ────────────────────────────────────────────────
@@ -1534,48 +1847,18 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     }
                 }
 
-                if (!world.TryGetWalkerById(maskedId, out var walker) || walker == null)
+                if (!world.TryGetWalkerById(maskedId, out var walker) || !ReferenceEquals(walker.ScopeEntry, walkedEntry))
                 {
                     _logger.LogTrace("HandleObjectWalked: Walker {Id:X4} not found.", maskedId);
                     return;
                 }
 
-                walker.MoveTo(new Vector2(x, y), sendToServer: false, usePathfinding: false);
+                walker.MoveFromServerWalk(new Vector2(x, y), source);
 
-                if (walker is PlayerObject player)
+                // Remote players: UpdateRemotePlayer picks the walk / run / weapon / mount action every frame
+                // (SetPlayerWalk). Forcing the generic walk here restarted that action on every walk packet.
+                if (walker is PlayerObject)
                 {
-                    bool isFemale = PlayerActionMapper.IsCharacterFemale(player.CharacterClass);
-                    PlayerAction walkAction;
-
-                    if (world.WorldIndex == 8) // Atlans
-                    {
-                        var flags = world.Terrain.RequestTerrainFlag(x, y);
-                        if (flags.HasFlag(TWFlags.SafeZone))
-                        {
-                            walkAction = isFemale ? PlayerAction.PlayerWalkFemale : PlayerAction.PlayerWalkMale;
-                        }
-                        else if (player.HasEquippedWings)
-                        {
-                            walkAction = PlayerAction.PlayerFly;
-                        }
-                        else
-                        {
-                            walkAction = PlayerAction.PlayerRunSwim;
-                        }
-                    }
-                    else if (world.WorldIndex == 11 || (world.WorldIndex == 1 && player.HasEquippedWings && !world.Terrain.RequestTerrainFlag(x, y).HasFlag(TWFlags.SafeZone)))
-                    {
-                        walkAction = PlayerAction.PlayerFly;
-                    }
-                    else
-                    {
-                        walkAction = isFemale ? PlayerAction.PlayerWalkFemale : PlayerAction.PlayerWalkMale;
-                    }
-
-                    if (player.CurrentAction != walkAction)
-                    {
-                        player.PlayAction((ushort)walkAction, fromServer: true);
-                    }
                 }
                 else if (walker is MonsterObject)
                 {
@@ -1593,6 +1876,21 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         }
 
 
+        private static WalkerObject ResolveDeathTarget(WalkableWorldControl world, WalkerObject walker,
+            ScopeObject killedEntry, ScopeObject current)
+        {
+            if (walker == null || !ReferenceEquals(walker.World, world))
+                return null;
+
+            if (walker == world.Walker || ReferenceEquals(walker.ScopeEntry, killedEntry))
+                return walker;
+
+            // A replacement may have died before it was published. Retire the
+            // previous visual without playing its successor's death animation.
+            RemoveStaleWalker(world, walker, current);
+            return null;
+        }
+
         [PacketHandler(0x17, PacketRouter.NoSubCode)]
         public Task HandleObjectGotKilledAsync(Memory<byte> packet)
         {
@@ -1607,6 +1905,8 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 var death = new ObjectGotKilled(packet);
                 ushort killed = death.KilledId;
                 ushort killer = death.KillerId;
+                long generation = _scopeManager.CurrentWorldGeneration;
+                var killedEntry = _scopeManager.GetScopeObjectByMaskedId(killed);
 
                 string killerName = _scopeManager.TryGetScopeObjectName(killer, out var kn) ? (kn ?? "Unknown") : "Unknown";
                 string killedName = _scopeManager.TryGetScopeObjectName(killed, out var kd) ? (kd ?? "Unknown") : "Unknown";
@@ -1622,33 +1922,22 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                 else
                 {
                     _logger.LogInformation("💀 {Killed} died. Killed by {Killer}", killedName, killerName);
+                    _monsterNameOverrides.TryRemove(killed, out _);
                     _scopeManager.RemoveObjectFromScope(killed);
                 }
 
                 MuGame.ScheduleOnMainThread(() =>
                 {
-                    if (MuGame.Instance.ActiveScene?.World is not WorldControl world) return;
+                    if (!TryGetEventWorld(generation, out var world)) return;
 
-                    // Use same lookup as HandleObjectAnimation
-                    var player = world.FindPlayerById(killed);
-
-                    WalkerObject walker = null;
-                    if (!world.TryGetWalkerById(killed, out walker) && player == null)
-                    {
-                        _logger.LogTrace("HandleObjectGotKilled: Walker with ID {Id:X4} not found in world.", killed);
-                        return;
-                    }
-
-                    if (player != null)
-                    {
-                        walker = player;
-                    }
-
+                    var walker = ResolveDeathTarget(world, world.FindWalkerById(killed),
+                        killedEntry, _scopeManager.GetScopeObjectByMaskedId(killed));
                     if (walker != null)
                     {
                         // Handle local player death differently
                         if (killed == _characterState.Id && walker is PlayerObject localPlayer)
                         {
+                            PlayPlayerDeathSound(localPlayer, world);
                             // Reset all animation states
                             localPlayer.IsResting = false;
                             localPlayer.IsSitting = false;
@@ -1664,6 +1953,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                         // Handle remote player death
                         if (walker is PlayerObject remotePlayer && !remotePlayer.IsMainWalker)
                         {
+                            PlayPlayerDeathSound(remotePlayer, world);
                             remotePlayer.IsResting = false;
                             remotePlayer.IsSitting = false;
                             remotePlayer.RestPlaceTarget = null;
@@ -1678,13 +1968,9 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                             {
                                 MuGame.ScheduleOnMainThread(() =>
                                 {
-                                    if (world.Objects.Contains(walker))
-                                    {
-                                        world.Objects.Remove(walker);
-                                        walker.Dispose();
-                                        _logger.LogDebug("💀 Removed dead remote player {Name} after animation",
-                                                        remotePlayer.Name);
-                                    }
+                                    if (TryGetEventWorld(generation, out var activeWorld) &&
+                                        ReferenceEquals(activeWorld, world) && world.Objects.Contains(remotePlayer))
+                                        RemoveStaleWalker(world, remotePlayer, _scopeManager.GetScopeObjectByMaskedId(killed));
                                 });
                             });
                         }
@@ -1692,8 +1978,20 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                         else if (walker is MonsterObject monster)
                         {
                             monster.PlayAction((byte)MonsterActionType.Die);
+                            monster.OnDeathAnimationStart();
+                            if (world is Client.Main.Worlds.ChaosCastleEventWorldBase chaosWorld && chaosWorld.Walker != null)
+                            {
+                                string sound = MuGame.Random.Next(2) == 0
+                                    ? "Sound/eMonsterBoom1.wav"
+                                    : "Sound/eMonsterBoom2.wav";
+                                SoundController.Instance.PlayBufferWithAttenuation(sound, monster.Position, chaosWorld.Walker.Position);
+                            }
                             monster.StartDeathFade();
                             _logger.LogDebug("💀 Monster {Id:X4} death animation started", killed);
+                        }
+                        else if (walker is NPCObject)
+                        {
+                            RemoveStaleWalker(world, walker, _scopeManager.GetScopeObjectByMaskedId(killed));
                         }
                     }
                 });
@@ -1704,6 +2002,161 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             }
             return Task.CompletedTask;
         }
+
+        private static void PlayPlayerHitSound(PlayerObject player, WalkableWorldControl world)
+        {
+            string sound;
+            if (PlayerActionMapper.IsCharacterFemale(player.CharacterClass))
+                sound = MuGame.Random.Next(2) == 0 ? "Sound/pFemaleScream1.wav" : "Sound/pFemaleScream2.wav";
+            else if (player.CharacterClass is CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor && MuGame.Random.Next(5) != 0)
+                sound = "Sound/pDarkPain.wav";
+            else
+                sound = MuGame.Random.Next(3) switch
+                {
+                    0 => "Sound/pMaleScream1.wav",
+                    1 => "Sound/pMaleScream2.wav",
+                    _ => "Sound/pMaleScream3.wav",
+                };
+            SoundController.Instance.PlayBufferWithAttenuation(sound, player.Position, world.Walker.Position);
+            if (player.IsRidingFenrir && MuGame.Random.Next(3) == 0)
+                SoundController.Instance.PlayBufferWithAttenuation("Sound/pWpain2.wav", player.Position, world.Walker.Position);
+        }
+
+        private static void PlayPlayerDeathSound(PlayerObject player, WorldControl world)
+        {
+            if (world is not WalkableWorldControl walkableWorld || walkableWorld.Walker == null)
+                return;
+
+            string sound = world is Client.Main.Worlds.ChaosCastleEventWorldBase
+                ? (MuGame.Random.Next(2) == 0 ? "Sound/eMonsterBoom1.wav" : "Sound/eMonsterBoom2.wav")
+                : PlayerActionMapper.IsCharacterFemale(player.CharacterClass)
+                    ? "Sound/pFemaleScream2.wav"
+                    : player.CharacterClass is CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor
+                        ? "Sound/pDarkDeath.wav"
+                        : "Sound/pMaleDie.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, player.Position, walkableWorld.Walker.Position);
+            if (world is not Client.Main.Worlds.ChaosCastleEventWorldBase && player.IsRidingFenrir)
+                SoundController.Instance.PlayBufferWithAttenuation("Sound/pWdeath.wav", player.Position, walkableWorld.Walker.Position);
+        }
+
+        private static bool IsNightmareTeleportSpawn(ushort rawId, ushort type, int mapId) =>
+            mapId == 39 && type == 361 && (rawId & 0xC000) == 0x4000;
+
+        // PRECEIVE_MONSTERSKILL: big-endian skill, native little-endian source/target WORDs.
+        [PacketHandler(0x69, PacketRouter.NoSubCode)]
+        public Task HandleMonsterSkillAsync(Memory<byte> packet)
+        {
+            var parsed = ParseMonsterSkill(packet);
+            if (parsed is null)
+                return Task.CompletedTask;
+
+            var (skill, sourceId, targetId) = parsed.Value;
+
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (MuGame.Instance?.ActiveScene?.World is not WalkableWorldControl world ||
+                    !world.TryGetWalkerById(sourceId, out var source) || source is not MonsterObject monster)
+                    return;
+
+                WalkerObject target = world.Walker;
+                if (target?.NetworkId != targetId && !world.TryGetWalkerById(targetId, out target))
+                    return;
+
+                var action = world.MapId switch
+                {
+                    33 => ResolveAidaMonsterSkill(monster, skill),
+                    34 => ResolveCrywolfMonsterSkill(monster, skill),
+                    37 or 38 => ResolveKanturuFieldMonsterSkill(monster, skill),
+                    39 => ResolveKanturuMonsterSkill(monster, skill),
+                    57 or 58 => ResolveRaklionMonsterSkill(monster, skill),
+                    >= 69 and <= 72 => ResolveImperialMonsterSkill(monster, skill),
+                    _ => null,
+                };
+                if (action is null)
+                    return;
+
+                monster.ApplyMonsterSkill(action.Value, skill, targetId, MuGame.Instance.GameTime.TotalGameTime.TotalSeconds, target);
+            });
+            return Task.CompletedTask;
+        }
+
+        private static (ushort Skill, ushort Source, ushort Target)? ParseMonsterSkill(Memory<byte> packet)
+        {
+            if (packet.Length < 9)
+                return null;
+
+            int idOffset = packet.Length >= 10 ? 6 : 5;
+            return (
+                BinaryPrimitives.ReadUInt16BigEndian(packet.Span.Slice(3, 2)),
+                (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(packet.Span.Slice(idOffset, 2)) & 0x7FFF),
+                (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(packet.Span.Slice(idOffset + 2, 2)) & 0x7FFF));
+        }
+
+        // Local/monsterskill.bmd in the supplied data lists 18, 19, 20, 21
+        // in slots 0..3 for type 361 (ZzzCharacter.cpp:2254-2316).
+        private static MonsterActionType? ResolveKanturuMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (Nightmare, 18) => MonsterActionType.Attack1,
+            (Nightmare, 19) => MonsterActionType.Attack2,
+            (Nightmare, 20) => MonsterActionType.Attack3,
+            (Nightmare, 21) => MonsterActionType.Attack4,
+            (MayaHandLeft or MayaHandRight, 23) => MonsterActionType.Attack1,
+            (MayaHandLeft or MayaHandRight, 24) => MonsterActionType.Attack2,
+            _ => null,
+        };
+
+        private static MonsterActionType? ResolveRaklionMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (IceWalker, 29) or (GiantMammoth and not DarkMammoth, 30) or (IceGiant and not DarkGiant, 31) or
+            (Coolutin and not DarkCoolutin, 32) or (IronKnight and not DarkIronKnight, 33) => MonsterActionType.Attack2,
+            (DarkMammoth, 75) or (DarkGiant, 76) or (DarkCoolutin, 77) or (DarkIronKnight, 32) => MonsterActionType.Attack2,
+            (SelupanBoss, 34) => MonsterActionType.Attack2,
+            (SelupanBoss, 35) => MonsterActionType.Attack1,
+            (SelupanBoss, 36) => MonsterActionType.Attack3,
+            (SelupanBoss, 37) => MonsterActionType.Appear,
+            (SelupanBoss, 38 or 39 or 40 or 42) => MonsterActionType.Attack4,
+            _ => null,
+        };
+
+        private static MonsterActionType? ResolveAidaMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (HellMaine, 2) => MonsterActionType.Attack1,
+            (HellMaine, 3) or (BloodyBlueGolem, 68) or (BloodyWitchQueen, 69) => MonsterActionType.Attack2,
+            _ => null,
+        };
+
+        private static MonsterActionType? ResolveKanturuFieldMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (Kentauros or KentaurosWarrior, 14) or (Persona, 15) or (TwinTail, 16) or (Dreadfear, 17) or
+            (BerserkerWarrior, 70) or (GenociderWarrior, 71) => MonsterActionType.Attack2,
+            _ => null,
+        };
+
+        private static MonsterActionType? ResolveCrywolfMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (Balgass, 12) => MonsterActionType.Attack1,
+            (Balgass, 13) => MonsterActionType.Attack2,
+            _ => null,
+        };
+
+        private static MonsterActionType? ResolveImperialMonsterSkill(MonsterObject monster, ushort skill) => (monster, skill) switch
+        {
+            (GaionKharein, 67) => MonsterActionType.Attack1,
+            (GaionKharein, 64) or (Jerint, 55) => MonsterActionType.Attack2,
+            (GaionKharein, 65) or (Jerint, 61) => MonsterActionType.Attack3,
+            (GaionKharein, 66) => MonsterActionType.Attack4,
+            (GaionKharein or Jerint, 59) => MonsterActionType.Appear,
+            (Raymond, 60) or (Erkanne, 62) or (Destler, 57) or (Vermont, 60) or (Kato, 58) or (Gallia, 58) => MonsterActionType.Attack2,
+            (Raymond, 52) or (Erkanne, 63) or (Destler, 58) or (Vermont, 61) or (Kato, 60) or (Gallia, 60) => MonsterActionType.Attack3,
+            (Raymond or Erkanne or Destler or Vermont or Kato or Gallia, 59) => MonsterActionType.Appear,
+            (CombatInstructor, 47) or (KnightCommander, 47) or (ShieldBearer, 45) or (MasterAssassin, 47) => MonsterActionType.Attack2,
+            (GrandWizard, 51 or 52) => MonsterActionType.Attack2,
+            (Forsaker, 46) => MonsterActionType.Attack2,
+            (CavalryCaptain, 54) => MonsterActionType.Attack2,
+            (MasterAssassin, 53) or (CavalryCaptain, 56) => MonsterActionType.Attack3,
+            (CombatInstructor, 49) or (KnightCommander, 50) or (ShieldBearer, 44) or (CavalryCaptain, 55) => MonsterActionType.Appear,
+            _ => null,
+        };
 
         [PacketHandler(0x18, PacketRouter.NoSubCode)] // ObjectAnimation
         public Task HandleObjectAnimationAsync(Memory<byte> packet)
@@ -1738,66 +2191,71 @@ namespace Client.Main.Networking.PacketHandling.Handlers
                     return;
                 }
 
-                PlayerAction clientActionToPlay;
-                string actionNameForLog;
-                MonsterActionType? monsterAction = null;
-
-                if (walker is PlayerObject playerToAnimate)
+                var clientDirection = MapServerDirection(serverDirection);
+                if (walker is MonsterObject monster)
                 {
-                    CharacterClassNumber playerClass = playerToAnimate.CharacterClass;
-                    clientActionToPlay = PlayerActionMapper.GetClientAction(serverActionId, playerClass);
-                    actionNameForLog = clientActionToPlay.ToString();
-                }
-                else if (walker is MonsterObject monsterToAnimate)
-                {
-                    byte actionIdx = (byte)((serverActionId & 0xE0) >> 5);
-                    var action = (MonsterActionType)actionIdx;
-
-                    if (action is MonsterActionType.Attack1 or MonsterActionType.Attack2) // It was always attack1
+                    var action = (MonsterActionType)(serverActionId >> 5);
+                    if (action is MonsterActionType.Attack1 or MonsterActionType.Attack2)
                     {
-                        action = MuGame.Random.Next(2) == 0
-                            ? MonsterActionType.Attack1
-                            : MonsterActionType.Attack2;
-                        actionIdx = (byte)action;
+                        monster.ApplyNormalAttack(targetId, MuGame.Instance.GameTime.TotalGameTime.TotalSeconds, clientDirection);
                     }
-
-                    clientActionToPlay = (PlayerAction)action;
-                    actionNameForLog = action.ToString();
-                    monsterAction = action;
-
-                    if (monsterAction == MonsterActionType.Attack1 || monsterAction == MonsterActionType.Attack2)
+                    else
                     {
-                        monsterToAnimate.LastAttackTargetId = targetId;
+                        monster.Direction = clientDirection;
+                        monster.SnapFacingToDirection();
+                        monster.PlayAction((ushort)action, fromServer: true);
                     }
+                    return;
                 }
-                else
+
+                if (walker is not PlayerObject playerToAnimate)
                 {
                     _logger.LogWarning("HandleObjectAnimation: Walker {MaskedId} is not PlayerObject or MonsterObject. Type: {WalkerType}", maskedId, walker.GetType().Name);
                     return;
                 }
 
-                Client.Main.Models.Direction clientDirection = MapServerDirection(serverDirection);
+                var clientActionToPlay = PlayerActionMapper.GetClientAction(serverActionId, playerToAnimate.CharacterClass);
+                string actionNameForLog = clientActionToPlay.ToString();
+                if (serverActionId is >= 161 and <= 163)
+                {
+                    SoundController.Instance.PlayBuffer("Sound/xmasturn.wav");
+                }
+                else if (serverActionId == (byte)ServerPlayerActionType.RageBuff1)
+                {
+                    SoundController.Instance.PlayBuffer("Sound/Ragefighter/Rage_Buff_1.wav");
+                }
+                else if (serverActionId == (byte)ServerPlayerActionType.RageBuff2)
+                {
+                    SoundController.Instance.PlayBuffer("Sound/Ragefighter/Rage_Buff_2.wav");
+                }
 
                 if (maskedId == _characterState.Id && walker is PlayerObject localPlayer)
                 {
-                    localPlayer.Direction = clientDirection;
+                    // The echo of a local attack / cast must not turn the hero back to one of the 8 directions:
+                    // the request already set the continuous angle to the target.
+                    if (!localPlayer.IsAttackOrSkillAnimationPlaying())
+                        localPlayer.Direction = clientDirection;
                     localPlayer.PlayAction((ushort)clientActionToPlay, fromServer: true); // <-- Dodaj fromServer: true
-                    _logger.LogInformation("🎞️ Animation (LocalPlayer {Id:X4}): Action: {ActionName} ({ClientAction}), ServerActionID: {ServerActionId}, Dir: {Direction}",
+                    _logger.LogDebug("🎞️ Animation (LocalPlayer {Id:X4}): Action: {ActionName} ({ClientAction}), ServerActionID: {ServerActionId}, Dir: {Direction}",
                         maskedId, actionNameForLog, clientActionToPlay, serverActionId, clientDirection);
                 }
                 else
                 {
                     walker.Direction = clientDirection;
+                    // ReceiveAction: c->Object.Angle[2] = (Angle - 1) * 45 is set at once, not eased.
+                    walker.SnapFacingToDirection();
 
                     walker.PlayAction((ushort)clientActionToPlay, fromServer: true);
 
-                    if (walker is MonsterObject monster && monsterAction.HasValue &&
-                        (monsterAction == MonsterActionType.Attack1 || monsterAction == MonsterActionType.Attack2))
+                    // Remote bow/crossbow attacks need their own projectile object; the animation
+                    // packet contains the target id and is the authoritative visual trigger.
+                    if (walker is PlayerObject remoteArcher &&
+                        ArrowProjectileEffect.IsBowAttackAction(clientActionToPlay))
                     {
-                        monster.OnPerformAttack(monsterAction == MonsterActionType.Attack1 ? 1 : 2);
+                        ArrowProjectileSpawner.SpawnNormal(remoteArcher, targetId);
                     }
 
-                    _logger.LogInformation("🎞️ Animation ({WalkerType} {Id:X4}): Action: {ActionName} ({ClientAction}), ServerActionID: {ServerActionId}, Dir: {Direction}",
+                    _logger.LogDebug("🎞️ Animation ({WalkerType} {Id:X4}): Action: {ActionName} ({ClientAction}), ServerActionID: {ServerActionId}, Dir: {Direction}",
                        walker.GetType().Name, maskedId, actionNameForLog, clientActionToPlay, serverActionId, clientDirection);
                 }
             });
@@ -1806,132 +2264,220 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         }
 
 
-        [PacketHandler(0x65, PacketRouter.NoSubCode)] // AssignCharacterToGuild
-        public Task HandleAssignCharacterToGuildAsync(Memory<byte> packet)
+        // Guild assignment packets (0x65, 0x5D) are handled by GuildHandler.
+
+        private void EnqueueDroppedItemProcessing(
+            ScopeObject dropObj,
+            ushort maskedId,
+            string soundPath,
+            bool isFreshDrop = true)
+        {
+            if (dropObj == null)
+                return;
+            _pendingDrops[maskedId] = dropObj;
+            _droppedItemQueue.Enqueue(new DroppedItemWorkItem(dropObj, maskedId, soundPath, isFreshDrop));
+            TryStartDroppedItemWorker();
+        }
+
+        private void TryStartDroppedItemWorker()
+        {
+            if (Interlocked.CompareExchange(ref _droppedItemWorkerRunning, 1, 0) != 0)
+                return;
+
+            _ = ProcessDroppedItemQueueAsync();
+        }
+
+        private async Task ProcessDroppedItemQueueAsync()
         {
             try
             {
-                var assign = new AssignCharacterToGuild(packet);
-                _logger.LogInformation("🛡️ AssignCharacterToGuild: {Count} players.", assign.PlayerCount);
-                for (int i = 0; i < assign.PlayerCount; i++)
+                while (_droppedItemQueue.TryDequeue(out var workItem))
                 {
-                    var rel = assign[i];
-                    ushort rawId = rel.PlayerId;
-                    ushort maskedId = (ushort)(rawId & 0x7FFF);
-                    _logger.LogDebug(
-                        "Player {Player:X4} (Raw: {Raw:X4}) in Guild {GuildId}, Role {Role}",
-                        maskedId, rawId, rel.GuildId, rel.Role);
-                    _scopeManager.UpdatePlayerGuild(maskedId, rel.GuildId, (byte)rel.Role);
+                    try
+                    {
+                        await ProcessDroppedItemAsync(
+                            workItem.DropObject,
+                            workItem.MaskedId,
+                            workItem.SoundPath,
+                            workItem.IsFreshDrop);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Error processing dropped item {Id:X4}", workItem.MaskedId);
+                    }
+                    finally
+                    {
+                        _pendingDrops.TryRemove(new KeyValuePair<ushort, ScopeObject>(workItem.MaskedId, workItem.DropObject));
+                    }
                 }
             }
-            catch (Exception ex)
+            finally
             {
-                _logger.LogError(ex, "Error parsing AssignCharacterToGuild (0x65).");
+                Volatile.Write(ref _droppedItemWorkerRunning, 0);
+                if (!_droppedItemQueue.IsEmpty)
+                    TryStartDroppedItemWorker();
             }
-            return Task.CompletedTask;
         }
 
-        [PacketHandler(0x5D, PacketRouter.NoSubCode)] // GuildMemberLeftGuild
-        public Task HandleGuildMemberLeftGuildAsync(Memory<byte> packet)
+        private async Task ProcessDroppedItemAsync(
+            ScopeObject dropObj,
+            ushort maskedId,
+            string soundPath,
+            bool isFreshDrop)
         {
-            try
-            {
-                if (packet.Length < GuildMemberLeftGuild.Length)
-                {
-                    _logger.LogWarning("GuildMemberLeftGuild packet too short: {Length}", packet.Length);
-                    return Task.CompletedTask;
-                }
-                var left = new GuildMemberLeftGuild(packet);
-                ushort rawId = left.PlayerId;
-                ushort maskedId = (ushort)(rawId & 0x7FFF);
-                _logger.LogInformation(
-                    "🚶 Player {Id:X4} left guild (GM: {IsGM}).",
-                    maskedId, left.IsGuildMaster
-                );
-                _scopeManager.ClearPlayerGuild(maskedId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error parsing GuildMemberLeftGuild (0x5D).");
-            }
-            return Task.CompletedTask;
-        }
-
-        private async Task ProcessDroppedItemAsync(ScopeObject dropObj, ushort maskedId, string soundPath)
-        {
-            // Add to world on main thread first, then load assets
-            var tcs = new TaskCompletionSource<bool>();
+            // Create the pooled object on the main thread, then keep it unpublished until
+            // CPU decoding, GPU upload and terrain placement have all completed.
+            var tcs = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
 
             MuGame.ScheduleOnMainThread(() =>
             {
-                ProcessDroppedItemOnMainThread(dropObj, maskedId, soundPath, tcs);
+                ProcessDroppedItemOnMainThread(dropObj, maskedId, soundPath, isFreshDrop, tcs);
             });
 
             await tcs.Task;
         }
 
-        private void ProcessDroppedItemOnMainThread(ScopeObject dropObj, ushort maskedId, string soundPath, TaskCompletionSource<bool> tcs)
+        private void ProcessDroppedItemOnMainThread(
+            ScopeObject dropObj,
+            ushort maskedId,
+            string soundPath,
+            bool isFreshDrop,
+            TaskCompletionSource<bool> tcs)
         {
             try
             {
-                if (MuGame.Instance.ActiveScene?.World is not WalkableWorldControl world)
+                if (!IsCurrentDrop(maskedId, dropObj) || !TryGetActiveWalkableWorld(out var world) ||
+                    !IsSpawnTargetWorldValid(world, dropObj.MapId) ||
+                    world.FindDroppedItemById(maskedId)?.Represents(dropObj) == true)
                 {
-                    tcs.SetResult(false);
+                    tcs.TrySetResult(false);
                     return;
                 }
 
-                // Remove existing visual object if it's already there
-                var existing = world.FindDroppedItemById(maskedId);
-                if (existing != null)
+                var obj = DroppedItemObject.Rent(
+                    dropObj,
+                    _characterState.Id,
+                    _networkManager.GetCharacterService(),
+                    _loggerFactory.CreateLogger<DroppedItemObject>(),
+                    isFreshDrop);
+                obj.World = world;
+                obj.Hidden = true;
+                int loadGeneration = obj.LoadGeneration;
+
+                void RecycleIfOwned()
                 {
-                    world.Objects.Remove(existing);
-                    existing.Recycle();
+                    if (obj.LoadGeneration != loadGeneration || !ReferenceEquals(obj.World, world))
+                        return;
+
+                    world.RemoveObject(obj);
+                    obj.Recycle();
                 }
 
-                var obj = DroppedItemObject.Rent(dropObj, _characterState.Id, _networkManager.GetCharacterService(), _loggerFactory.CreateLogger<DroppedItemObject>());
-
-                // Set World property before adding to world objects
-                obj.World = world;
-
-                // Add to world so World.Scene is available
-                world.Objects.Add(obj);
-
-                // Queue load to avoid long stalls on the main thread
+                // Decode and prepare resources before publication. Adding the object only after
+                // it is Ready avoids the generic world initializer racing this explicit loader.
                 bool enqueued = MuGame.TaskScheduler.QueueTask(async () =>
                 {
                     try
                     {
-                        await obj.Load();
+                        await obj.Load().ConfigureAwait(false);
+                        await obj.PrepareGpuTexturesForFirstFrameAsync().ConfigureAwait(false);
+
+                        var publishCompletion = new TaskCompletionSource<bool>(
+                            TaskCreationOptions.RunContinuationsAsynchronously);
+                        MuGame.ScheduleOnMainThread(() =>
+                        {
+                            try
+                            {
+                                if (obj.LoadGeneration != loadGeneration || !ReferenceEquals(obj.World, world) ||
+                                    !IsCurrentDrop(maskedId, dropObj) ||
+                                    !TryPublishDrop(world, _scopeManager, dropObj, obj))
+                                {
+                                    RecycleIfOwned();
+                                    publishCompletion.TrySetResult(false);
+                                    return;
+                                }
+
+                                publishCompletion.TrySetResult(true);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogError(ex, "Error publishing dropped item {MaskedId:X4}.", maskedId);
+                                RecycleIfOwned();
+                                publishCompletion.TrySetResult(false);
+                            }
+                        }, MainThreadDispatcher.WorkPriority.High, $"ProcessDrop.Publish.{maskedId:X4}");
+
+                        bool published = await publishCompletion.Task.ConfigureAwait(false);
+                        if (!published)
+                        {
+                            tcs.TrySetResult(false);
+                            return;
+                        }
+
+                        await MuGame.YieldToNextFrameAsync(
+                            $"ProcessDrop.Activate.{maskedId:X4}",
+                            MainThreadDispatcher.WorkPriority.High);
+
+                        if (MuGame.Instance?.ActiveScene?.World == world &&
+                            world.Status == GameControlStatus.Ready &&
+                            ReferenceEquals(obj.World, world) &&
+                            obj.LoadGeneration == loadGeneration &&
+                            IsCurrentDrop(maskedId, dropObj) &&
+                            world.FindDroppedItemById(maskedId) == obj)
+                        {
+                            obj.Hidden = false;
+                            if (isFreshDrop)
+                            {
+                                SoundController.Instance.PlayBufferWithAttenuation(
+                                    soundPath,
+                                    obj.Position,
+                                    world.Walker?.Position ?? obj.Position);
+                            }
+
+                            _logger.LogDebug(
+                                "Spawned dropped item ({DisplayName}) at {PosX},{PosY},{PosZ}. RawId: {RawId:X4}, MaskedId: {MaskedId:X4}",
+                                obj.DisplayName,
+                                obj.Position.X,
+                                obj.Position.Y,
+                                obj.Position.Z,
+                                obj.RawId,
+                                obj.NetworkId);
+                            tcs.TrySetResult(true);
+                        }
+                        else
+                        {
+                            RecycleIfOwned();
+                            tcs.TrySetResult(false);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, $"Error loading dropped item assets for {maskedId:X4}");
-                        world.Objects.Remove(obj);
-                        obj.Recycle();
-                        tcs.TrySetResult(false);
-                        return;
+                        _logger.LogError(ex, "Error loading dropped item assets for {MaskedId:X4}", maskedId);
+                        MuGame.ScheduleOnMainThread(() =>
+                        {
+                            RecycleIfOwned();
+                            tcs.TrySetResult(false);
+                        }, MainThreadDispatcher.WorkPriority.High, $"ProcessDrop.RemoveFailed.{maskedId:X4}");
                     }
-
-                    // Play drop sound
-                    SoundController.Instance.PlayBufferWithAttenuation(soundPath, obj.Position, world.Walker.Position);
-
-                    // Don't set Hidden immediately - let WorldObject.Update handle visibility checks
-                    // The immediate visibility check was causing items to be Hidden incorrectly
-                    _logger.LogDebug($"Spawned dropped item ({obj.DisplayName}) at {obj.Position.X},{obj.Position.Y},{obj.Position.Z}. RawId: {obj.RawId:X4}, MaskedId: {obj.NetworkId:X4}");
-                    tcs.TrySetResult(true);
-                }, Controllers.TaskScheduler.Priority.Low);
+                }, Controllers.TaskScheduler.Priority.Low, $"ProcessDrop.Load.{maskedId:X4}");
 
                 if (!enqueued)
                 {
-                    _logger.LogWarning("Failed to queue dropped item load task for {Id:X4} – scheduler at capacity.", maskedId);
-                    world.Objects.Remove(obj);
-                    obj.Recycle();
+                    _logger.LogWarning(
+                        "Failed to queue dropped item load task for {Id:X4} – scheduler at capacity.",
+                        maskedId);
+                    // Recycle on the graphics thread because the object may own GPU resources.
+                    MuGame.ScheduleOnMainThread(
+                        RecycleIfOwned,
+                        MainThreadDispatcher.WorkPriority.High,
+                        $"ProcessDrop.RecycleQueueFailure.{maskedId:X4}");
                     tcs.TrySetResult(false);
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error processing dropped item on main thread for {maskedId:X4}");
+                _logger.LogError(ex, "Error processing dropped item on main thread for {MaskedId:X4}", maskedId);
                 tcs.TrySetResult(false);
             }
         }

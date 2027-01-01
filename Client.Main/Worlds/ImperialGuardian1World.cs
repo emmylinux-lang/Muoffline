@@ -1,5 +1,6 @@
-﻿using Client.Main.Controls;
+using Client.Main.Controls;
 using Client.Main.Core.Utilities;
+using Client.Main.Objects.Worlds.ImperialGuardian;
 using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
@@ -9,17 +10,27 @@ using System.Threading.Tasks;
 
 namespace Client.Main.Worlds
 {
-    [WorldInfo(72, "Imperial Guardian")]
+    [WorldInfo(69, "Imperial Guardian 1")]
     public class ImperialGuardian1World : WalkableWorldControl
     {
-        public ImperialGuardian1World() : base(worldIndex: 73) // IMPERIAL GUARDIAN (GAION)
+        private GuardianWeatherSystem _weatherSystem;
+
+        public ImperialGuardian1World() : base(worldIndex: 70) // IMPERIAL GUARDIAN (GAION)
         {
 
         }
 
+        public override Task Load()
+        {
+            _weatherSystem = new GuardianWeatherSystem(this);
+            Objects.Add(_weatherSystem);
+
+            return base.Load();
+        }
+
         public override void AfterLoad()
         {
-            Vector2 defaultSpawn = new Vector2(93, 67);
+            Vector2 defaultSpawn = new Vector2(231, 15);
             Walker.Reset();
             bool shouldUseDefaultSpawn = false;
             if (MuGame.Network == null ||
@@ -38,8 +49,21 @@ namespace Client.Main.Worlds
             }
             Walker.MoveTargetPosition = Walker.TargetPosition;
             Walker.Position = Walker.TargetPosition;
-            
+
             base.AfterLoad();
+        }
+
+        public override void Dispose()
+        {
+            if (_weatherSystem != null)
+            {
+                Objects.Remove(_weatherSystem);
+                _weatherSystem.Dispose();
+                _weatherSystem = null;
+            }
+
+            base.Dispose();
         }
     }
 }
+

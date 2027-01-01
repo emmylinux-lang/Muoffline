@@ -148,6 +148,7 @@ DocProject/Help/html
 
 # Click-Once directory
 publish/
+!scripts/publish/
 
 # Publish Web Output
 *.[Pp]ublish.xml
@@ -325,7 +326,22 @@ appsettings.local.json
 .claude/settings.local.json
 ServerPackets/
 SourceMain5.2/
+MuMain/
 OpenMU/
 .claude/
 .codex/
 *.py
+!tools/*.py
+.dotnet_cli_home/
+.serena
+.agents
+
+# MonoGame content pipeline statistics, regenerated on every build
+.mgstats
+graphify*/
+.graphify*/
+/docs/gap-plan/
+*.db
+# UI art originals produced by tools/ui_assets.py (large, regenerable)
+tools/ui_assets/.work/
+tools/remaster/.work/

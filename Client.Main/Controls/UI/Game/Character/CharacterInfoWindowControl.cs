@@ -1,5 +1,8 @@
 using Client.Main.Content;
 using Client.Main.Controllers;
+using Client.Main.Controls.UI.Common;
+using Client.Main.Controls.UI.Game.Common;
+using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
 using Client.Main.Models;
@@ -11,24 +14,23 @@ using Microsoft.Xna.Framework.Input;
 using MUnique.OpenMU.Network.Packets;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Client.Main.Helpers;
-using Client.Main.Controls.UI.Common;
 
 namespace Client.Main.Controls.UI.Game.Character
 {
     public partial class CharacterInfoWindowControl : UIControl, IUiTexturePreloadable
     {
-        private bool _closeHovered;
-        private static int GetFruitProbability(int used, int max) => 0;
-        private const int WINDOW_WIDTH = 280;
-        private const int WINDOW_HEIGHT = 520;
+        private static int WINDOW_WIDTH => UiThemeManager.CurrentId == UiThemeId.Season6
+            ? UiThemeManager.Current.Metrics.CharacterWindowSize.X : OrnateWidth;
+        private static int WINDOW_HEIGHT => UiThemeManager.CurrentId == UiThemeId.Season6
+            ? UiThemeManager.Current.Metrics.CharacterWindowSize.Y : 520;
         private const int STAT_BOX_WIDTH = 170;
-        private const int STAT_BOX_HEIGHT = 21;
         private const int BTN_STAT_COUNT = 5;
 
-        private static readonly float[] s_statRowY =
+        private static bool IsSeason6 => UiThemeManager.CurrentId == UiThemeId.Season6;
+
+        private static readonly float[] s_classicStatRowY =
         {
             140f,
             200f,
@@ -37,33 +39,33 @@ namespace Client.Main.Controls.UI.Game.Character
             410f
         };
 
-        private static readonly string[] s_statShortNames = { "STR", "AGI", "STA", "ENE", "CMD" };
-
-        private static readonly string[] s_tableTexturePaths =
+        private static readonly float[] s_season6StatRowY =
         {
-            "Interface/newui_item_table01(L).tga",
-            "Interface/newui_item_table01(R).tga",
-            "Interface/newui_item_table02(L).tga",
-            "Interface/newui_item_table02(R).tga",
-            "Interface/newui_item_table03(Up).tga",
-            "Interface/newui_item_table03(Dw).tga",
-            "Interface/newui_item_table03(L).tga",
-            "Interface/newui_item_table03(R).tga"
+            330f,
+            388f,
+            446f,
+            504f,
+            562f
         };
+
+        private static float[] s_statRowY => IsSeason6 ? s_season6StatRowY : s_classicStatRowY;
+
+        private static readonly string[] s_statShortNames = { "STR", "AGI", "STA", "ENE", "CMD" };
 
         private static readonly string[] s_additionalPreloadTextures =
         {
-            "Interface/newui_msgbox_back.jpg",
-            "Interface/newui_item_back04.tga",
-            "Interface/newui_item_back02-L.tga",
-            "Interface/newui_item_back02-R.tga",
-            "Interface/newui_item_back03.tga",
-            "Interface/newui_cha_textbox02.tga",
             "Interface/newui_chainfo_btn_level.tga",
             "Interface/newui_exit_00.tga",
             "Interface/newui_chainfo_btn_quest.tga",
             "Interface/newui_chainfo_btn_pet.tga",
             "Interface/newui_chainfo_btn_master.tga"
+        };
+
+        private static readonly string[] s_season6PreloadTextures =
+        {
+            "Interface/Imprint/imprint_panel.OZP",
+            "Interface/Inventory/inv_rect.OZP",
+            "Interface/Imprint/imprint_close.OZP"
         };
 
         private enum TextAlignment
@@ -93,7 +95,7 @@ namespace Client.Main.Controls.UI.Game.Character
 
         private sealed class CharacterInfoButton
         {
-            public CharacterInfoButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick, string label = null)
+            public CharacterInfoButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick)
             {
                 BaseBounds = baseBounds;
                 Texture = texture;
@@ -102,7 +104,6 @@ namespace Client.Main.Controls.UI.Game.Character
                 PressedRect = pressedRect;
                 FrameSize = normalRect?.Size ?? baseBounds.Size;
                 OnClick = onClick;
-                Label = label;
             }
 
             public Rectangle BaseBounds { get; set; }
@@ -112,31 +113,23 @@ namespace Client.Main.Controls.UI.Game.Character
             public Rectangle? PressedRect { get; }
             public Point FrameSize { get; }
             public Action OnClick { get; }
-            public string Label { get; }
             public bool Visible { get; set; } = true;
             public bool Enabled { get; set; } = true;
         }
 
-        private Texture2D _backgroundTexture;
-        private Texture2D _topFrameTexture;
-        private Texture2D _leftFrameTexture;
-        private Texture2D _rightFrameTexture;
-        private Texture2D _bottomFrameTexture;
-        private Texture2D _statTextboxTexture;
         private Texture2D _buttonExitTexture;
         private Texture2D _buttonQuestTexture;
         private Texture2D _buttonPetTexture;
         private Texture2D _buttonMasterTexture;
         private Texture2D _statIncreaseButtonTexture;
-        private Texture2D _tableTopLeftTexture;
-        private Texture2D _tableTopRightTexture;
-        private Texture2D _tableBottomLeftTexture;
-        private Texture2D _tableBottomRightTexture;
-        private Texture2D _tableTopLineTexture;
-        private Texture2D _tableBottomLineTexture;
-        private Texture2D _tableLeftLineTexture;
-        private Texture2D _tableRightLineTexture;
-
+        private Texture2D _s6Panel;
+        private Texture2D _s6Rect;
+        private Texture2D _s6DarkCard;
+        private Texture2D _s6Close;
+        private UiThemeId _loadedTheme = (UiThemeId)(-1);
+        private Task _season6AssetsTask;
+        private Task _modernAssetsTask;
+        private SpriteFont _font;
         private RenderTarget2D _staticSurface;
         private bool _staticSurfaceDirty = true;
 
@@ -169,12 +162,10 @@ namespace Client.Main.Controls.UI.Game.Character
         private CharacterInfoButton _questButton;
         private CharacterInfoButton _petButton;
         private CharacterInfoButton _masterButton;
-        private CharacterInfoButton _skillButton;
-
-        public event Action SkillPanelRequested;
 
         private int _hoveredButtonIndex = -1;
         private int _pressedButtonIndex = -1;
+        private bool _closeHovered;
 
         private CharacterState _characterState;
         private NetworkManager _networkManager;
@@ -190,6 +181,9 @@ namespace Client.Main.Controls.UI.Game.Character
             ControlSize = new Point(WINDOW_WIDTH, WINDOW_HEIGHT);
             ViewSize = ControlSize;
             AutoViewSize = false;
+            // Drawn at this fraction of the layout: the Season 6 layout scales its own rects by Scale, the ornate
+            // one is drawn under UiScaler.PushLocalScale and hit-tests in layout units (OrnateToLayout).
+            Scale = 0.85f;
             Interactive = true;
             Visible = false;
 
@@ -210,20 +204,24 @@ namespace Client.Main.Controls.UI.Game.Character
         }
 
         public IEnumerable<string> GetPreloadTexturePaths()
-            => s_additionalPreloadTextures.Concat(s_tableTexturePaths);
+            => IsSeason6 ? s_season6PreloadTextures : s_additionalPreloadTextures;
 
         public override async Task Load()
         {
             await base.Load();
 
-            var tl = TextureLoader.Instance;
+            if (IsSeason6)
+            {
+                await EnsureSeason6AssetsAsync();
+                _font = GraphicsManager.Instance.Font;
+                InitializeLayout();
+                InvalidateStaticSurface();
+                UpdateDisplayData();
+                _loadedTheme = UiThemeManager.CurrentId;
+                return;
+            }
 
-            _backgroundTexture = await tl.PrepareAndGetTexture("Interface/newui_msgbox_back.jpg");
-            _topFrameTexture = await tl.PrepareAndGetTexture("Interface/newui_item_back04.tga");
-            _leftFrameTexture = await tl.PrepareAndGetTexture("Interface/newui_item_back02-L.tga");
-            _rightFrameTexture = await tl.PrepareAndGetTexture("Interface/newui_item_back02-R.tga");
-            _bottomFrameTexture = await tl.PrepareAndGetTexture("Interface/newui_item_back03.tga");
-            _statTextboxTexture = await tl.PrepareAndGetTexture("Interface/newui_cha_textbox02.tga");
+            var tl = TextureLoader.Instance;
 
             _buttonExitTexture = await tl.PrepareAndGetTexture("Interface/newui_exit_00.tga");
             _buttonQuestTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_quest.tga");
@@ -231,19 +229,60 @@ namespace Client.Main.Controls.UI.Game.Character
             _buttonMasterTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_master.tga");
             _statIncreaseButtonTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_level.tga");
 
-            var tableTextures = await Task.WhenAll(s_tableTexturePaths.Select(path => tl.PrepareAndGetTexture(path)));
-            _tableTopLeftTexture = tableTextures.ElementAtOrDefault(0);
-            _tableTopRightTexture = tableTextures.ElementAtOrDefault(1);
-            _tableBottomLeftTexture = tableTextures.ElementAtOrDefault(2);
-            _tableBottomRightTexture = tableTextures.ElementAtOrDefault(3);
-            _tableTopLineTexture = tableTextures.ElementAtOrDefault(4);
-            _tableBottomLineTexture = tableTextures.ElementAtOrDefault(5);
-            _tableLeftLineTexture = tableTextures.ElementAtOrDefault(6);
-            _tableRightLineTexture = tableTextures.ElementAtOrDefault(7);
-
             InitializeLayout();
             InvalidateStaticSurface();
             UpdateDisplayData();
+            _loadedTheme = UiThemeManager.CurrentId;
+        }
+
+        public Task EnsureSeason6AssetsAsync()
+        {
+            if (!IsSeason6)
+                return Task.CompletedTask;
+            return _season6AssetsTask ??= LoadSeason6AssetsAsync();
+        }
+
+        private async Task LoadSeason6AssetsAsync()
+        {
+            async Task<Texture2D> Load(string path, string fallback = null)
+            {
+                try { return await UiThemeManager.LoadThemeTextureAsync(path, fallback); }
+                catch { return null; }
+            }
+
+            _s6Panel = await Load("Interface/Imprint/imprint_panel.OZP", "Interface/GFx/NpcShop_I3.ozd");
+            _s6Rect = await Load("Interface/Inventory/inv_rect.OZP");
+            _s6DarkCard = await Load("Interface/Imprint/imprint_dark_card.OZP");
+            _s6Close = await Load("Interface/Imprint/imprint_close.OZP", "Interface/newui_exit_00.tga");
+            InvalidateStaticSurface();
+        }
+
+        private Task EnsureModernAssetsAsync()
+        {
+            if (_buttonExitTexture != null || _modernAssetsTask != null)
+                return _modernAssetsTask ?? Task.CompletedTask;
+
+            return _modernAssetsTask = LoadModernAssetsAsync();
+        }
+
+        private async Task LoadModernAssetsAsync()
+        {
+            var tl = TextureLoader.Instance;
+            try
+            {
+                _buttonExitTexture = await tl.PrepareAndGetTexture("Interface/newui_exit_00.tga");
+                _buttonQuestTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_quest.tga");
+                _buttonPetTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_pet.tga");
+                _buttonMasterTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_master.tga");
+                _statIncreaseButtonTexture = await tl.PrepareAndGetTexture("Interface/newui_chainfo_btn_level.tga");
+            }
+            catch
+            {
+                // The procedural Modern fallback remains usable when an original asset is absent.
+            }
+
+            InitializeLayout();
+            InvalidateStaticSurface();
         }
 
         private void InitializeLayout()
@@ -256,36 +295,36 @@ namespace Client.Main.Controls.UI.Game.Character
             float statValueYoffset = -2f;
             float statDetailYOffset = 15f;
 
-            _nameText = CreateText(new Vector2(WINDOW_WIDTH / 2f, 5f), 13f, Color.White, TextAlignment.Center);
-            _classText = CreateText(new Vector2(WINDOW_WIDTH / 2f, 23f), 12f, Color.LightGray, TextAlignment.Center);
-            _levelText = CreateText(new Vector2(28f, 60f), 11f, new Color(230, 230, 0));
-            _expText = CreateText(new Vector2(28f, 78f), 10f, Color.WhiteSmoke);
-            _fruitProbText = CreateText(new Vector2(28f, 96f), 10f, new Color(76, 197, 254));
-            _fruitStatsText = CreateText(new Vector2(28f, 114f), 10f, new Color(76, 197, 254));
-            _statPointsText = CreateText(new Vector2(155f, 60f), 11f, new Color(255, 138, 0));
+            _nameText = CreateText(new Vector2(WINDOW_WIDTH / 2f, IsSeason6 ? 58f : 7f), 13f, ModernHudTheme.TextWhite, TextAlignment.Center);
+            _classText = CreateText(new Vector2(WINDOW_WIDTH / 2f, IsSeason6 ? 73f : 25f), 11f, ModernHudTheme.TextGold, TextAlignment.Center);
+            _levelText = CreateText(new Vector2(IsSeason6 ? 32f : 26f, IsSeason6 ? 141f : 61f), 11f, ModernHudTheme.TextWhite);
+            _expText = CreateText(new Vector2(IsSeason6 ? 32f : 26f, IsSeason6 ? 160f : 79f), 10f, ModernHudTheme.TextGray);
+            _fruitProbText = CreateText(new Vector2(IsSeason6 ? 32f : 26f, IsSeason6 ? 179f : 97f), 10f, ModernHudTheme.SecondaryBright);
+            _fruitStatsText = CreateText(new Vector2(IsSeason6 ? 32f : 26f, IsSeason6 ? 256f : 115f), 10f, ModernHudTheme.SecondaryBright);
+            _statPointsText = CreateText(new Vector2(IsSeason6 ? 32f : 158f, IsSeason6 ? 246f : 61f), 11f, ModernHudTheme.Warning);
 
             for (int i = 0; i < BTN_STAT_COUNT; i++)
             {
                 float rowY = s_statRowY[i];
-                _statValueTexts[i] = CreateText(new Vector2(statValueLeft, rowY + statValueYoffset), 11f, new Color(230, 230, 0), TextAlignment.Left);
+                _statValueTexts[i] = CreateText(new Vector2(statValueLeft, rowY + statValueYoffset), 11f, ModernHudTheme.TextGold, TextAlignment.Left);
             }
 
-            _strDetail1Text = CreateText(new Vector2(25f, s_statRowY[0] + statDetailYOffset), 10f, Color.LightGray);
-            _strDetail2Text = CreateText(new Vector2(25f, s_statRowY[0] + statDetailYOffset + 16f), 10f, Color.LightGray);
+            _strDetail1Text = CreateText(new Vector2(25f, s_statRowY[0] + statDetailYOffset), 10f, ModernHudTheme.TextGray);
+            _strDetail2Text = CreateText(new Vector2(25f, s_statRowY[0] + statDetailYOffset + 16f), 10f, ModernHudTheme.TextGray);
 
-            _agiDetail1Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset), 10f, Color.LightGray);
-            _agiDetail2Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset + 16f), 10f, Color.LightGray);
-            _agiDetail3Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset + 32f), 10f, Color.LightGray);
+            _agiDetail1Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset), 10f, ModernHudTheme.TextGray);
+            _agiDetail2Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset + 16f), 10f, ModernHudTheme.TextGray);
+            _agiDetail3Text = CreateText(new Vector2(25f, s_statRowY[1] + statDetailYOffset + 32f), 10f, ModernHudTheme.TextGray);
 
-            _vitDetail1Text = CreateText(new Vector2(25f, s_statRowY[2] + statDetailYOffset), 10f, Color.LightGray);
-            _vitDetail2Text = CreateText(new Vector2(25f, s_statRowY[2] + statDetailYOffset + 16f), 10f, Color.LightGray);
+            _vitDetail1Text = CreateText(new Vector2(25f, s_statRowY[2] + statDetailYOffset), 10f, ModernHudTheme.TextGray);
+            _vitDetail2Text = CreateText(new Vector2(25f, s_statRowY[2] + statDetailYOffset + 16f), 10f, ModernHudTheme.TextGray);
 
-            _eneDetail1Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset), 10f, Color.LightGray);
-            _eneDetail2Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset + 16f), 10f, Color.LightGray);
-            _eneDetail3Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset + 32f), 10f, Color.LightGray);
+            _eneDetail1Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset), 10f, ModernHudTheme.TextGray);
+            _eneDetail2Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset + 16f), 10f, ModernHudTheme.TextGray);
+            _eneDetail3Text = CreateText(new Vector2(25f, s_statRowY[3] + statDetailYOffset + 32f), 10f, ModernHudTheme.TextGray);
 
-            _pvmInfo1Text = CreateText(new Vector2(18f, s_statRowY[4] + 20f), 10f, new Color(255, 200, 100));
-            _pvmInfo2Text = CreateText(new Vector2(18f, s_statRowY[4] + 38f), 10f, new Color(255, 200, 100));
+            _pvmInfo1Text = CreateText(new Vector2(25f, s_statRowY[4] + 18f), 10f, ModernHudTheme.Warning);
+            _pvmInfo2Text = CreateText(new Vector2(25f, s_statRowY[4] + 35f), 10f, ModernHudTheme.Warning);
 
             // Stat increase buttons
             for (int i = 0; i < BTN_STAT_COUNT; i++)
@@ -348,19 +387,6 @@ namespace Client.Main.Controls.UI.Game.Character
                 _logger.LogInformation("Master Level button clicked.");
                 SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
             });
-
-            _skillButton = CreateButton(
-                new Rectangle(212, WINDOW_HEIGHT - 40, 52, 29),
-                null,
-                null,
-                null,
-                null,
-                () =>
-                {
-                    SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
-                    SkillPanelRequested?.Invoke();
-                },
-                label: "Skill");
         }
 
         private CharacterInfoTextEntry CreateText(Vector2 basePosition, float fontSize, Color color, TextAlignment alignment = TextAlignment.Left)
@@ -444,7 +470,7 @@ namespace Client.Main.Controls.UI.Game.Character
             return 1;
         }
 
-        private CharacterInfoButton CreateButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick, string label = null)
+        private CharacterInfoButton CreateButton(Rectangle baseBounds, Texture2D texture, Rectangle? normalRect, Rectangle? hoverRect, Rectangle? pressedRect, Action onClick)
         {
             if (normalRect.HasValue)
             {
@@ -452,7 +478,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 baseBounds.Height = normalRect.Value.Height;
             }
 
-            var button = new CharacterInfoButton(baseBounds, texture, normalRect, hoverRect, pressedRect, onClick, label);
+            var button = new CharacterInfoButton(baseBounds, texture, normalRect, hoverRect, pressedRect, onClick);
             _buttons.Add(button);
             return button;
         }
@@ -481,15 +507,15 @@ namespace Client.Main.Controls.UI.Game.Character
                 return;
             }
 
-            _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(graphicsDevice, WINDOW_WIDTH, WINDOW_HEIGHT, false, SurfaceFormat.Color, DepthFormat.None);
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
+            _staticSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(graphicsDevice, WINDOW_WIDTH, WINDOW_HEIGHT);
 
             var previousTargets = graphicsDevice.GetRenderTargets();
             graphicsDevice.SetRenderTarget(_staticSurface);
             graphicsDevice.Clear(Color.Transparent);
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend))
+            using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp))
             {
                 DrawStaticElements(spriteBatch);
             }
@@ -500,158 +526,158 @@ namespace Client.Main.Controls.UI.Game.Character
 
         private void DrawStaticElements(SpriteBatch spriteBatch)
         {
-            if (_backgroundTexture != null)
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null)
             {
-                spriteBatch.Draw(_backgroundTexture, new Rectangle(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT), Color.White);
+                return;
             }
 
-            if (_topFrameTexture != null)
+            if (IsSeason6)
             {
-                spriteBatch.Draw(_topFrameTexture, new Rectangle(0, 0, WINDOW_WIDTH + 97, 74), Color.White);
+                DrawSeason6StaticElements(spriteBatch);
+                return;
             }
 
-            if (_leftFrameTexture != null)
+            Rectangle window = new(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
+            spriteBatch.Draw(pixel, window, ModernHudTheme.BorderOuter);
+            UiDrawHelper.DrawVerticalGradient(
+                spriteBatch,
+                new Rectangle(2, 2, WINDOW_WIDTH - 4, WINDOW_HEIGHT - 4),
+                ModernHudTheme.BgDark,
+                ModernHudTheme.BgDarkest);
+            UiDrawHelper.DrawCornerAccents(spriteBatch, window, ModernHudTheme.Accent * 0.4f);
+
+            DrawModernPanel(spriteBatch, new Rectangle(8, 6, WINDOW_WIDTH - 16, 40), ModernHudTheme.BgMid, true);
+            spriteBatch.Draw(pixel, new Rectangle(20, 8, WINDOW_WIDTH - 40, 2), ModernHudTheme.Accent * 0.8f);
+            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(20, 47, 120, 1), Color.Transparent, ModernHudTheme.BorderInner);
+            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(140, 47, 120, 1), ModernHudTheme.BorderInner, Color.Transparent);
+
+            DrawModernPanel(spriteBatch, new Rectangle(14, 53, WINDOW_WIDTH - 28, 78), ModernHudTheme.BgMid);
+            spriteBatch.Draw(pixel, new Rectangle(18, 58, 2, 68), ModernHudTheme.Secondary * 0.65f);
+
+            for (int i = 0; i < BTN_STAT_COUNT; i++)
             {
-                spriteBatch.Draw(_leftFrameTexture, new Rectangle(0, 0, 26, WINDOW_HEIGHT + 250), Color.White);
+                int rowTop = (int)s_statRowY[i] - 5;
+                int rowBottom = i + 1 < BTN_STAT_COUNT ? (int)s_statRowY[i + 1] - 8 : 466;
+                Rectangle row = new(14, rowTop, WINDOW_WIDTH - 28, Math.Max(48, rowBottom - rowTop));
+                DrawModernPanel(spriteBatch, row, ModernHudTheme.SlotBg);
+                spriteBatch.Draw(pixel, new Rectangle(row.X + 4, row.Y + 5, 2, row.Height - 10), ModernHudTheme.AccentDim * 0.8f);
+                spriteBatch.Draw(pixel, new Rectangle(row.X + 10, (int)s_statRowY[i] + 13, row.Width - 20, 1), ModernHudTheme.BorderInner * 0.35f);
             }
 
-            if (_rightFrameTexture != null)
+            DrawModernPanel(spriteBatch, new Rectangle(14, 472, WINDOW_WIDTH - 28, 38), ModernHudTheme.BgMid);
+
+            SpriteFont font = GraphicsManager.Instance.Font;
+            if (font == null)
             {
-                spriteBatch.Draw(_rightFrameTexture, new Rectangle(WINDOW_WIDTH - 17, 0, 26, WINDOW_HEIGHT + 250), Color.White);
+                return;
             }
 
-            if (_bottomFrameTexture != null)
+            float labelScale = 10f / Constants.BASE_FONT_SIZE;
+            for (int i = 0; i < BTN_STAT_COUNT; i++)
             {
-                spriteBatch.Draw(_bottomFrameTexture, new Rectangle(0, WINDOW_HEIGHT - 40, WINDOW_WIDTH + 97, 55), Color.White);
+                string label = i == BTN_STAT_COUNT - 1 && !_lastIsDarkLordFamily
+                    ? "COMBAT"
+                    : s_statShortNames[i];
+                Vector2 position = new(23f, s_statRowY[i] - 1f);
+                spriteBatch.DrawString(font, label, position + Vector2.One, Color.Black * 0.6f,
+                    0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, label, position, ModernHudTheme.TextGold,
+                    0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
             }
-
-            if (_statTextboxTexture != null)
-            {
-                float statBoxLeft = GetStatBoxLeft();
-
-                // Draw stat boxes - only show Leadership (5th stat) for Dark Lord family
-                int statBoxCount = _lastIsDarkLordFamily ? BTN_STAT_COUNT : BTN_STAT_COUNT - 1;
-                for (int i = 0; i < statBoxCount; i++)
-                {
-                    spriteBatch.Draw(_statTextboxTexture,
-                        new Rectangle((int)statBoxLeft, (int)s_statRowY[i], STAT_BOX_WIDTH, STAT_BOX_HEIGHT),
-                        Color.White);
-                }
-
-                // Draw stat short names
-                var font = GraphicsManager.Instance.Font;
-                if (font != null)
-                {
-                    float labelScale = 10f / Constants.BASE_FONT_SIZE;
-                    float labelX = statBoxLeft + 8f;
-                    for (int i = 0; i < statBoxCount; i++)
-                    {
-                        spriteBatch.DrawString(font,
-                            s_statShortNames[i],
-                            new Vector2(labelX, s_statRowY[i] - 1f),
-                            new Color(230, 230, 0),
-                            0f,
-                            Vector2.Zero,
-                            labelScale,
-                            SpriteEffects.None,
-                            0f);
-                    }
-                }
-            }
-
-            // Draw info table background
-            DrawInfoTableSurface(spriteBatch, new Vector2(18f, 55f));
         }
 
-        private void DrawInfoTableSurface(SpriteBatch spriteBatch, Vector2 origin)
+        private void DrawSeason6StaticElements(SpriteBatch spriteBatch)
         {
-            const int tableWidth = WINDOW_WIDTH - 36;
-            const int tableHeight = 80;
-
             var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel != null)
+            var window = new Rectangle(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
+            if (IsUsableTexture(_s6Panel))
+                spriteBatch.Draw(_s6Panel, window, Color.White);
+            else
             {
-                spriteBatch.Draw(pixel, new Rectangle((int)origin.X, (int)origin.Y, tableWidth, tableHeight), Color.Black * 0.3f);
+                spriteBatch.Draw(pixel, window, ModernHudTheme.BorderOuter);
+                UiDrawHelper.DrawVerticalGradient(spriteBatch, new Rectangle(2, 2, WINDOW_WIDTH - 4, WINDOW_HEIGHT - 4),
+                    ModernHudTheme.BgDark, ModernHudTheme.BgDarkest);
             }
 
-            int cornerSizeTopLeftWidth = _tableTopLeftTexture?.Width ?? 0;
-            int cornerSizeTopLeftHeight = _tableTopLeftTexture?.Height ?? 0;
-            int cornerSizeTopRightWidth = _tableTopRightTexture?.Width ?? 0;
-            int cornerSizeTopRightHeight = _tableTopRightTexture?.Height ?? 0;
-            int cornerSizeBottomLeftWidth = _tableBottomLeftTexture?.Width ?? 0;
-            int cornerSizeBottomLeftHeight = _tableBottomLeftTexture?.Height ?? 0;
-            int cornerSizeBottomRightWidth = _tableBottomRightTexture?.Width ?? 0;
-            int cornerSizeBottomRightHeight = _tableBottomRightTexture?.Height ?? 0;
-
-            if (_tableTopLeftTexture != null)
+            if (IsUsableTexture(_s6Rect))
             {
-                spriteBatch.Draw(_tableTopLeftTexture,
-                    new Rectangle((int)origin.X, (int)origin.Y, cornerSizeTopLeftWidth, cornerSizeTopLeftHeight),
-                    Color.White);
+                DrawNineSlice(spriteBatch, _s6Rect,
+                    new Rectangle(CharacterLayout.CardX, CharacterLayout.HeaderY, CharacterLayout.CardW, CharacterLayout.HeaderH));
+                DrawNineSlice(spriteBatch, _s6Rect,
+                    new Rectangle(CharacterLayout.CardX, CharacterLayout.PointsY, CharacterLayout.CardW, CharacterLayout.PointsH));
+                DrawNineSlice(spriteBatch, _s6Rect,
+                    new Rectangle(CharacterLayout.CardX, CharacterLayout.StatsY, CharacterLayout.CardW, CharacterLayout.StatsH));
+            }
+            else
+            {
+                DrawCharacterCard(spriteBatch, new Rectangle(CharacterLayout.CardX, CharacterLayout.HeaderY, CharacterLayout.CardW, CharacterLayout.HeaderH));
+                DrawCharacterCard(spriteBatch, new Rectangle(CharacterLayout.CardX, CharacterLayout.PointsY, CharacterLayout.CardW, CharacterLayout.PointsH));
+                DrawCharacterCard(spriteBatch, new Rectangle(CharacterLayout.CardX, CharacterLayout.StatsY, CharacterLayout.CardW, CharacterLayout.StatsH));
             }
 
-            if (_tableTopRightTexture != null)
+            if (IsUsableTexture(_s6DarkCard))
+                spriteBatch.Draw(_s6DarkCard, new Rectangle(CharacterLayout.CardX + 4, CharacterLayout.StatsY + 4,
+                    CharacterLayout.CardW - 8, CharacterLayout.StatsH - 8), Color.White);
+        }
+
+        private void DrawCharacterCard(SpriteBatch spriteBatch, Rectangle rect)
+        {
+            UiDrawHelper.DrawPanel(spriteBatch, rect, ModernHudTheme.BgMid,
+                ModernHudTheme.BorderInner, ModernHudTheme.BorderOuter,
+                ModernHudTheme.BorderHighlight * 0.25f);
+        }
+
+        private static bool IsUsableTexture(Texture2D texture)
+            => texture != null && !texture.IsDisposed;
+
+        private static void DrawNineSlice(SpriteBatch spriteBatch, Texture2D texture, Rectangle destination, int margin = 8)
+        {
+            if (!IsUsableTexture(texture) || destination.Width <= margin * 2 || destination.Height <= margin * 2)
             {
-                spriteBatch.Draw(_tableTopRightTexture,
-                    new Rectangle((int)(origin.X + tableWidth - cornerSizeTopRightWidth), (int)origin.Y, cornerSizeTopRightWidth, cornerSizeTopRightHeight),
-                    Color.White);
+                if (IsUsableTexture(texture)) spriteBatch.Draw(texture, destination, Color.White);
+                return;
             }
 
-            if (_tableBottomLeftTexture != null)
-            {
-                spriteBatch.Draw(_tableBottomLeftTexture,
-                    new Rectangle((int)origin.X, (int)(origin.Y + tableHeight - cornerSizeBottomLeftHeight), cornerSizeBottomLeftWidth, cornerSizeBottomLeftHeight),
-                    Color.White);
-            }
+            int sw = texture.Width - margin * 2;
+            int sh = texture.Height - margin * 2;
+            int dw = destination.Width - margin * 2;
+            int dh = destination.Height - margin * 2;
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y, margin, margin), new Rectangle(0, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y, margin, margin), new Rectangle(texture.Width - margin, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Bottom - margin, margin, margin), new Rectangle(0, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Bottom - margin, margin, margin), new Rectangle(texture.Width - margin, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y, dw, margin), new Rectangle(margin, 0, sw, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Bottom - margin, dw, margin), new Rectangle(margin, texture.Height - margin, sw, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y + margin, margin, dh), new Rectangle(0, margin, margin, sh), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y + margin, margin, dh), new Rectangle(texture.Width - margin, margin, margin, sh), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y + margin, dw, dh), new Rectangle(margin, margin, sw, sh), Color.White);
+        }
 
-            if (_tableBottomRightTexture != null)
-            {
-                spriteBatch.Draw(_tableBottomRightTexture,
-                    new Rectangle((int)(origin.X + tableWidth - cornerSizeBottomRightWidth), (int)(origin.Y + tableHeight - cornerSizeBottomRightHeight), cornerSizeBottomRightWidth, cornerSizeBottomRightHeight),
-                    Color.White);
-            }
-
-            int horizontalStartX = cornerSizeTopLeftWidth;
-            int horizontalEndX = tableWidth - cornerSizeTopRightWidth;
-            int horizontalWidth = Math.Max(0, horizontalEndX - horizontalStartX);
-
-            if (_tableTopLineTexture != null && horizontalWidth > 0)
-            {
-                spriteBatch.Draw(_tableTopLineTexture,
-                    new Rectangle((int)(origin.X + horizontalStartX), (int)origin.Y, horizontalWidth, _tableTopLineTexture.Height),
-                    Color.White);
-            }
-
-            if (_tableBottomLineTexture != null && horizontalWidth > 0)
-            {
-                spriteBatch.Draw(_tableBottomLineTexture,
-                    new Rectangle((int)(origin.X + horizontalStartX), (int)(origin.Y + tableHeight - _tableBottomLineTexture.Height), horizontalWidth, _tableBottomLineTexture.Height),
-                    Color.White);
-            }
-
-            int verticalStartY = cornerSizeTopLeftHeight;
-            int verticalEndY = tableHeight - cornerSizeBottomLeftHeight;
-            int verticalHeight = Math.Max(0, verticalEndY - verticalStartY);
-
-            if (_tableLeftLineTexture != null && verticalHeight > 0)
-            {
-                spriteBatch.Draw(_tableLeftLineTexture,
-                    new Rectangle((int)origin.X, (int)(origin.Y + verticalStartY), _tableLeftLineTexture.Width, verticalHeight),
-                    Color.White);
-            }
-
-            if (_tableRightLineTexture != null && verticalHeight > 0)
-            {
-                spriteBatch.Draw(_tableRightLineTexture,
-                    new Rectangle((int)(origin.X + tableWidth - _tableRightLineTexture.Width), (int)(origin.Y + verticalStartY), _tableRightLineTexture.Width, verticalHeight),
-                    Color.White);
-            }
+        private static void DrawModernPanel(SpriteBatch spriteBatch, Rectangle rectangle, Color background, bool glow = false)
+        {
+            UiDrawHelper.DrawPanel(
+                spriteBatch,
+                rectangle,
+                background,
+                ModernHudTheme.BorderInner,
+                ModernHudTheme.BorderOuter,
+                ModernHudTheme.BorderHighlight * 0.3f,
+                glow,
+                glow ? ModernHudTheme.Accent * 0.12f : null);
         }
 
         public override void Update(GameTime gameTime)
         {
-            if (!Visible)
+            if (!Visible || Scene is Scenes.GameScene { PauseMenu.Visible: true })
             {
+                return;
+            }
+
+            if (TryConsumeEscape())
+            {
+                HideWindow();
+                SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                 return;
             }
 
@@ -663,17 +689,30 @@ namespace Client.Main.Controls.UI.Game.Character
 
         private void HandleButtonInput()
         {
+            if (!IsSeason6)
+            {
+                HandleOrnateInput();
+                return;
+            }
+
             var mouseState = MuGame.Instance.UiMouseState;
             var prevMouseState = MuGame.Instance.PrevUiMouseState;
-            var mousePosition = mouseState.Position;
+            var mousePosition = PointerForHitTest(mouseState.Position);
 
             bool leftPressed = mouseState.LeftButton == ButtonState.Pressed;
             bool leftJustPressed = leftPressed && prevMouseState.LeftButton == ButtonState.Released;
             bool leftJustReleased = mouseState.LeftButton == ButtonState.Released && prevMouseState.LeftButton == ButtonState.Pressed;
+            float controlScale = Scale;
+            _closeHovered = GetHeaderCloseRectangle(controlScale).Contains(mousePosition);
+
+            if (leftJustReleased && _closeHovered)
+            {
+                HideWindow();
+                SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+                return;
+            }
 
             _hoveredButtonIndex = -1;
-
-            float controlScale = Scale;
 
             for (int i = 0; i < _buttons.Count; i++)
             {
@@ -720,17 +759,30 @@ namespace Client.Main.Controls.UI.Game.Character
                 return;
             }
 
-            EnsureStaticSurface();
+            if (IsSeason6)
+                EnsureStaticSurface();
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
             SpriteBatchScope? scope = null;
             if (!SpriteBatchScope.BatchIsBegun)
             {
-                scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, transform: UiScaler.SpriteTransform);
+                scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, transform: UiScaler.SpriteTransform);
             }
 
             try
             {
+                if (!IsSeason6)
+                {
+                    using (UiScaler.PushLocalScale(DisplayRectangle.Location.ToVector2(), Scale))
+                    using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
+                               transform: UiScaler.SpriteTransform))
+                    {
+                        DrawOrnate(spriteBatch);
+                    }
+                    DrawStatHint(spriteBatch, font);
+                    return;
+                }
+
                 if (_staticSurface != null && !_staticSurface.IsDisposed)
                 {
                     spriteBatch.Draw(_staticSurface, DisplayRectangle, Color.White * Alpha);
@@ -738,11 +790,80 @@ namespace Client.Main.Controls.UI.Game.Character
 
                 DrawTexts(spriteBatch, font);
                 DrawButtons(spriteBatch);
+                DrawHeaderCloseButton(spriteBatch);
+                DrawStatHint(spriteBatch, font);
             }
             finally
             {
                 scope?.Dispose();
             }
+        }
+
+        private void DrawStatHint(SpriteBatch sb, SpriteFont font)
+        {
+            if (_characterState == null || !IsMouseOver)
+                return;
+
+            Point mouse = PointerForHitTest(MuGame.Instance.UiMouseState.Position);
+            Point local = OrnateToLayout(mouse) - DisplayRectangle.Location;
+            bool OverStat(int index)
+            {
+                if (IsSeason6)
+                    return local.X >= 20 && local.X < WINDOW_WIDTH - 72 &&
+                           local.Y >= s_statRowY[index] - 4 && local.Y < s_statRowY[index] + (index == 4 ? 15 : 45);
+                if (_ornateCards.Count <= index)
+                    return false;
+                var card = _ornateCards[index];
+                return card.Local.Contains(local) && !card.PlusLocal.Contains(local);
+            }
+
+            string text;
+            if (OverStat(0))
+            {
+                // OpenMU Luck and ExcellentPhysical/Wizardry/Curse option 6.
+                // Report their contribution only. The server also applies master and set bonuses.
+                int critical = 0, excellent = 0;
+                for (byte slot = 0; slot <= 9; slot++)
+                {
+                    var data = _characterState.GetInventorySlot(slot);
+                    if (slot == 8 || !ItemDatabase.TryGetItemGroupAndNumber(data, out byte group, out _))
+                        continue;
+                    var item = ItemDatabase.ParseItemDetails(data);
+                    if (item.Durability == 0)
+                        continue;
+                    if (item.HasLuck)
+                        critical += 5;
+                    if ((group <= 5 || slot == 9) && (item.ExcellentFlags & 0x20) != 0)
+                        excellent += 10;
+                }
+
+                text = $"Equipment bonuses\nCritical chance (Luck) +{critical}%\nExcellent chance +{excellent}%" +
+                       "\nCritical: max base damage\nExcellent: max base damage +20%";
+            }
+            else if (_lastIsDarkLordFamily && OverStat(4))
+            {
+                // OpenMU ClassDarkLord and Season Six Earthshake, before other modifiers.
+                int cmd = _characterState.TotalLeadership;
+                text = $"Command bonuses\nPvM attack rate +{cmd / 10}" +
+                       $"\nRaven damage +{cmd / 8} ~ +{cmd / 4}\nRaven speed +{cmd / 50}" +
+                       $"\nDark Horse Earthshake +{cmd / 5}";
+            }
+            else
+            {
+                return;
+            }
+
+            const float scale = 0.52f;
+            Vector2 size = font.MeasureString(text) * scale;
+            int width = (int)MathF.Ceiling(size.X) + 16;
+            int height = (int)MathF.Ceiling(size.Y) + 12;
+            int x = mouse.X + 12 + width <= UiScaler.VirtualSize.X ? mouse.X + 12 : Math.Max(0, mouse.X - width - 12);
+            int y = Math.Clamp(mouse.Y, 0, Math.Max(0, UiScaler.VirtualSize.Y - height));
+            var bounds = new Rectangle(x, y, width, height);
+            sb.Draw(GraphicsManager.Instance.Pixel, bounds, new Color(11, 13, 18, 245));
+            UiDrawHelper.DrawBorder(sb, bounds, ModernHudTheme.BorderOuter);
+            sb.DrawString(font, text, new Vector2(x + 8, y + 6), ModernHudTheme.TextWhite,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
         private void DrawTexts(SpriteBatch spriteBatch, SpriteFont font)
@@ -771,13 +892,44 @@ namespace Client.Main.Controls.UI.Game.Character
                         break;
                 }
 
-                spriteBatch.DrawString(font, entry.Text, pos, entry.Color * Alpha, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, entry.Text, pos + Vector2.One * controlScale, Color.Black * (0.65f * Alpha),
+                    0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(font, entry.Text, pos, entry.Color * Alpha,
+                    0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
             }
         }
 
         private void DrawButtons(SpriteBatch spriteBatch)
         {
             float controlScale = Scale;
+            if (IsSeason6)
+            {
+                for (int i = 0; i < BTN_STAT_COUNT; i++)
+                {
+                    var button = _buttons[i];
+                    if (!button.Visible)
+                        continue;
+
+                    Rectangle rect = GetButtonRectangle(button, controlScale);
+                    bool highlighted = (_hoveredButtonIndex == i || _pressedButtonIndex == i) && button.Enabled;
+                    UiDrawHelper.DrawPanel(spriteBatch, rect,
+                        highlighted ? ModernHudTheme.AccentDim : ModernHudTheme.BgLight,
+                        highlighted ? ModernHudTheme.Accent : ModernHudTheme.BorderInner,
+                        ModernHudTheme.BorderOuter);
+                    if (GraphicsManager.Instance.Font != null)
+                    {
+                        const string plus = "+";
+                        float scale = 0.42f * controlScale;
+                        Vector2 size = GraphicsManager.Instance.Font.MeasureString(plus) * scale;
+                        Vector2 pos = new(rect.Center.X - size.X / 2f, rect.Center.Y - size.Y / 2f);
+                        spriteBatch.DrawString(GraphicsManager.Instance.Font, plus, pos, ModernHudTheme.TextWhite,
+                            0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                    }
+                }
+
+                return;
+            }
+
             for (int i = 0; i < _buttons.Count; i++)
             {
                 var button = _buttons[i];
@@ -787,6 +939,17 @@ namespace Client.Main.Controls.UI.Game.Character
                 }
 
                 Rectangle destRect = GetButtonRectangle(button, controlScale);
+                Rectangle panelRect = new(destRect.X - 2, destRect.Y - 2, destRect.Width + 4, destRect.Height + 4);
+                bool highlighted = (_hoveredButtonIndex == i || _pressedButtonIndex == i) && button.Enabled;
+                UiDrawHelper.DrawVerticalGradient(
+                    spriteBatch,
+                    panelRect,
+                    highlighted ? ModernHudTheme.BgLighter : ModernHudTheme.BgLight,
+                    ModernHudTheme.BgDarkest);
+                UiDrawHelper.DrawBorder(
+                    spriteBatch,
+                    panelRect,
+                    highlighted ? ModernHudTheme.Accent : ModernHudTheme.BorderInner);
                 Rectangle? sourceRect = button.NormalRect;
                 if (_pressedButtonIndex == i && button.Enabled && button.PressedRect.HasValue)
                 {
@@ -813,42 +976,6 @@ namespace Client.Main.Controls.UI.Game.Character
                 {
                     spriteBatch.Draw(button.Texture, destRect, sourceRect, baseColor);
                 }
-                else if (!string.IsNullOrEmpty(button.Label))
-                {
-                    var pixel = GraphicsManager.Instance.Pixel;
-                    var font = GraphicsManager.Instance.Font;
-                    var fill = _pressedButtonIndex == i && button.Enabled
-                        ? new Color(180, 146, 62, 235)
-                        : (_hoveredButtonIndex == i && button.Enabled
-                            ? new Color(54, 48, 36, 235)
-                            : new Color(22, 26, 38, 230));
-                    var border = button.Enabled
-                        ? new Color(212, 175, 85, 235)
-                        : new Color(110, 100, 75, 180);
-
-                    if (pixel != null)
-                    {
-                        spriteBatch.Draw(pixel, destRect, fill * Alpha);
-                        UiDrawHelper.DrawBorder(spriteBatch, destRect, border * Alpha, 1);
-                    }
-
-                    if (font != null)
-                    {
-                        float labelScale = Math.Clamp((11f / Constants.BASE_FONT_SIZE) * controlScale, 0.35f, 0.65f);
-                        Vector2 textSize = font.MeasureString(button.Label) * labelScale;
-                        float maxW = MathF.Max(8f, destRect.Width - 6f);
-                        if (textSize.X > maxW && textSize.X > 0f)
-                        {
-                            labelScale *= maxW / textSize.X;
-                            textSize = font.MeasureString(button.Label) * labelScale;
-                        }
-                        Vector2 textPos = new(
-                            destRect.X + (destRect.Width - textSize.X) * 0.5f,
-                            destRect.Y + (destRect.Height - textSize.Y) * 0.5f);
-                        spriteBatch.DrawString(font, button.Label, textPos + Vector2.One, Color.Black * (0.85f * Alpha), 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
-                        spriteBatch.DrawString(font, button.Label, textPos, new Color(255, 232, 168) * Alpha, 0f, Vector2.Zero, labelScale, SpriteEffects.None, 0f);
-                    }
-                }
                 else if (_hoveredButtonIndex == i || _pressedButtonIndex == i)
                 {
                     var overlayColor = _pressedButtonIndex == i
@@ -859,6 +986,40 @@ namespace Client.Main.Controls.UI.Game.Character
             }
         }
 
+        private void DrawHeaderCloseButton(SpriteBatch spriteBatch)
+        {
+            if (IsSeason6 && IsUsableTexture(_s6Close))
+            {
+                spriteBatch.Draw(_s6Close, GetHeaderCloseRectangle(Scale), Color.White * Alpha);
+                return;
+            }
+
+            Rectangle rectangle = GetHeaderCloseRectangle(Scale);
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            SpriteFont font = GraphicsManager.Instance.Font;
+            if (pixel == null || font == null)
+            {
+                return;
+            }
+
+            spriteBatch.Draw(pixel, rectangle, (_closeHovered ? ModernHudTheme.Danger : ModernHudTheme.BgLight) * Alpha);
+            UiDrawHelper.DrawBorder(
+                spriteBatch,
+                rectangle,
+                (_closeHovered ? ModernHudTheme.Danger : ModernHudTheme.BorderInner) * Alpha);
+
+            const float baseScale = 0.38f;
+            float textScale = baseScale * Scale;
+            Vector2 size = font.MeasureString("X") * textScale;
+            Vector2 position = new(
+                rectangle.X + (rectangle.Width - size.X) / 2f,
+                rectangle.Y + (rectangle.Height - size.Y) / 2f);
+            spriteBatch.DrawString(font, "X", position + Vector2.One, Color.Black * (0.65f * Alpha),
+                0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(font, "X", position, ModernHudTheme.TextWhite * Alpha,
+                0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+        }
+
         private Rectangle GetButtonRectangle(CharacterInfoButton button, float controlScale)
         {
             var baseRect = button.BaseBounds;
@@ -867,6 +1028,24 @@ namespace Client.Main.Controls.UI.Game.Character
             int width = (int)MathF.Round(button.FrameSize.X * controlScale);
             int height = (int)MathF.Round(button.FrameSize.Y * controlScale);
             return new Rectangle(x, y, width, height);
+        }
+
+        private Rectangle GetHeaderCloseRectangle(float controlScale)
+        {
+            if (IsSeason6)
+            {
+                return new Rectangle(
+                    DisplayRectangle.X + (int)MathF.Round(CharacterLayout.CloseX * controlScale),
+                    DisplayRectangle.Y + (int)MathF.Round(CharacterLayout.CloseY * controlScale),
+                    Math.Max(16, (int)MathF.Round(CharacterLayout.CloseW * controlScale)),
+                    Math.Max(16, (int)MathF.Round(CharacterLayout.CloseH * controlScale)));
+            }
+
+            return new Rectangle(
+                DisplayRectangle.X + (int)MathF.Round((WINDOW_WIDTH - 34) * controlScale),
+                DisplayRectangle.Y + (int)MathF.Round(12f * controlScale),
+                Math.Max(16, (int)MathF.Round(20f * controlScale)),
+                Math.Max(16, (int)MathF.Round(20f * controlScale)));
         }
 
         private void OnAttackSpeedsChanged()
@@ -934,8 +1113,19 @@ namespace Client.Main.Controls.UI.Game.Character
                 _statPointsText.Text = snapshot.LevelUpPoints > 0 ? $"Points: {snapshot.LevelUpPoints}" : string.Empty;
             }
 
-            _fruitProbText.Text = "[+]100%|[-]100%";
-            _fruitStatsText.Text = "Create 0/0 | Decrease 0/0";
+            if (snapshot.Resets is ushort resets)
+                _levelText.Text += $"   Resets: {resets}";
+
+            ushort usedFruitPoints = snapshot.Level > 9 ? snapshot.UsedFruitPoints : (ushort)0;
+            ushort maxFruitPoints = snapshot.Level > 9 ? snapshot.MaxFruitPoints : (ushort)0;
+            ushort usedNegativeFruitPoints = snapshot.Level > 9 ? snapshot.UsedNegativeFruitPoints : (ushort)0;
+            ushort maxNegativeFruitPoints = snapshot.Level > 9 ? snapshot.MaxNegativeFruitPoints : (ushort)0;
+            int positiveProbability = GetFruitProbability(usedFruitPoints, maxFruitPoints);
+            int negativeProbability = GetFruitProbability(usedNegativeFruitPoints, maxNegativeFruitPoints);
+            _fruitProbText.Text = $"[+]{positiveProbability}% | [-]{negativeProbability}%";
+            _fruitStatsText.Text =
+                $"Create {usedFruitPoints}/{maxFruitPoints} | " +
+                $"Decrease {-usedNegativeFruitPoints}/{-maxNegativeFruitPoints}";
 
             for (int i = 0; i < BTN_STAT_COUNT; i++)
             {
@@ -943,7 +1133,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 ushort addedValue = snapshot.GetAddedStat(i);
                 ushort total = (ushort)(baseValue + addedValue);
                 _statValueTexts[i].Text = addedValue > 0 ? $"{baseValue}+{addedValue}" : total.ToString();
-                _statValueTexts[i].Color = addedValue > 0 ? new Color(100, 150, 255) : new Color(230, 230, 0);
+                _statValueTexts[i].Color = addedValue > 0 ? ModernHudTheme.SecondaryBright : ModernHudTheme.TextGold;
             }
 
             if (snapshot.HasPhysicalDamage)
@@ -1025,25 +1215,26 @@ namespace Client.Main.Controls.UI.Game.Character
                 _masterButton.Enabled = masterActive;
             }
 
+            BuildOrnate(snapshot);
+
             _exitButton.Visible = true;
             _exitButton.Enabled = true;
             _questButton.Visible = true;
             _questButton.Enabled = true;
             _petButton.Visible = true;
             _petButton.Enabled = true;
-            if (_skillButton != null)
-            {
-                _skillButton.Visible = true;
-                _skillButton.Enabled = true;
-            }
         }
 
         private void OnStatButtonClicked(int statIndex)
         {
             SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
 
-            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
-            if (!isOffline && (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame))
+            if ((uint)statIndex >= BTN_STAT_COUNT || _characterState == null || _characterState.LevelUpPoints == 0)
+            {
+                return;
+            }
+
+            if (_networkManager == null || !_networkManager.IsConnected || _networkManager.CurrentState < ClientConnectionState.InGame)
             {
                 _logger.LogWarning("Cannot increase stat: Not connected to game server or invalid state.");
                 MessageWindow.Show("Cannot add stat points: Not connected to server or not in game.");
@@ -1060,12 +1251,6 @@ namespace Client.Main.Controls.UI.Game.Character
                 _ => CharacterStatAttribute.Strength
             };
 
-            _characterState ??= _networkManager?.GetCharacterState();
-            if (_characterState == null)
-            {
-                return;
-            }
-
             if (attributeToSend == CharacterStatAttribute.Leadership &&
                 !(_characterState.Class == CharacterClassNumber.DarkLord || _characterState.Class == CharacterClassNumber.LordEmperor))
             {
@@ -1074,15 +1259,10 @@ namespace Client.Main.Controls.UI.Game.Character
                 return;
             }
 
-            var service = _networkManager?.GetCharacterService();
+            var service = _networkManager.GetCharacterService();
             if (service != null)
             {
                 _ = service.SendIncreaseCharacterStatPointRequestAsync(attributeToSend);
-                if (isOffline)
-                {
-                    _hasCachedSnapshot = false;
-                    UpdateDisplayData();
-                }
                 _logger.LogInformation("Sent request to add point to {Attribute}.", attributeToSend);
             }
             else
@@ -1097,6 +1277,8 @@ namespace Client.Main.Controls.UI.Game.Character
 
         public void ShowWindow()
         {
+            if (!IsSeason6 && !_ornateMoved && Y < OrnateMinTop)
+                Y = OrnateMinTop;
             Visible = true;
             _pressedButtonIndex = -1;
             _hoveredButtonIndex = -1;
@@ -1133,13 +1315,50 @@ namespace Client.Main.Controls.UI.Game.Character
             }
 
             base.Dispose();
-            _staticSurface?.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
             _staticSurface = null;
         }
 
         protected override void OnScreenSizeChanged()
         {
             base.OnScreenSizeChanged();
+            InvalidateStaticSurface();
+        }
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            ControlSize = new Point(WINDOW_WIDTH, WINDOW_HEIGHT);
+            ViewSize = ControlSize;
+            InitializeLayout();
+            for (int i = 0; i < _texts.Count; i++)
+            {
+                CharacterInfoTextEntry entry = _texts[i];
+                if (entry.Color == e.Previous.Palette.TextWhite)
+                    entry.Color = e.Current.Palette.TextWhite;
+                else if (entry.Color == e.Previous.Palette.TextGold)
+                    entry.Color = e.Current.Palette.TextGold;
+                else if (entry.Color == e.Previous.Palette.TextGray)
+                    entry.Color = e.Current.Palette.TextGray;
+                else if (entry.Color == e.Previous.Palette.SecondaryBright)
+                    entry.Color = e.Current.Palette.SecondaryBright;
+                else if (entry.Color == e.Previous.Palette.Warning)
+                    entry.Color = e.Current.Palette.Warning;
+            }
+            if (IsSeason6)
+            {
+                _season6AssetsTask = null;
+                _ = EnsureSeason6AssetsAsync();
+            }
+            else
+            {
+                _s6Panel = null;
+                _s6Rect = null;
+                _s6DarkCard = null;
+                _s6Close = null;
+                _season6AssetsTask = null;
+                _ = EnsureModernAssetsAsync();
+            }
             InvalidateStaticSurface();
         }
 
@@ -1173,6 +1392,11 @@ namespace Client.Main.Controls.UI.Game.Character
                 MaxMana = state.MaximumMana;
                 CurrentAbility = state.CurrentAbility;
                 MaxAbility = state.MaximumAbility;
+                UsedFruitPoints = state.UsedFruitPoints;
+                MaxFruitPoints = state.MaxFruitPoints;
+                UsedNegativeFruitPoints = state.UsedNegativeFruitPoints;
+                MaxNegativeFruitPoints = state.MaxNegativeFruitPoints;
+                Resets = state.Resets;
 
                 var phys = GetPhysicalDamage(state);
                 PhysicalMin = phys.min;
@@ -1194,7 +1418,7 @@ namespace Client.Main.Controls.UI.Game.Character
                 PvMDefenseRate = GetPvMDefenseRate(state);
 
                 IsDarkLordFamily = state.Class == CharacterClassNumber.DarkLord || state.Class == CharacterClassNumber.LordEmperor;
-                CanBeMaster = state.Class != CharacterClassNumber.DarkWizard;
+                CanBeMaster = IsMasterClass(state.Class);
             }
 
             public static CharacterInfoSnapshot Create(CharacterState state) => new(state);
@@ -1225,6 +1449,11 @@ namespace Client.Main.Controls.UI.Game.Character
             public readonly uint MaxMana;
             public readonly uint CurrentAbility;
             public readonly uint MaxAbility;
+            public readonly ushort UsedFruitPoints;
+            public readonly ushort MaxFruitPoints;
+            public readonly ushort UsedNegativeFruitPoints;
+            public readonly ushort MaxNegativeFruitPoints;
+            public readonly ushort? Resets;
             public readonly int PhysicalMin;
             public readonly int PhysicalMax;
             public readonly int MagicalMin;
@@ -1237,11 +1466,6 @@ namespace Client.Main.Controls.UI.Game.Character
             public readonly int PvMDefenseRate;
             public readonly bool IsDarkLordFamily;
             public readonly bool CanBeMaster;
-            public readonly ushort Resets;
-            public readonly int UsedFruitPoints;
-            public readonly int MaxFruitPoints;
-            public readonly int UsedNegativeFruitPoints;
-            public readonly int MaxNegativeFruitPoints;
 
             public bool HasPhysicalDamage => PhysicalMin > 0 || PhysicalMax > 0;
             public bool HasMagicalDamage => MagicalMin > 0 || MagicalMax > 0;
@@ -1294,6 +1518,11 @@ namespace Client.Main.Controls.UI.Game.Character
                        MaxMana == other.MaxMana &&
                        CurrentAbility == other.CurrentAbility &&
                        MaxAbility == other.MaxAbility &&
+                       UsedFruitPoints == other.UsedFruitPoints &&
+                       MaxFruitPoints == other.MaxFruitPoints &&
+                       UsedNegativeFruitPoints == other.UsedNegativeFruitPoints &&
+                       MaxNegativeFruitPoints == other.MaxNegativeFruitPoints &&
+                       Resets == other.Resets &&
                        PhysicalMin == other.PhysicalMin &&
                        PhysicalMax == other.PhysicalMax &&
                        MagicalMin == other.MagicalMin &&
@@ -1309,25 +1538,180 @@ namespace Client.Main.Controls.UI.Game.Character
             }
         }
 
-        internal static (int min, int max) GetPhysicalDamage(CharacterState state)
-            => CharacterStatCalculator.GetPhysicalDamage(state);
+        private static bool IsMasterClass(CharacterClassNumber characterClass)
+        {
+            return characterClass is
+                CharacterClassNumber.GrandMaster or
+                CharacterClassNumber.BladeMaster or
+                CharacterClassNumber.HighElf or
+                CharacterClassNumber.LordEmperor or
+                CharacterClassNumber.DuelMaster or
+                CharacterClassNumber.DimensionMaster or
+                CharacterClassNumber.FistMaster;
+        }
 
-        internal static (int min, int max) GetMagicalDamage(CharacterState state)
-            => CharacterStatCalculator.GetMagicalDamage(state);
+        private static int GetFruitProbability(ushort usedPoints, ushort maxPoints)
+        {
+            if (usedPoints <= 10 || maxPoints == 0)
+            {
+                return 100;
+            }
 
-        internal static int GetDefense(CharacterState state)
-            => CharacterStatCalculator.GetDefense(state);
+            int ratio = usedPoints * 100 / maxPoints;
+            return ratio switch
+            {
+                <= 10 => 70,
+                <= 30 => 60,
+                <= 50 => 50,
+                _ => 40
+            };
+        }
 
-        internal static int GetPvPAttackRate(CharacterState state)
-            => CharacterStatCalculator.GetPvPAttackRate(state);
+        private static (int min, int max) GetPhysicalDamage(CharacterState state)
+        {
+            if (state == null) return (0, 0);
 
-        internal static int GetPvPDefenseRate(CharacterState state)
-            => CharacterStatCalculator.GetPvPDefenseRate(state);
+            var str = state.TotalStrength;
+            var agi = state.TotalAgility;
+            var ene = state.TotalEnergy;
 
-        internal static int GetPvMAttackRate(CharacterState state)
-            => CharacterStatCalculator.GetPvMAttackRate(state);
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
+                    (str / 6, str / 4),
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
+                    ((str + agi * 2) / 14, (str + agi * 2) / 8),
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
+                    ((str * 2 + ene) / 12, (str * 2 + ene) / 8),
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    ((str * 2 + ene) / 14, (str * 2 + ene) / 10),
+                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster =>
+                    (str / 6 + state.TotalVitality / 10, str / 4 + state.TotalVitality / 8),
+                _ => (0, 0)
+            };
+        }
 
-        internal static int GetPvMDefenseRate(CharacterState state)
-            => CharacterStatCalculator.GetPvMDefenseRate(state);
+        private static (int min, int max) GetMagicalDamage(CharacterState state)
+        {
+            if (state == null) return (0, 0);
+
+            var ene = state.TotalEnergy;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
+                    (ene / 9, ene / 4),
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
+                    (ene / 9, ene / 4),
+                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster =>
+                    (ene / 5, ene / 2),
+                _ => (0, 0)
+            };
+        }
+
+        private static int GetDefense(CharacterState state)
+        {
+            if (state == null) return 0;
+
+            var agi = state.TotalAgility;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
+                    agi / 3,
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
+                    agi / 4,
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
+                    agi / 10,
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
+                    agi / 5,
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    agi / 7,
+                CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster =>
+                    agi / 4,
+                CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster =>
+                    agi / 7,
+                _ => 0
+            };
+        }
+
+        private static int GetPvPAttackRate(CharacterState state)
+        {
+            if (state == null) return 0;
+
+            var lvl = state.Level;
+            var agi = state.TotalAgility;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
+                    lvl * 3 + (int)(agi * 4.5f),
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
+                    lvl * 3 + agi * 4,
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
+                    (int)(lvl * 3 + agi * 0.6f),
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
+                    (int)(lvl * 3 + agi * 3.5f),
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    lvl * 3 + agi * 4,
+                _ => 0
+            };
+        }
+
+        private static int GetPvPDefenseRate(CharacterState state)
+        {
+            if (state == null) return 0;
+
+            var lvl = state.Level;
+            var agi = state.TotalAgility;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster =>
+                    lvl * 2 + agi / 2,
+                CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster =>
+                    lvl * 2 + agi / 4,
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
+                    lvl * 2 + agi / 10,
+                CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster =>
+                    lvl * 2 + agi / 4,
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    lvl * 2 + agi / 2,
+                _ => 0
+            };
+        }
+
+        private static int GetPvMAttackRate(CharacterState state)
+        {
+            if (state == null) return 0;
+
+            var lvl = state.Level;
+            var agi = state.TotalAgility;
+            var str = state.TotalStrength;
+            var cmd = state.TotalLeadership;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    (int)((lvl * 2 + agi) * 2.5f + str / 6 + cmd / 10),
+                _ => (int)(lvl * 5 + agi * 1.5f + str / 4)
+            };
+        }
+
+        private static int GetPvMDefenseRate(CharacterState state)
+        {
+            if (state == null) return 0;
+
+            var agi = state.TotalAgility;
+
+            return state.Class switch
+            {
+                CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf =>
+                    agi / 4,
+                CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor =>
+                    agi / 7,
+                _ => agi / 3
+            };
+        }
     }
 }

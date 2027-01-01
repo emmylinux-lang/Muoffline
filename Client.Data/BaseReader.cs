@@ -1,4 +1,4 @@
-namespace Client.Data
+﻿namespace Client.Data
 {
     public abstract class BaseReader<T>
     {

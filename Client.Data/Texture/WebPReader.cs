@@ -42,7 +42,7 @@ namespace Client.Data.Texture
     }
 
     /// <summary>
-    /// Reads WebP world textures (remastered textures) the way the client's own formats
+    /// Reads WebP world textures (remastered textures, tools/texture_remaster.py) the way the client's own formats
     /// arrive: straight alpha like OZT, and three components like OZJ when the image has no transparency, so models
     /// treat them exactly like the originals (cut-out vs opaque meshes).
     /// </summary>

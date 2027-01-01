@@ -192,7 +192,7 @@ namespace Client.Main.Scenes
         private static int HpPercent(CharacterState state)
             => state.MaximumHealth == 0 ? 100 : (int)(state.CurrentHealth * 100L / state.MaximumHealth);
 
-        private void DrinkPotion(OpenMuHelperConfig c, CharacterState state, double now)
+        private void DrinkPotion(MuHelperConfig c, CharacterState state, double now)
         {
             if (!c.UseHealPotion || now < _nextPotionMs || HpPercent(state) > c.PotionThreshold)
                 return;
@@ -215,7 +215,7 @@ namespace Client.Main.Scenes
             }
         }
 
-        private bool Recover(OpenMuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
+        private bool Recover(MuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
         {
             var heal = c.AutoHeal || c.AutoHealParty ? state.FindSkill(HealSkillId) : null;
             if (heal != null && c.AutoHeal && HpPercent(state) <= c.HealThreshold && Skills.CastSkillFromHotbar(heal, null))
@@ -240,7 +240,7 @@ namespace Client.Main.Scenes
 
         // ─────────────────────────────── Buffs ───────────────────────────────
 
-        private bool CastBuffs(OpenMuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
+        private bool CastBuffs(MuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
         {
             foreach (int skillId in c.BuffSkillIds)
             {
@@ -269,7 +269,7 @@ namespace Client.Main.Scenes
             return false;
         }
 
-        private bool BuffDue(OpenMuHelperConfig c, CharacterState state, ushort targetId, int skillId, bool useDuration, double now)
+        private bool BuffDue(MuHelperConfig c, CharacterState state, ushort targetId, int skillId, bool useDuration, double now)
         {
             if (!_buffCasts.TryGetValue((targetId, skillId), out double last))
                 return true;
@@ -301,7 +301,7 @@ namespace Client.Main.Scenes
 
         // ─────────────────────────────── Pick-up ───────────────────────────────
 
-        private bool PickUp(OpenMuHelperConfig c, HeroObject hero, double now)
+        private bool PickUp(MuHelperConfig c, HeroObject hero, double now)
         {
             if (!c.PickAllItems && !c.PickSelectItems)
                 return false;
@@ -357,7 +357,7 @@ namespace Client.Main.Scenes
         }
 
         /// <summary>OpenMU ItemPickupHandler rules: all items, or the selected kinds (jewels, excellent, ancient, zen, names).</summary>
-        private static bool ShouldPickUp(OpenMuHelperConfig c, ScopeObject drop)
+        private static bool ShouldPickUp(MuHelperConfig c, ScopeObject drop)
         {
             if (c.PickAllItems)
                 return true;
@@ -385,7 +385,7 @@ namespace Client.Main.Scenes
         // ─────────────────────────────── Hunting ───────────────────────────────
 
         /// <summary>Walks back to the start position when out of range, or after the max. time away.</summary>
-        private bool Regroup(OpenMuHelperConfig c, HeroObject hero, WalkableWorldControl world, int range, double now)
+        private bool Regroup(MuHelperConfig c, HeroObject hero, WalkableWorldControl world, int range, double now)
         {
             float distance = Vector2.Distance(hero.Location, _origin);
             if (distance <= AtOrigin)
@@ -409,7 +409,7 @@ namespace Client.Main.Scenes
             return true;
         }
 
-        private void Attack(OpenMuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
+        private void Attack(MuHelperConfig c, HeroObject hero, WalkableWorldControl world, CharacterState state, int range, double now)
         {
             var target = FindTarget(c, world, hero, range, now);
             if (target == null)
@@ -485,7 +485,7 @@ namespace Client.Main.Scenes
         private bool IsIgnored(ushort id, double now) => _ignoredIds.TryGetValue(id, out double until) && until > now;
 
         /// <summary>Activation skill rules of OpenMU's CombatHandler: either every N seconds, or with N+ monsters around.</summary>
-        private bool SlotReady(OpenMuHelperConfig c, int slot, WalkableWorldControl world, HeroObject hero, int range, double now)
+        private bool SlotReady(MuHelperConfig c, int slot, WalkableWorldControl world, HeroObject hero, int range, double now)
         {
             bool first = slot == 0;
             int skillId = first ? c.ActivationSkill1Id : c.ActivationSkill2Id;
@@ -514,12 +514,12 @@ namespace Client.Main.Scenes
             monster.LastAttackStartedSeconds >= _startedSeconds && monster.LastAttackTargetId != 0 &&
             (monster.LastAttackTargetId & 0x7FFF) == (hero.NetworkId & 0x7FFF);
 
-        private bool IsHuntable(OpenMuHelperConfig c, MonsterObject monster, WalkableWorldControl world, HeroObject hero, int range)
+        private bool IsHuntable(MuHelperConfig c, MonsterObject monster, WalkableWorldControl world, HeroObject hero, int range)
             => monster != null && !monster.IsDead && !monster.IsSummoned && monster.World == world &&
                (Vector2.DistanceSquared(monster.Location, _origin) <= range * range ||
                 (c.LongRangeCounterAttack && AttackingHero(monster, hero)));
 
-        private int CountMonsters(OpenMuHelperConfig c, WalkableWorldControl world, HeroObject hero, int range, bool attackingHero)
+        private int CountMonsters(MuHelperConfig c, WalkableWorldControl world, HeroObject hero, int range, bool attackingHero)
         {
             int count = 0;
             var monsters = world.Monsters;
@@ -533,7 +533,7 @@ namespace Client.Main.Scenes
         }
 
         /// <summary>Self defense lets a new attack interrupt the current target. Sightings alone never interrupt.</summary>
-        private MonsterObject FindTarget(OpenMuHelperConfig c, WalkableWorldControl world, HeroObject hero, int range, double now)
+        private MonsterObject FindTarget(MuHelperConfig c, WalkableWorldControl world, HeroObject hero, int range, double now)
         {
             MonsterObject current = null;
             if (_targetId != 0 && world.TryGetWalkerById(_targetId, out var walker) && walker is MonsterObject previous &&

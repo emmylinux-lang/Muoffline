@@ -15,7 +15,7 @@ namespace Client.Main.Objects.Monsters
 
         public Gallia() => Scale = 1.35f;
 
-        protected override void OnAppearAnimationStart()
+        public override void OnAppearAnimationStart()
         {
             base.OnAppearAnimationStart();
             if (IsImperialGuardian)

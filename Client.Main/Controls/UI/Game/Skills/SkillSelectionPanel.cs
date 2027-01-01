@@ -1,825 +1,408 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Globalization;
+using System.Linq;
 using Client.Data.BMD;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls.UI.Common;
-using Client.Main.Controls.UI.Mobile;
+using Client.Main.Controls.UI.Ornate;
 using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
-using Client.Main.Helpers;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Game.Skills
 {
     /// <summary>
-    /// Mobile-friendly, touch-scrollable "Choose skill — slot N" modal dialog matching the MU mobile reference.
-    /// - Strictly filters skills via <see cref="SkillEligibilityService.GetEligibleSkillsForPicker"/>
-    ///   (only learned skills permitted for the current CharacterClassNumber ID with static requirements met).
-    /// - Displays authentic MU Online skill icons from Data/Interface atlases via <see cref="SkillIconAtlas"/>
-    ///   preserving exact native aspect ratio (never uses fake procedural icons).
-    /// - Supports slot tab switching (Ô 1–4), instant assignment on tap, "Xóa ô" clear button,
-    ///   and smooth touch-drag / wheel scrolling for iPhone.
+    /// Ornate skill picker shared by both HUDs: the character's skills in a grid of HUD slot frames and a detail panel
+    /// (costs, range, cooldown, requirements with unmet ones in red, hotbar key). A click picks the skill; Esc or a
+    /// click outside closes it.
     /// </summary>
-    public sealed class SkillSelectionPanel : UIControl
+    public class SkillSelectionPanel : UIControl, IUiTexturePreloadable
     {
-        public Func<ushort, string> HotbarKeyOf { get; set; }
-        public string TargetSlotLabel { get; set; }
-        private const int ASSIGN_SLOT_COUNT = 4;
-        private const float DragThresholdPx = 10f;
+        private const int Columns = 6;
+        private const int PanelPadding = 22;
+        private const int HeaderHeight = 58;
+        private const int FooterHeight = 30;
+        private const int SlotGap = 8;
+        private const int MaxSlotSize = 52, MinSlotSize = 40;
+        private const int GridInset = 12;
+        private const int DetailWidth = 300;
+        private const int ContentGap = 14;
+        private const int MinContentHeight = 300;
+        private const float OpenDuration = 0.18f;
+        private const int OpenOffsetY = 18;
 
-        private readonly List<SkillEntryState> _eligibleSkills = new();
-        private readonly List<SkillEligibilityResult> _runtimeStatuses = new();
-        private readonly string[] _assignSlotLabels = new string[ASSIGN_SLOT_COUNT];
-        private readonly ushort[] _assignedSlotSkillIds = new ushort[ASSIGN_SLOT_COUNT];
+        private static readonly Color ManaColor = new(130, 180, 255);
+        private static readonly Color AgColor = new(196, 150, 245);
+        private static readonly Color UnmetColor = new(240, 110, 100);
 
-        private CharacterState? _characterState;
-        private bool _slotSelectorEnabled;
-        private int _activeAssignSlotIndex;
-        private string _pageLabel = string.Empty;
-        private bool _isInSafeZone;
-        private bool _hasParty;
+        private readonly List<SkillEntryState> _skills = new();
+        private readonly List<Rectangle> _slotRects = new();
+        private CharacterState? _state;
         private ushort? _selectedSkillId;
+        private int _hovered = -1;
+        private int _firstRow, _visibleRows;
+        private readonly RowDragScroll _swipe = new();
+        private readonly ClickTracker _clicks = new();
+        private int RowCount => Math.Max(1, (_skills.Count + Columns - 1) / Columns);
+        private bool _closeHovered;
+        private int _slotSize = MaxSlotSize;
+        private Rectangle _gridLocal, _detailLocal, _footerLocal;
+        private bool _opening;
+        private float _openElapsed;
 
-        // Touch & mouse scroll state (native back-buffer pixels for crisp iOS Retina rendering)
-        private float _scrollOffset;
-        private float _maxScroll;
-        private bool _prevMouseLeft;
-        private int _prevScrollWheel;
-        private int? _activeTouchId;
-        private Vector2 _pressStartPos;
-        private float _pressStartScroll;
-        private bool _isDragging;
-
-        // Cached layout rectangles in native back-buffer pixels
-        private Rectangle _winRect;
-        private Rectangle _closeRect;
-        private readonly Rectangle[] _slotTabRects = new Rectangle[ASSIGN_SLOT_COUNT];
-        private Rectangle _listClipRect;
-        private readonly List<Rectangle> _rowRects = new();
-        private Rectangle _clearBtnRect;
-        private Rectangle _scrollbarTrackRect;
-        private Rectangle _scrollbarThumbRect;
-
-        private GraphicsDevice? _texDevice;
-        private Texture2D? _windowGradTex;
-
+        /// <summary>Fired when a skill is picked.</summary>
         public event Action<SkillEntryState>? SkillSelected;
-        public event Action<int, SkillEntryState>? SkillAssignedToSlot;
-        public event Action<int>? SkillCleared;
-        public event Action<int>? TargetSlotChanged;
-        public event Action? Closed;
 
-        public int ActiveAssignSlotIndex => _activeAssignSlotIndex;
+        /// <summary>Key label of the hotbar slot a skill is on (null when it is not), shown on its slot.</summary>
+        public Func<ushort, string?>? HotbarKeyOf { get; set; }
+
+        /// <summary>Key label of the slot being assigned, shown in the footer.</summary>
+        public string? TargetSlotLabel { get; set; }
 
         public SkillSelectionPanel()
         {
             Interactive = true;
-            Visible = false;
+            AutoViewSize = false;
             BackgroundColor = Color.Transparent;
             BorderColor = Color.Transparent;
             BorderThickness = 0;
+            Visible = false;
             Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter;
         }
 
+        /// <summary>Opens the panel with the character's skills.</summary>
         public void Open(CharacterState characterState)
-        {
-            _slotSelectorEnabled = false;
-            _activeAssignSlotIndex = 0;
-            _pageLabel = string.Empty;
-            OpenInternal(characterState);
-        }
-
-        public void OpenForSlotAssignment(
-            CharacterState characterState,
-            int activeSlotIndex,
-            string?[] slotLabels,
-            string? pageLabel = null,
-            ushort[]? assignedSkillIds = null,
-            bool isInSafeZone = false,
-            bool hasParty = false)
-        {
-            _slotSelectorEnabled = true;
-            _activeAssignSlotIndex = Math.Clamp(activeSlotIndex, 0, ASSIGN_SLOT_COUNT - 1);
-            _pageLabel = string.IsNullOrWhiteSpace(pageLabel) ? string.Empty : pageLabel.Trim();
-            _isInSafeZone = isInSafeZone;
-            _hasParty = hasParty;
-            UpdateAssignedSlotLabels(slotLabels, assignedSkillIds);
-            OpenInternal(characterState);
-        }
-
-        public void UpdateAssignedSlotLabels(string?[]? slotLabels, ushort[]? assignedSkillIds = null)
-        {
-            for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-            {
-                string? label = slotLabels != null && i < slotLabels.Length ? slotLabels[i] : null;
-                _assignSlotLabels[i] = string.IsNullOrWhiteSpace(label) ? "Trống" : label.Trim();
-                _assignedSlotSkillIds[i] = assignedSkillIds != null && i < assignedSkillIds.Length ? assignedSkillIds[i] : (ushort)0;
-            }
-        }
-
-        private void OpenInternal(CharacterState? characterState)
         {
             if (characterState == null)
                 return;
 
-            _characterState = characterState;
-            _scrollOffset = 0f;
-            _isDragging = false;
-            _activeTouchId = null;
-            _prevScrollWheel = Mouse.GetState().ScrollWheelValue;
-            _prevMouseLeft = Mouse.GetState().LeftButton == ButtonState.Pressed;
+            _state = characterState;
+            _skills.Clear();
+            _skills.AddRange(characterState.GetSkills()
+                .OrderBy(s => SkillDatabase.GetSkillName(s.SkillId))
+                .ThenBy(s => s.SkillId));
 
-            SkillIconAtlas.PreloadAtlases();
-            RefreshEligibleList();
+            int rows = RowCount;
+            _firstRow = 0;
+            _clicks.Reset();
+            int maxGridHeight = Math.Max(MinContentHeight, UiScaler.VirtualSize.Y - 200 - HeaderHeight - FooterHeight);
+            _slotSize = MaxSlotSize;
+            while (_slotSize > MinSlotSize && rows * (_slotSize + SlotGap) - SlotGap + GridInset * 2 > maxGridHeight)
+                _slotSize -= 2;
 
+            int gridWidth = Columns * (_slotSize + SlotGap) - SlotGap + GridInset * 2;
+            _visibleRows = Math.Min(rows, (maxGridHeight - GridInset * 2 + SlotGap) / (_slotSize + SlotGap));
+            int gridHeight = _visibleRows * (_slotSize + SlotGap) - SlotGap + GridInset * 2;
+            int contentHeight = Math.Max(MinContentHeight, gridHeight);
+            int width = PanelPadding * 2 + gridWidth + ContentGap + DetailWidth;
+            int height = HeaderHeight + contentHeight + FooterHeight + PanelPadding / 2;
+
+            ControlSize = ViewSize = new Point(width, height);
+            _gridLocal = new Rectangle(PanelPadding, HeaderHeight, gridWidth, contentHeight);
+            _detailLocal = new Rectangle(_gridLocal.Right + ContentGap, HeaderHeight, DetailWidth, contentHeight);
+            _footerLocal = new Rectangle(PanelPadding, HeaderHeight + contentHeight + 4, width - PanelPadding * 2, FooterHeight - 4);
+
+            _slotRects.Clear();
+            for (int i = 0; i < _visibleRows * Columns; i++)
+            {
+                _slotRects.Add(new Rectangle(
+                    _gridLocal.X + GridInset + i % Columns * (_slotSize + SlotGap),
+                    _gridLocal.Y + GridInset + i / Columns * (_slotSize + SlotGap),
+                    _slotSize, _slotSize));
+            }
+
+            _hovered = -1;
+            _ = OrnateAssets.PreloadAsync(new[] { "Hud/slot", "Hud/slot_active" });
             Visible = true;
             BringToFront();
-            if (Scene != null)
-            {
-                Scene.FocusControl = this;
-                Scene.SetMouseInputConsumed();
-            }
+            _opening = true;
+            _openElapsed = 0f;
+            Alpha = 0f;
+            Offset = new Point(0, OpenOffsetY);
         }
 
-        public void RefreshEligibleList()
-        {
-            _eligibleSkills.Clear();
-            _runtimeStatuses.Clear();
-
-            if (_characterState == null)
-                return;
-
-            var eligible = SkillEligibilityService.GetEligibleSkillsForPicker(_characterState);
-            for (int i = 0; i < eligible.Count; i++)
-            {
-                var entry = eligible[i];
-                _eligibleSkills.Add(entry);
-
-                var status = SkillEligibilityService.CanUseSkillNow(
-                    _characterState,
-                    entry.SkillId,
-                    isInSafeZone: _isInSafeZone,
-                    isHeroDead: false,
-                    isOnCooldown: false,
-                    hasParty: _hasParty,
-                    checkResources: true);
-                _runtimeStatuses.Add(status);
-            }
-        }
-
-        public void HighlightSkill(ushort skillId)
-        {
-            _selectedSkillId = skillId;
-        }
-
+        /// <summary>Closes the panel.</summary>
         public void Close()
         {
-            if (!Visible)
-                return;
-
-            _slotSelectorEnabled = false;
-            _activeTouchId = null;
-            _isDragging = false;
+            _opening = false;
+            Alpha = 1f;
+            Offset = Point.Zero;
             Visible = false;
-            MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
-            if (Scene != null && Scene.FocusControl == this)
-            {
-                Scene.FocusControl = null;
-            }
-            Closed?.Invoke();
+            TargetSlotLabel = null;
         }
 
-        private void ComputeLayout(Point actualSize)
+        public void HighlightSkill(ushort skillId) => _selectedSkillId = skillId;
+
+        public IEnumerable<string> GetPreloadTexturePaths() => SkillIconAtlas.AllTexturePaths;
+
+        private Rectangle At(Rectangle local) => new(DisplayRectangle.X + local.X, DisplayRectangle.Y + local.Y, local.Width, local.Height);
+
+        private Rectangle CloseRect => At(new Rectangle(ViewSize.X - 52, 14, 32, 32));
+
+        public override bool ProcessMouseScroll(int scrollDelta)
         {
-            float sRef = MathF.Max(0.45f, actualSize.Y / MobileHudMetrics.HudReferenceHeight);
-            int pad = Math.Max(10, (int)MathF.Round(18f * sRef));
-            int gap = Math.Max(6, (int)MathF.Round(10f * sRef));
-
-            int maxWinW = Math.Max(300, actualSize.X - pad * 4);
-            int maxWinH = Math.Max(220, actualSize.Y - pad * 4);
-
-            // Compact centered modal matching IMG_0166 reference proportions, guaranteed never to overflow iPhone screen.
-            int winW = Math.Clamp((int)MathF.Round(760f * sRef), 320, maxWinW);
-            int headerH = Math.Max(40, (int)MathF.Round(66f * sRef));
-            int tabBarH = _slotSelectorEnabled ? Math.Max(32, (int)MathF.Round(48f * sRef)) : 0;
-            int footerH = _slotSelectorEnabled ? Math.Max(44, (int)MathF.Round(72f * sRef)) : Math.Max(10, pad);
-            int rowH = Math.Max(54, (int)MathF.Round(96f * sRef));
-
-            int desiredListH = _eligibleSkills.Count == 0
-                ? rowH
-                : Math.Min(Math.Max(rowH, _eligibleSkills.Count * (rowH + gap) - gap), (int)MathF.Round(rowH * 4.15f + gap * 3));
-            int winH = Math.Clamp(headerH + tabBarH + (tabBarH > 0 ? gap : 0) + desiredListH + footerH + pad * 2, 220, maxWinH);
-
-            _winRect = new Rectangle(
-                (actualSize.X - winW) / 2,
-                (actualSize.Y - winH) / 2,
-                winW,
-                winH);
-
-            int closeSz = Math.Max(28, (int)MathF.Round(44f * sRef));
-            _closeRect = new Rectangle(
-                _winRect.Right - pad - closeSz,
-                _winRect.Y + (headerH - closeSz) / 2,
-                closeSz,
-                closeSz);
-
-            int cursorY = _winRect.Y + headerH;
-            if (_slotSelectorEnabled)
-            {
-                int availW = _winRect.Width - pad * 2 - gap * (ASSIGN_SLOT_COUNT - 1);
-                int tabW = Math.Max(48, availW / ASSIGN_SLOT_COUNT);
-                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-                {
-                    _slotTabRects[i] = new Rectangle(
-                        _winRect.X + pad + i * (tabW + gap),
-                        cursorY,
-                        tabW,
-                        tabBarH);
-                }
-                cursorY += tabBarH + gap;
-            }
-            else
-            {
-                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-                    _slotTabRects[i] = Rectangle.Empty;
-            }
-
-            if (_slotSelectorEnabled)
-            {
-                int clearH = Math.Max(36, (int)MathF.Round(56f * sRef));
-                _clearBtnRect = new Rectangle(
-                    _winRect.X + pad,
-                    _winRect.Bottom - pad - clearH,
-                    _winRect.Width - pad * 2,
-                    clearH);
-            }
-            else
-            {
-                _clearBtnRect = Rectangle.Empty;
-            }
-
-            int listBottom = _slotSelectorEnabled ? _clearBtnRect.Y - gap : _winRect.Bottom - pad;
-            int listH = Math.Max(rowH, listBottom - cursorY);
-            _listClipRect = new Rectangle(
-                _winRect.X + pad,
-                cursorY,
-                _winRect.Width - pad * 2,
-                listH);
-
-            // Row layout & scrollbar
-            int contentH = _eligibleSkills.Count == 0
-                ? 0
-                : _eligibleSkills.Count * rowH + Math.Max(0, _eligibleSkills.Count - 1) * gap;
-            _maxScroll = MathF.Max(0f, contentH - _listClipRect.Height);
-            _scrollOffset = Math.Clamp(_scrollOffset, 0f, _maxScroll);
-
-            int sbW = _maxScroll > 0.5f ? Math.Max(5, (int)MathF.Round(8f * sRef)) : 0;
-            int rowW = _listClipRect.Width - (sbW > 0 ? sbW + Math.Max(4, gap / 2) : 0);
-
-            _rowRects.Clear();
-            int y = _listClipRect.Y - (int)MathF.Round(_scrollOffset);
-            for (int i = 0; i < _eligibleSkills.Count; i++)
-            {
-                _rowRects.Add(new Rectangle(_listClipRect.X, y, rowW, rowH));
-                y += rowH + gap;
-            }
-
-            if (sbW > 0)
-            {
-                _scrollbarTrackRect = new Rectangle(_listClipRect.Right - sbW, _listClipRect.Y, sbW, _listClipRect.Height);
-                float ratio = Math.Clamp(_listClipRect.Height / MathF.Max(contentH, 1f), 0.14f, 1f);
-                int thumbH = Math.Max(18, (int)MathF.Round(_scrollbarTrackRect.Height * ratio));
-                float t = _maxScroll > 0.5f ? _scrollOffset / _maxScroll : 0f;
-                int thumbY = _scrollbarTrackRect.Y + (int)MathF.Round((_scrollbarTrackRect.Height - thumbH) * t);
-                _scrollbarThumbRect = new Rectangle(_scrollbarTrackRect.X, thumbY, sbW, thumbH);
-            }
-            else
-            {
-                _scrollbarTrackRect = Rectangle.Empty;
-                _scrollbarThumbRect = Rectangle.Empty;
-            }
+            if (!Visible || !IsMouseOver) return false;
+            _firstRow = Math.Clamp(_firstRow - Math.Sign(scrollDelta), 0, RowCount - _visibleRows);
+            return true;
         }
 
         public override void Update(GameTime gameTime)
         {
-            if (!Visible)
+            base.Update(gameTime);
+            if (!Visible || Scene is Scenes.GameScene { PauseMenu.Visible: true })
                 return;
 
-            Scene?.SetMouseInputConsumed();
-
-            var gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd != null && !gd.IsDisposed)
+            if (_opening)
             {
-                ComputeLayout(new Point(gd.PresentationParameters.BackBufferWidth, gd.PresentationParameters.BackBufferHeight));
-            }
-            else
-            {
-                ComputeLayout(UiScaler.ActualSize);
+                _openElapsed += (float)gameTime.ElapsedGameTime.TotalSeconds;
+                float t = MathHelper.Clamp(_openElapsed / OpenDuration, 0f, 1f);
+                float eased = 1f - MathF.Pow(1f - t, 3f);
+                Alpha = eased;
+                Offset = new Point(0, (int)MathF.Round((1f - eased) * OpenOffsetY));
+                _opening = t < 1f;
             }
 
-            HandleInput();
-
-            MobileInputGuard.ConsumeFrame(Scene);
-        }
-
-        private void HandleInput()
-        {
-            var touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
-            var mouse = Mouse.GetState();
-
-            if (touches.Count > 0)
+            var pointer = OrnatePointer.Capture();
+            Point hit = PointerForHitTest(pointer.Position);
+            if (_swipe.Update(pointer, At(_gridLocal).Contains(hit), _slotSize + SlotGap, out int steps))
             {
-                for (int t = 0; t < touches.Count; t++)
+                _clicks.Reset();
+                _hovered = -1;
+                _firstRow = Math.Clamp(_firstRow + steps, 0, RowCount - _visibleRows);
+                return;
+            }
+            _closeHovered = CloseRect.Contains(hit);
+            _hovered = -1;
+            for (int i = 0; i < _slotRects.Count && _firstRow * Columns + i < _skills.Count; i++)
+            {
+                if (At(_slotRects[i]).Contains(hit))
                 {
-                    var touch = touches[t];
-                    if (touch.State == TouchLocationState.Pressed && _activeTouchId == null)
-                    {
-                        _activeTouchId = touch.Id;
-                        _pressStartPos = touch.Position;
-                        _pressStartScroll = _scrollOffset;
-                        _isDragging = false;
-                    }
-                    else if (_activeTouchId == touch.Id)
-                    {
-                        if (touch.State == TouchLocationState.Moved)
-                        {
-                            float dy = touch.Position.Y - _pressStartPos.Y;
-                            if (!_isDragging && MathF.Abs(dy) > DragThresholdPx && _listClipRect.Contains(ToPoint(_pressStartPos)))
-                                _isDragging = true;
-
-                            if (_isDragging)
-                                _scrollOffset = Math.Clamp(_pressStartScroll - dy, 0f, _maxScroll);
-                        }
-                        else if (touch.State == TouchLocationState.Released || touch.State == TouchLocationState.Invalid)
-                        {
-                            if (!_isDragging)
-                                HandleTap(ToPoint(touch.Position));
-                            _activeTouchId = null;
-                            _isDragging = false;
-                        }
-                    }
+                    _hovered = _firstRow * Columns + i;
+                    break;
                 }
-                _prevMouseLeft = mouse.LeftButton == ButtonState.Pressed;
-                _prevScrollWheel = mouse.ScrollWheelValue;
-                return;
             }
 
-            // Mouse wheel scrolling
-            int wheelDelta = mouse.ScrollWheelValue - _prevScrollWheel;
-            _prevScrollWheel = mouse.ScrollWheelValue;
-            if (wheelDelta != 0 && _maxScroll > 0.5f && _winRect.Contains(mouse.Position))
+            if (TryConsumeEscape())
             {
-                _scrollOffset = Math.Clamp(_scrollOffset - wheelDelta * 0.45f, 0f, _maxScroll);
-            }
-
-            bool mouseLeft = mouse.LeftButton == ButtonState.Pressed;
-            if (mouseLeft && !_prevMouseLeft)
-            {
-                _pressStartPos = mouse.Position.ToVector2();
-                _pressStartScroll = _scrollOffset;
-                _isDragging = false;
-            }
-            else if (mouseLeft && _prevMouseLeft)
-            {
-                float dy = mouse.Position.Y - _pressStartPos.Y;
-                if (!_isDragging && MathF.Abs(dy) > DragThresholdPx && _listClipRect.Contains(ToPoint(_pressStartPos)))
-                    _isDragging = true;
-
-                if (_isDragging)
-                    _scrollOffset = Math.Clamp(_pressStartScroll - dy, 0f, _maxScroll);
-            }
-            else if (!mouseLeft && _prevMouseLeft)
-            {
-                if (!_isDragging)
-                    HandleTap(mouse.Position);
-                _isDragging = false;
-            }
-
-            _prevMouseLeft = mouseLeft;
-        }
-
-        private static Point ToPoint(Vector2 v) => new((int)MathF.Round(v.X), (int)MathF.Round(v.Y));
-
-        private void HandleTap(Point pt)
-        {
-            if (!_winRect.Contains(pt))
-            {
-                // Tap outside modal closes cleanly without altering assigned skills.
                 Close();
                 return;
             }
 
-            if (_closeRect.Contains(pt))
+            int clicked = _clicks.Update(_closeHovered ? 1 : _hovered < 0 ? 0 : _hovered + 2, pointer);
+            if (clicked == 1 || (pointer.Pressed && !DisplayRectangle.Contains(pointer.Position)))
             {
-                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
                 Close();
+                Scene?.SetMouseInputConsumed();
                 return;
             }
 
-            if (_slotSelectorEnabled)
+            if (clicked >= 2)
             {
-                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-                {
-                    if (_slotTabRects[i].Contains(pt))
-                    {
-                        _activeAssignSlotIndex = i;
-                        SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
-                        TargetSlotChanged?.Invoke(i);
-                        return;
-                    }
-                }
-
-                if (_clearBtnRect.Contains(pt))
-                {
-                    SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
-                    SkillCleared?.Invoke(_activeAssignSlotIndex);
-                    Close();
-                    return;
-                }
-            }
-
-            if (!_listClipRect.Contains(pt))
-                return;
-
-            for (int i = 0; i < _rowRects.Count && i < _eligibleSkills.Count; i++)
-            {
-                if (!_rowRects[i].Contains(pt))
-                    continue;
-
-                var entry = _eligibleSkills[i];
-                // Re-validate immediately before assigning to guarantee invalid skills can never slip through.
-                if (_characterState == null || SkillEligibilityService.CheckAssignable(_characterState, entry.SkillId) != SkillEligibilityResult.Ok)
-                {
-                    RefreshEligibleList();
-                    return;
-                }
-
-                _selectedSkillId = entry.SkillId;
-                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
-
-                if (_slotSelectorEnabled)
-                {
-                    SkillAssignedToSlot?.Invoke(_activeAssignSlotIndex, entry);
-                    Close();
-                    return;
-                }
-
-                SkillSelected?.Invoke(entry);
+                SkillEntryState skill = _skills[_hovered];
+                _selectedSkillId = skill.SkillId;
+                SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+                SkillSelected?.Invoke(skill);
                 Close();
-                return;
+                Scene?.SetMouseInputConsumed();
             }
         }
 
         public override void Draw(GameTime gameTime)
         {
-            if (!Visible)
+            if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
-            var gm = GraphicsManager.Instance;
-            var sb = gm?.Sprite;
-            var pixel = gm?.Pixel;
-            var gd = gm?.GraphicsDevice;
-            var font = gm?.Font;
-            if (sb == null || pixel == null || gd == null || gd.IsDisposed)
+            SpriteBatch sb = GraphicsManager.Instance.Sprite;
+            if (sb == null)
                 return;
 
-            EnsureTextures(gd);
-            Point actualSize = new(gd.PresentationParameters.BackBufferWidth, gd.PresentationParameters.BackBufferHeight);
-            ComputeLayout(actualSize);
-            float sRef = MathF.Max(0.45f, actualSize.Y / MobileHudMetrics.HudReferenceHeight);
+            float alpha = Alpha;
+            Rectangle frame = DisplayRectangle;
+            OrnateDraw.Window(sb, frame, alpha);
 
-            using var scope = new SpriteBatchScope(
-                sb,
-                SpriteSortMode.Deferred,
-                BlendState.AlphaBlend,
-                SamplerState.LinearClamp,
-                DepthStencilState.None,
-                RasterizerState.CullNone,
-                effect: null,
-                transform: Matrix.Identity);
-
-            // Full-screen translucent dim backdrop
-            sb.Draw(pixel, new Rectangle(0, 0, actualSize.X, actualSize.Y), MobileHudTheme.WindowBackdropDim * Alpha);
-
-            int winR = Math.Clamp((int)MathF.Round(10f * sRef), 4, 14);
-            int cardR = Math.Clamp((int)MathF.Round(6f * sRef), 3, 10);
-
-            var shadow = new Rectangle(_winRect.X + 2, _winRect.Y + 4, _winRect.Width, _winRect.Height);
-            MobileHudTheme.DrawRoundedRect(sb, gd, pixel, shadow, winR, MobileHudTheme.PanelShadow * Alpha);
-            MobileHudTheme.DrawRoundedVerticalGradient(
-                sb, gd, pixel, _winRect, winR, _windowGradTex,
-                MobileHudTheme.WindowBgTop, MobileHudTheme.WindowBgBottom, Alpha);
-            MobileHudTheme.DrawRoundedRectBorder(
-                sb, gd, pixel, _winRect, winR, Math.Max(1, (int)MathF.Round(2f * sRef)),
-                MobileHudTheme.GoldDim * Alpha);
-
-            // Header title: "Chọn kỹ năng — Ô [N]"
-            if (font != null)
+            // Grid of skills.
+            Rectangle grid = At(_gridLocal);
+            OrnateDraw.Inset(sb, grid, alpha, 0.5f);
+            UiDrawHelper.DrawBorder(sb, new Rectangle(grid.X - 1, grid.Y - 1, grid.Width + 2, grid.Height + 2), OrnateItemUi.Rim * (0.9f * alpha));
+            for (int i = 0; i < _slotRects.Count && _firstRow * Columns + i < _skills.Count; i++)
             {
-                string title = _slotSelectorEnabled
-                    ? (string.IsNullOrEmpty(_pageLabel)
-                        ? $"Chọn kỹ năng — Ô {_activeAssignSlotIndex + 1}"
-                        : $"{_pageLabel} · Chọn kỹ năng — Ô {_activeAssignSlotIndex + 1}")
-                    : $"Chọn kỹ năng ({_eligibleSkills.Count})";
-
-                var titleBounds = new Rectangle(
-                    _winRect.X + 18,
-                    _winRect.Y,
-                    Math.Max(60, _closeRect.X - _winRect.X - 24),
-                    Math.Max(36, (int)MathF.Round(66f * sRef)));
-                DrawFittedTextLeft(sb, font, title, titleBounds, MobileHudTheme.WindowTabActiveText * Alpha, 0.78f * sRef, 1.0f);
+                int index = _firstRow * Columns + i;
+                DrawSlot(sb, At(_slotRects[i]), _skills[index], index == _hovered, alpha);
             }
+            OrnateWidgets.Scrollbar(sb, new Rectangle(grid.Right - 8, grid.Y + 6, 5, grid.Height - 12),
+                _firstRow, _visibleRows, RowCount, alpha);
+            if (_skills.Count == 0)
+                OrnateDraw.TextCentered(sb, "No skills learned yet", grid, 14f, OrnateStyle.TextMuted, alpha);
 
-            // Close button "X"
-            MobileHudTheme.DrawRoundedPanel(
-                sb, gd, pixel, _closeRect, cardR, 1,
-                MobileHudTheme.WindowCloseBg * Alpha,
-                MobileHudTheme.WindowCloseBorder * Alpha);
-            if (font != null)
+            DrawDetail(sb, At(_detailLocal), _hovered >= 0 ? _skills[_hovered] : null, alpha);
+            DrawFooter(sb, At(_footerLocal), alpha);
+
+            OrnateWidgets.CloseButton(sb, CloseRect, _closeHovered, alpha);
+            OrnateDraw.TitlePlaque(sb, "Skills", frame.Center.X, frame.Y + 2, 38, alpha);
+            string count = _skills.Count == 1 ? "1 skill" : $"{_skills.Count} skills";
+            OrnateDraw.TextCentered(sb, count, new Rectangle(frame.X, frame.Y + 30, frame.Width, 20), 12f, OrnateStyle.TextMuted, alpha);
+        }
+
+        private void DrawSlot(SpriteBatch sb, Rectangle rect, SkillEntryState skill, bool hover, float alpha)
+        {
+            bool selected = _selectedSkillId == skill.SkillId;
+            var inner = new Rectangle(rect.X + 3, rect.Y + 3, rect.Width - 6, rect.Height - 6);
+            UiDrawHelper.DrawVerticalGradient(sb, inner, new Color(34, 29, 24) * alpha, new Color(12, 10, 9) * alpha, 12);
+            DrawSkillIcon(sb, inner, skill.SkillId, alpha);
+            if (hover)
+                sb.Draw(GraphicsManager.Instance.Pixel, inner, new Color(255, 214, 128) * (0.12f * alpha));
+
+            Texture2D? frameTexture = OrnateAssets.Get(selected || hover ? "Hud/slot_active" : "Hud/slot");
+            if (frameTexture != null)
             {
-                DrawCenteredText(sb, font, "X", _closeRect, MobileHudTheme.WhiteSoft * Alpha, 0.65f * sRef, 0.9f);
-            }
-
-            // Slot selector bar (Ô 1–4)
-            if (_slotSelectorEnabled)
-            {
-                for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-                {
-                    bool active = i == _activeAssignSlotIndex;
-                    MobileHudTheme.DrawRoundedPanel(
-                        sb, gd, pixel, _slotTabRects[i], cardR, 1,
-                        (active ? MobileHudTheme.WindowTabActiveBg : MobileHudTheme.WindowTabInactiveBg) * Alpha,
-                        (active ? MobileHudTheme.WindowTabActiveText : MobileHudTheme.WindowTabInactiveBorder) * Alpha);
-                    if (font != null)
-                    {
-                        string lbl = $"Ô {i + 1}: {_assignSlotLabels[i]}";
-                        DrawCenteredText(
-                            sb, font, lbl, _slotTabRects[i],
-                            (active ? MobileHudTheme.WindowTabActiveText : MobileHudTheme.WhiteSoft) * Alpha,
-                            0.50f * sRef, 0.75f);
-                    }
-                }
-            }
-
-            // Scrollable skill list (clipped cleanly to _listClipRect)
-            sb.End();
-            var prevScissor = gd.ScissorRectangle;
-            var prevRaster = gd.RasterizerState;
-            var scissorRaster = new RasterizerState { CullMode = CullMode.None, ScissorTestEnable = true };
-            var clipped = Rectangle.Intersect(_listClipRect, gd.Viewport.Bounds);
-            gd.ScissorRectangle = clipped;
-
-            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, scissorRaster, null, Matrix.Identity);
-
-            if (_eligibleSkills.Count == 0 && font != null)
-            {
-                string className = _characterState != null ? CharacterClassDatabase.GetClassName(_characterState.Class) : "";
-                string emptyMsg = string.IsNullOrEmpty(className)
-                    ? "Không có kỹ năng hợp lệ nào để gán."
-                    : $"Không có kỹ năng hợp lệ nào cho {className}.";
-                DrawCenteredText(sb, font, emptyMsg, _listClipRect, MobileHudTheme.MutedGray * Alpha, 0.56f * sRef, 0.8f);
+                Color tint = selected || hover ? Color.White : new Color(205, 195, 180);
+                sb.Draw(frameTexture, new Rectangle(rect.X - 2, rect.Y - 2, rect.Width + 4, rect.Height + 4), tint * alpha);
             }
             else
             {
-                for (int i = 0; i < _eligibleSkills.Count && i < _rowRects.Count; i++)
-                {
-                    var rowRect = _rowRects[i];
-                    if (rowRect.Bottom < _listClipRect.Y || rowRect.Top > _listClipRect.Bottom)
-                        continue;
-
-                    DrawSkillRow(sb, gd, pixel, font, rowRect, _eligibleSkills[i], _runtimeStatuses[i], cardR, sRef);
-                }
+                UiDrawHelper.DrawBorder(sb, rect, (selected || hover ? OrnateStyle.Gold : OrnateStyle.Bronze) * alpha);
             }
 
-            sb.End();
-            gd.ScissorRectangle = prevScissor;
-            gd.RasterizerState = prevRaster;
-            scissorRaster.Dispose();
-
-            sb.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
-
-            // Scrollbar
-            if (_scrollbarTrackRect.Width > 0)
+            // Hotbar key badge, bottom-right.
+            string? key = HotbarKeyOf?.Invoke(skill.SkillId);
+            if (!string.IsNullOrEmpty(key))
             {
-                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, _scrollbarTrackRect, 3, new Color(255, 255, 255, 28) * Alpha);
-                MobileHudTheme.DrawRoundedRect(sb, gd, pixel, _scrollbarThumbRect, 3, MobileHudTheme.GoldDim * Alpha);
-            }
-
-            // "Xóa ô" clear button (matches IMG_0166 bottom golden-brown bar)
-            if (_slotSelectorEnabled)
-            {
-                Color clearBg = new Color(112, 88, 38, 240);
-                Color clearBorder = MobileHudTheme.GoldDim;
-                MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, _clearBtnRect, cardR, 1, clearBg * Alpha, clearBorder * Alpha);
-                if (font != null)
-                {
-                    DrawCenteredText(sb, font, "Xóa ô", _clearBtnRect, MobileHudTheme.WhiteSoft * Alpha, 0.68f * sRef, 0.92f);
-                }
+                Vector2 size = OrnateDraw.Measure(key, 11f);
+                var badge = new Rectangle(rect.Right - (int)size.X - 9, rect.Bottom - (int)size.Y - 5, (int)size.X + 6, (int)size.Y + 1);
+                sb.Draw(GraphicsManager.Instance.Pixel, badge, Color.Black * (0.75f * alpha));
+                UiDrawHelper.DrawBorder(sb, badge, OrnateStyle.Bronze * alpha);
+                OrnateDraw.TextCentered(sb, key, badge, 11f, OrnateStyle.Gold, alpha, bold: true);
             }
         }
 
-        private void DrawSkillRow(
-            SpriteBatch sb,
-            GraphicsDevice gd,
-            Texture2D pixel,
-            SpriteFont? font,
-            Rectangle rowRect,
-            SkillEntryState entry,
-            SkillEligibilityResult runtimeStatus,
-            int cardR,
-            float sRef)
+        private static void DrawSkillIcon(SpriteBatch sb, Rectangle dest, ushort skillId, float alpha)
         {
-            var def = SkillDatabase.GetSkillDefinition(entry.SkillId);
-            bool isUsableNow = runtimeStatus == SkillEligibilityResult.Ok;
-            bool isSelected = _selectedSkillId.HasValue && _selectedSkillId.Value == entry.SkillId;
-            int assignedSlotIdx = FindAssignedSlotIndex(entry.SkillId);
-
-            Color bg = isSelected
-                ? new Color(56, 48, 32, 238)
-                : MobileHudTheme.WindowPanelBg;
-            Color border = isSelected
-                ? MobileHudTheme.WindowTabActiveText
-                : (assignedSlotIdx >= 0 ? MobileHudTheme.GoldDim : MobileHudTheme.WindowPanelBorder);
-
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, rowRect, cardR, 1, bg * Alpha, border * Alpha);
-
-            // Skill icon frame (circular-friendly rounded box, authentic 20:28 aspect fit!)
-            int pad = Math.Max(6, (int)MathF.Round(10f * sRef));
-            int iconBoxSz = Math.Max(32, rowRect.Height - pad * 2);
-            var iconBox = new Rectangle(rowRect.X + pad, rowRect.Y + (rowRect.Height - iconBoxSz) / 2, iconBoxSz, iconBoxSz);
-            MobileHudTheme.DrawRoundedPanel(sb, gd, pixel, iconBox, cardR, 1, MobileHudTheme.WindowSlotEmptyBg * Alpha, MobileHudTheme.WindowPanelBorder * Alpha);
-
-            if (SkillIconAtlas.TryGetSkillIcon(
-                    gd,
-                    entry.SkillId,
-                    def?.MagicIcon ?? 0,
-                    def?.SkillUseType ?? 0,
-                    isUsableNow,
-                    out var sprite,
-                    out _))
-            {
-                var fit = SkillIconAtlas.ComputeAspectFitRect(iconBox, sprite.SourceRect.Width, sprite.SourceRect.Height, 0.88f);
-                Color tint = isUsableNow ? Color.White * Alpha : new Color(160, 160, 170) * Alpha;
-                sb.Draw(sprite.Texture, fit, sprite.SourceRect, tint);
-            }
-            else if (font != null)
-            {
-                // Honest missing-atlas indicator (never draws fake icon).
-                DrawCenteredText(sb, font, $"#{entry.SkillId}", iconBox, MobileHudTheme.MutedGray * Alpha, 0.42f * sRef, 0.65f);
-            }
-
-            if (font == null)
+            var definition = SkillDatabase.GetSkillDefinition(skillId);
+            if (!SkillIconAtlas.TryResolve(skillId, definition, out var frame))
                 return;
 
-            // Badge width reserved on right if already assigned to another slot
-            int badgeW = assignedSlotIdx >= 0 ? Math.Max(54, (int)MathF.Round(98f * sRef)) : 0;
-            int textX = iconBox.Right + Math.Max(8, (int)MathF.Round(14f * sRef));
-            int textW = Math.Max(60, rowRect.Right - textX - pad - badgeW - (badgeW > 0 ? 6 : 0));
-
-            string name = $"{SkillDatabase.GetSkillName(entry.SkillId)} (Lv.{entry.SkillLevel})";
-            var nameRect = new Rectangle(textX, rowRect.Y + pad / 2, textW, (int)(rowRect.Height * 0.46f));
-            DrawFittedTextLeft(
-                sb, font, name, nameRect,
-                (isUsableNow ? MobileHudTheme.WhiteSoft : MobileHudTheme.MutedGray) * Alpha,
-                0.62f * sRef, 0.86f);
-
-            string statsLine = BuildStatsSummary(entry.SkillId, def, runtimeStatus);
-            var statsRect = new Rectangle(textX, rowRect.Y + (int)(rowRect.Height * 0.46f), textW, (int)(rowRect.Height * 0.48f));
-            Color statsColor = isUsableNow ? MobileHudTheme.MutedGray : MobileHudTheme.StatusWarn;
-            DrawFittedTextLeft(sb, font, statsLine, statsRect, statsColor * Alpha, 0.46f * sRef, 0.70f);
-
-            if (assignedSlotIdx >= 0)
-            {
-                int badgeH = Math.Max(22, (int)MathF.Round(30f * sRef));
-                var badgeRect = new Rectangle(
-                    rowRect.Right - pad - badgeW,
-                    rowRect.Y + (rowRect.Height - badgeH) / 2,
-                    badgeW,
-                    badgeH);
-                MobileHudTheme.DrawRoundedPanel(
-                    sb, gd, pixel, badgeRect, 4, 1,
-                    new Color(62, 50, 26, 225) * Alpha,
-                    MobileHudTheme.GoldDim * Alpha);
-                DrawCenteredText(sb, font, $"Ô {assignedSlotIdx + 1}", badgeRect, MobileHudTheme.GoldText * Alpha, 0.46f * sRef, 0.68f);
-            }
-        }
-
-        private int FindAssignedSlotIndex(ushort skillId)
-        {
-            if (!_slotSelectorEnabled || skillId == 0)
-                return -1;
-
-            for (int i = 0; i < ASSIGN_SLOT_COUNT; i++)
-            {
-                if (_assignedSlotSkillIds[i] == skillId)
-                    return i;
-            }
-            return -1;
-        }
-
-        private static string BuildStatsSummary(ushort skillId, SkillBMD? def, SkillEligibilityResult runtimeStatus)
-        {
-            var sb = new StringBuilder(96);
-            if (def != null)
-            {
-                if (def.Damage > 0)
-                    sb.Append($"ST: {def.Damage}");
-                if (def.Distance > 0)
-                {
-                    if (sb.Length > 0) sb.Append(" | ");
-                    sb.Append($"Tầm: {def.Distance}");
-                }
-                if (def.ManaCost > 0)
-                {
-                    if (sb.Length > 0) sb.Append(" | ");
-                    sb.Append($"MP: {def.ManaCost}");
-                }
-                if (def.AbilityGaugeCost > 0)
-                {
-                    if (sb.Length > 0) sb.Append(" | ");
-                    sb.Append($"AG: {def.AbilityGaugeCost}");
-                }
-                if (def.Delay > 0)
-                {
-                    if (sb.Length > 0) sb.Append(" | ");
-                    sb.Append($"CD: {def.Delay / 1000f:F1}s");
-                }
-            }
-            else
-            {
-                sb.Append($"ID: {skillId}");
-            }
-
-            if (runtimeStatus != SkillEligibilityResult.Ok && runtimeStatus != SkillEligibilityResult.InSafeZone)
-            {
-                string reason = SkillEligibilityService.FormatFailureMessage(runtimeStatus, skillId);
-                if (!string.IsNullOrEmpty(reason))
-                {
-                    if (sb.Length > 0) sb.Append(" — ");
-                    sb.Append(reason);
-                }
-            }
-
-            return sb.ToString();
-        }
-
-        private static void DrawFittedTextLeft(SpriteBatch sb, SpriteFont font, string text, Rectangle bounds, Color color, float preferredScale, float maxScale)
-        {
-            if (string.IsNullOrEmpty(text))
+            bool unusable = !Core.Client.SkillManager.MeetsDemandConditions(skillId);
+            Texture2D? texture = SkillIconRenderer.GetIconTexture(frame.TexturePath, unusable, out Color tint);
+            if (texture == null)
                 return;
 
-            Vector2 raw = font.MeasureString(text);
-            float scale = MathF.Min(preferredScale, MathF.Min(maxScale, (bounds.Width - 2f) / MathF.Max(raw.X, 1f)));
-            scale = MathF.Min(scale, (bounds.Height - 2f) / MathF.Max(raw.Y, 1f));
-            scale = MathF.Max(0.24f, scale);
-            Vector2 pos = new(
-                MathF.Round(bounds.X),
-                MathF.Round(bounds.Y + (bounds.Height - raw.Y * scale) * 0.5f));
-            sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            const int pad = 3;
+            float scale = MathF.Min((dest.Width - pad * 2) / (float)SkillIconAtlas.IconWidth, (dest.Height - pad * 2) / (float)SkillIconAtlas.IconHeight);
+            int w = Math.Max(1, (int)MathF.Round(SkillIconAtlas.IconWidth * scale));
+            int h = Math.Max(1, (int)MathF.Round(SkillIconAtlas.IconHeight * scale));
+            sb.Draw(texture, new Rectangle(dest.Center.X - w / 2, dest.Center.Y - h / 2, w, h), frame.SourceRectangle, tint * alpha);
         }
 
-        private static void DrawCenteredText(SpriteBatch sb, SpriteFont font, string text, Rectangle bounds, Color color, float preferredScale, float maxScale)
+        private void DrawDetail(SpriteBatch sb, Rectangle area, SkillEntryState? skill, float alpha)
         {
-            if (string.IsNullOrEmpty(text))
+            OrnateDraw.Inset(sb, area, alpha, 0.45f);
+            UiDrawHelper.DrawBorder(sb, new Rectangle(area.X - 1, area.Y - 1, area.Width + 2, area.Height + 2), OrnateItemUi.Rim * (0.9f * alpha));
+
+            if (skill == null)
+            {
+                OrnateDraw.TextCentered(sb, "Hover a skill to see its details", area, 13f, OrnateStyle.TextMuted, alpha);
+                return;
+            }
+
+            // Header: big icon in a gold frame, name and type.
+            var icon = new Rectangle(area.X + 14, area.Y + 14, 58, 58);
+            UiDrawHelper.DrawVerticalGradient(sb, icon, new Color(40, 34, 27) * alpha, new Color(12, 10, 9) * alpha, 12);
+            DrawSkillIcon(sb, new Rectangle(icon.X + 3, icon.Y + 3, icon.Width - 6, icon.Height - 6), skill.SkillId, alpha);
+            Texture2D? frame = OrnateAssets.Get("Hud/slot_active");
+            if (frame != null)
+                sb.Draw(frame, new Rectangle(icon.X - 3, icon.Y - 3, icon.Width + 6, icon.Height + 6), Color.White * alpha);
+
+            var definition = SkillDatabase.GetSkillDefinition(skill.SkillId);
+            string type = SkillDatabase.GetSkillType(skill.SkillId) switch
+            {
+                SkillType.Area => "Area skill",
+                SkillType.Self => "Self skill",
+                _ => "Target skill",
+            };
+            int textX = icon.Right + 12;
+            int textWidth = area.Right - textX - 10;
+            string name = Ellipsize(SkillDatabase.GetSkillName(skill.SkillId), 17f, textWidth);
+            OrnateDraw.Text(sb, name, new Vector2(textX, icon.Y + 4), 17f, OrnateStyle.Gold, alpha, bold: true);
+            string subtitle = skill.SkillLevel > 0 ? $"{type}  ·  Level {skill.SkillLevel}" : type;
+            OrnateDraw.Text(sb, subtitle, new Vector2(textX, icon.Y + 30), 12f, OrnateStyle.TextMuted, alpha);
+            string? key = HotbarKeyOf?.Invoke(skill.SkillId);
+            if (!string.IsNullOrEmpty(key))
+                OrnateDraw.Text(sb, $"On hotbar: {key}", new Vector2(textX, icon.Y + 46), 12f, OrnateStyle.GoldDim, alpha);
+
+            OrnateDraw.Divider(sb, new Rectangle(area.X + 12, icon.Bottom + 8, area.Width - 24, 12), alpha);
+
+            int y = icon.Bottom + 28;
+            void Row(string label, string value, Color color)
+            {
+                var row = new Rectangle(area.X + 16, y, area.Width - 32, 20);
+                OrnateDraw.TextLeft(sb, label, row, 13f, OrnateStyle.TextMuted, alpha);
+                OrnateDraw.TextRight(sb, value, row, 13f, color, alpha, bold: true);
+                y += 22;
+            }
+
+            if (definition == null)
+            {
+                Row("Details", "not available", OrnateStyle.TextMuted);
+                return;
+            }
+
+            if (definition.ManaCost > 0)
+                Row("Mana cost", definition.ManaCost.ToString(CultureInfo.InvariantCulture), ManaColor);
+            if (definition.AbilityGaugeCost > 0)
+                Row("AG cost", definition.AbilityGaugeCost.ToString(CultureInfo.InvariantCulture), AgColor);
+            if (definition.Damage > 0)
+                Row("Base damage", definition.Damage.ToString(CultureInfo.InvariantCulture), OrnateStyle.TextLight);
+            if (definition.Distance > 0)
+                Row("Range", definition.Distance.ToString(CultureInfo.InvariantCulture), OrnateStyle.TextLight);
+            if (definition.Delay > 0)
+                Row("Cooldown", (definition.Delay / 1000f).ToString("0.##", CultureInfo.InvariantCulture) + " s", OrnateStyle.TextLight);
+
+            bool anyRequirement = definition.RequiredLevel > 0 || definition.RequiredStrength > 0 || definition.RequiredDexterity > 0 ||
+                                  definition.RequiredEnergy > 0 || definition.RequiredLeadership > 0;
+            if (!anyRequirement)
                 return;
 
-            Vector2 raw = font.MeasureString(text);
-            float scale = MathF.Min(preferredScale, MathF.Min(maxScale, (bounds.Width - 6f) / MathF.Max(raw.X, 1f)));
-            scale = MathF.Min(scale, (bounds.Height - 4f) / MathF.Max(raw.Y, 1f));
-            scale = MathF.Max(0.24f, scale);
-            Vector2 pos = new(
-                MathF.Round(bounds.X + (bounds.Width - raw.X * scale) * 0.5f),
-                MathF.Round(bounds.Y + (bounds.Height - raw.Y * scale) * 0.5f));
-            sb.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            y += 10;
+            OrnateWidgets.SectionHeader(sb, new Rectangle(area.X + 10, y, area.Width - 20, 24), "Requirements", alpha);
+            y += 30;
+            void Requirement(string label, int required, int have)
+            {
+                if (required > 0)
+                    Row(label, required.ToString(CultureInfo.InvariantCulture), _state != null && have < required ? UnmetColor : OrnateStyle.TextLight);
+            }
+
+            Requirement("Level", definition.RequiredLevel, _state?.Level ?? 0);
+            Requirement("Strength", definition.RequiredStrength, _state?.TotalStrength ?? 0);
+            Requirement("Agility", definition.RequiredDexterity, _state?.TotalAgility ?? 0);
+            Requirement("Energy", definition.RequiredEnergy, _state?.TotalEnergy ?? 0);
+            Requirement("Command", definition.RequiredLeadership, _state?.TotalLeadership ?? 0);
         }
 
-        private void EnsureTextures(GraphicsDevice gd)
+        private void DrawFooter(SpriteBatch sb, Rectangle area, float alpha)
         {
-            if (ReferenceEquals(_texDevice, gd) && _windowGradTex != null && !_windowGradTex.IsDisposed)
-                return;
-
-            DisposeTextures();
-            _texDevice = gd;
-            _windowGradTex = MobileHudTheme.CreateVerticalGradientTexture(gd, 64, MobileHudTheme.WindowBgTop, MobileHudTheme.WindowBgBottom);
+            string text = string.IsNullOrEmpty(TargetSlotLabel)
+                ? "Click a skill to choose it   ·   Esc closes"
+                : $"Click a skill to put it on slot {TargetSlotLabel}   ·   Esc closes";
+            OrnateDraw.TextCentered(sb, text, area, 12f, OrnateStyle.TextMuted, alpha);
         }
 
-        private void DisposeTextures()
+        private static string Ellipsize(string text, float size, float maxWidth)
         {
-            _windowGradTex?.Dispose();
-            _windowGradTex = null;
-            _texDevice = null;
-        }
-
-        public override void Dispose()
-        {
-            DisposeTextures();
-            base.Dispose();
+            if (OrnateDraw.Measure(text, size).X <= maxWidth)
+                return text;
+            for (int length = text.Length - 1; length > 0; length--)
+            {
+                string candidate = text[..length].TrimEnd() + "...";
+                if (OrnateDraw.Measure(candidate, size).X <= maxWidth)
+                    return candidate;
+            }
+            return "...";
         }
     }
 }

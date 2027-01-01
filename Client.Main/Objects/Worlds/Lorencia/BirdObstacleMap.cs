@@ -50,9 +50,8 @@ namespace Client.Main.Objects.Worlds.Lorencia
             var terrain = _world.Terrain;
             const float scale = Constants.TERRAIN_SCALE;
 
-            for (int objIdx = 0; objIdx < _world.Objects.Count; objIdx++)
+            foreach (var obj in _world.Objects.GetSnapshotArray())
             {
-                var obj = _world.Objects[objIdx];
                 if (!IsSolid(obj))
                     continue;
 

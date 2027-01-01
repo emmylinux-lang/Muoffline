@@ -18,6 +18,9 @@ namespace Client.Main.Objects.Effects.Skills
         /// </summary>
         public ushort TargetId { get; init; }
 
+        /// <summary>Secondary strikes share the primary strike's cast aura and sound.</summary>
+        public bool IsSecondaryTarget { get; init; }
+
         /// <summary>
         /// The skill ID being cast.
         /// </summary>
@@ -32,10 +35,5 @@ namespace Client.Main.Objects.Effects.Skills
         /// The world control where the effect will be spawned.
         /// </summary>
         public WalkableWorldControl World { get; init; }
-
-        /// <summary>
-        /// True when spawned as a secondary target hit (e.g. Dark Side multi-target).
-        /// </summary>
-        public bool IsSecondaryTarget { get; init; }
     }
 }

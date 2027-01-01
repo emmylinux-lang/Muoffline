@@ -10,12 +10,10 @@ using Microsoft.Xna.Framework.Graphics;
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Client.Main.Controls;
 using Client.Main.Models;
 using Client.Main.Objects.Player;
-using System.Buffers;
 using Client.Main.Controls.UI.Game.Inventory;
 
 namespace Client.Main.Objects
@@ -34,22 +32,7 @@ namespace Client.Main.Objects
     {
         #region Static Fields and Caches
 
-        // Object pooling for Matrix arrays to reduce GC pressure
-        // ArrayPool is thread-safe and extremely efficient for temporary arrays
-        private static readonly ArrayPool<Matrix> _matrixArrayPool = ArrayPool<Matrix>.Shared;
         private static readonly Dictionary<string, BlendState> _blendStateCache = new Dictionary<string, BlendState>();
-
-        // Cached arrays for dynamic lighting to avoid allocations
-        private static readonly Vector3[] _cachedLightPositions = new Vector3[16];
-        private static readonly Vector3[] _cachedLightColors = new Vector3[16];
-        private static readonly float[] _cachedLightRadii = new float[16];
-        private static readonly float[] _cachedLightIntensities = new float[16];
-        private static readonly float[] _cachedLightScores = new float[16];
-        private const float MinLightInfluence = 0.001f;
-
-        // Cache for Environment.TickCount to reduce system calls
-        private static float _cachedTime = 0f;
-        private static int _lastTickCount = 0;
 
         // Cached common Vector3 instances to avoid allocations
         private static readonly Vector3 _ambientLightVector = new Vector3(0.8f, 0.8f, 0.8f);
@@ -63,10 +46,73 @@ namespace Client.Main.Objects
         private static readonly RasterizerState _cullClockwise = RasterizerState.CullClockwise;
         private static readonly RasterizerState _cullNone = RasterizerState.CullNone;
 
-        private static int _animationStrideSeed = 0;
+        private static int _gpuSkinnedMeshesDrawnThisFrame = 0;
+        private static int _modelFallbackDrawCallsThisFrame = 0;
+        private static int _sharedAnimationPaletteHitsThisFrame = 0;
+        private static int _sharedAnimationPaletteMissesThisFrame = 0;
+        private static int _gpuSkinnedBatchDrawCallsThisFrame = 0;
+        private static int _gpuSkinnedBatchedMeshesThisFrame = 0;
+        private static bool _gpuSkinnedMeshBatchingFailed;
 
         // Track per-pass preparation to avoid re-uploading shared effect parameters per mesh
         private static int _drawModelInvocationCounter = 0;
+        public static int LastFrameGpuSkinnedMeshesDrawn { get; private set; }
+        public static int LastFrameModelDrawCalls { get; private set; }
+        public static int LastFrameModelFallbackDrawCalls { get; private set; }
+        public static int LastFrameModelInstancedDrawCalls { get; private set; }
+        public static int LastFrameSharedAnimationPaletteHits { get; private set; }
+        public static int LastFrameSharedAnimationPaletteMisses { get; private set; }
+        public static int LastFrameGpuSkinnedBatchDrawCalls { get; private set; }
+        public static int LastFrameGpuSkinnedBatchedMeshes { get; private set; }
+        public static bool IsGpuSkinningBackendSupported => SupportsGpuDynamicSkinning;
+        public static bool IsGpuSkinnedMeshBatchingRuntimeDisabled => _gpuSkinnedMeshBatchingFailed;
+
+        public static void BeginFrameGpuSkinningMetrics()
+        {
+            LastFrameGpuSkinnedMeshesDrawn = _gpuSkinnedMeshesDrawnThisFrame;
+            LastFrameModelFallbackDrawCalls = _modelFallbackDrawCallsThisFrame;
+            LastFrameSharedAnimationPaletteHits = _sharedAnimationPaletteHitsThisFrame;
+            LastFrameSharedAnimationPaletteMisses = _sharedAnimationPaletteMissesThisFrame;
+            LastFrameGpuSkinnedBatchDrawCalls = _gpuSkinnedBatchDrawCallsThisFrame;
+            LastFrameGpuSkinnedBatchedMeshes = _gpuSkinnedBatchedMeshesThisFrame;
+            _gpuSkinnedMeshesDrawnThisFrame = 0;
+            _modelFallbackDrawCallsThisFrame = 0;
+            _sharedAnimationPaletteHitsThisFrame = 0;
+            _sharedAnimationPaletteMissesThisFrame = 0;
+            _gpuSkinnedBatchDrawCallsThisFrame = 0;
+            _gpuSkinnedBatchedMeshesThisFrame = 0;
+            GpuSkinPalette.BeginFrame();
+            PruneSharedAnimationPaletteCache(MuGame.FrameIndex);
+            BeginFrameStaticMapInstancingMetrics();
+        }
+
+        private static void RegisterGpuSkinnedMeshDraw(int meshInstanceCount = 1)
+        {
+            if (meshInstanceCount > 0)
+                _gpuSkinnedMeshesDrawnThisFrame += meshInstanceCount;
+        }
+
+        private static void RegisterGpuSkinnedBatchDraw(int meshCount)
+        {
+            _gpuSkinnedBatchDrawCallsThisFrame++;
+            if (meshCount > 0)
+                _gpuSkinnedBatchedMeshesThisFrame += meshCount;
+        }
+
+        private static void RegisterModelFallbackDrawCall()
+        {
+            _modelFallbackDrawCallsThisFrame++;
+        }
+
+        private static void RegisterSharedAnimationPaletteHit()
+        {
+            _sharedAnimationPaletteHitsThisFrame++;
+        }
+
+        private static void RegisterSharedAnimationPaletteMiss()
+        {
+            _sharedAnimationPaletteMissesThisFrame++;
+        }
 
         public static ILoggerFactory AppLoggerFactory { get; private set; }
 
@@ -79,21 +125,14 @@ namespace Client.Main.Objects
 
         #region Instance Fields - Graphics Resources
 
-        private DynamicVertexBuffer[] _boneVertexBuffers;
-        private DynamicIndexBuffer[] _boneIndexBuffers;
-        private Texture2D[] _boneTextures;
-        private TextureScript[] _scriptTextures;
-        private TextureData[] _dataTextures;
+        // Per-mesh consolidated state replaces 15 parallel arrays.
+        private MeshRuntimeState[] _meshes;
 
         // Cached hint for world-level batching/sorting (avoids scanning mesh textures during Sort comparisons)
         private Texture2D _sortTextureHint;
         private bool _sortTextureHintDirty = true;
 
-        private bool[] _meshIsRGBA;
-        private bool[] _meshHiddenByScript;
-        private bool[] _meshBlendByScript;
-        private string[] _meshTexturePath;
-
+        private int[] _staticMapInstancedMeshFrameTags;
         private int[] _blendMeshIndicesScratch;
 
         #endregion
@@ -109,6 +148,16 @@ namespace Client.Main.Objects
 
         protected int _priorActionIndex = 0;
         protected double _animTime = 0.0;
+        public double GetAnimationTime() => _animTime;
+        public double GetLoopedAnimationTime()
+        {
+            if (Model == null || Model.Actions == null || CurrentAction >= Model.Actions.Length)
+                return _animTime;
+            var action = Model.Actions[CurrentAction];
+            if (action == null || action.NumAnimationKeys <= 0)
+                return _animTime;
+            return _animTime % action.NumAnimationKeys;
+        }
 
         private LocalAnimationState _lastAnimationState;
         private bool _animationStateValid = false;
@@ -118,27 +167,18 @@ namespace Client.Main.Objects
         #region Instance Fields - Buffer State
 
         private bool _renderShadow = false;
-        private uint _invalidatedBufferFlags = uint.MaxValue; // Start with all flags set
+        private MeshDirtyFlags _invalidatedBufferFlags = MeshDirtyFlags.All;
         private float _blendMeshLight = 1f;
         private bool _contentLoaded = false;
         private bool _boundingComputed = false;
         private bool _dynamicBuffersFrozen = false;
 
-        // Buffer invalidation flags
-        private const uint BUFFER_FLAG_ANIMATION = 1u << 0;      // Animation/bones changed
-        private const uint BUFFER_FLAG_LIGHTING = 1u << 1;       // Lighting changed
-        private const uint BUFFER_FLAG_TRANSFORM = 1u << 2;      // World transform changed
-        private const uint BUFFER_FLAG_MATERIAL = 1u << 3;       // Material properties changed
-        private const uint BUFFER_FLAG_TEXTURE = 1u << 4;        // Texture changed
-        private const uint BUFFER_FLAG_ALL = uint.MaxValue;      // Force full rebuild
-
-        // Exposed equivalents for derived classes (to avoid magic numbers)
-        protected const uint BufferFlagAnimation = BUFFER_FLAG_ANIMATION;
-        protected const uint BufferFlagLighting = BUFFER_FLAG_LIGHTING;
-        protected const uint BufferFlagTransform = BUFFER_FLAG_TRANSFORM;
-        protected const uint BufferFlagMaterial = BUFFER_FLAG_MATERIAL;
-        protected const uint BufferFlagTexture = BUFFER_FLAG_TEXTURE;
-        protected const uint BufferFlagAll = BUFFER_FLAG_ALL;
+        protected const MeshDirtyFlags BufferFlagAnimation = MeshDirtyFlags.Animation;
+        protected const MeshDirtyFlags BufferFlagLighting = MeshDirtyFlags.Lighting;
+        protected const MeshDirtyFlags BufferFlagTransform = MeshDirtyFlags.Transform;
+        protected const MeshDirtyFlags BufferFlagMaterial = MeshDirtyFlags.Material;
+        protected const MeshDirtyFlags BufferFlagTexture = MeshDirtyFlags.Texture;
+        protected const MeshDirtyFlags BufferFlagAll = MeshDirtyFlags.All;
 
         // Bounding box update optimization
         private int _boundingFrameCounter = BoundingUpdateInterval;
@@ -146,11 +186,49 @@ namespace Client.Main.Objects
 
         // Enhanced animation caching system
         private Matrix[] _cachedBoneMatrix = null;
+        private Matrix[] _lastCachedBoneSource = null;
+        private uint _lastCachedBonePoseVersion = uint.MaxValue;
         private int _lastCachedAction = -1;
         private float _lastCachedAnimTime = -1;
         private bool _boneMatrixCacheValid = false;
 
-        private MeshBufferCache[] _meshBufferCache;
+        private const int MaxGpuSkinBones = 256;
+        private static Effect _gpuSkinCapabilityDynamicEffect;
+        private static Effect _gpuSkinCapabilityItemEffect;
+        private static Effect _gpuSkinCapabilityMonsterEffect;
+        private static bool _gpuSkinCapability;
+
+        // Detect support from compiled effects instead of relying on project symbols.
+        // GPU geometry is shared by all material paths; every path still verifies its
+        // own skinned technique before it is selected for a mesh.
+        private static bool SupportsGpuDynamicSkinning
+        {
+            get
+            {
+                var graphics = GraphicsManager.Instance;
+                var dynamicEffect = graphics?.DynamicLightingEffect;
+                var itemEffect = graphics?.ItemMaterialEffect;
+                var monsterEffect = graphics?.MonsterMaterialEffect;
+
+                if (ReferenceEquals(dynamicEffect, _gpuSkinCapabilityDynamicEffect) &&
+                    ReferenceEquals(itemEffect, _gpuSkinCapabilityItemEffect) &&
+                    ReferenceEquals(monsterEffect, _gpuSkinCapabilityMonsterEffect))
+                {
+                    return _gpuSkinCapability;
+                }
+
+                _gpuSkinCapabilityDynamicEffect = dynamicEffect;
+                _gpuSkinCapabilityItemEffect = itemEffect;
+                _gpuSkinCapabilityMonsterEffect = monsterEffect;
+                _gpuSkinCapability =
+                    TryGetTechnique(dynamicEffect, "DynamicLighting_Skinned") != null ||
+                    TryGetTechnique(itemEffect, "BasicColorDrawing_Skinned") != null ||
+                    TryGetTechnique(monsterEffect, "MonsterMaterialDrawing_Skinned") != null;
+
+                return _gpuSkinCapability;
+            }
+        }
+
 
         #endregion
 
@@ -165,59 +243,79 @@ namespace Client.Main.Objects
         private Vector2 _lastLightSampleCell = new Vector2(float.MaxValue);
         private Vector3 _lastSampledLight = Vector3.Zero;
 
-        // Per-object cached light selection (updated on throttled light snapshot version changes)
-        private int _dynamicLightSelectionVersion = -1;
-        private int _dynamicLightSelectionMaxLights = -1;
-        private int _dynamicLightSelectionCount = 0;
-        private int[] _dynamicLightSelectionIndices;
+        private static readonly DynamicLightGpuUploader _dynamicLightUploader = new(32);
 
         private int _drawModelInvocationId = 0;
-        private static ModelObject s_lastDynamicLightingOwner;
-        private static int s_lastDynamicLightingInvocationId = -1;
-
-        // Per-frame blob shadow cache (avoids recomputing terrain height/dynamic light for every attached gear part).
-        private int _shadowMatrixCacheFrame = int.MinValue;
-        private bool _shadowMatrixCacheValid;
-        private Matrix _cachedShadowMatrix;
-        private int _shadowOpacityCacheFrame = int.MinValue;
-        private float _cachedShadowOpacity = 1f;
+        private int _dynamicLightingPreparedInvocationId = -1;
+        private bool _dynamicLightingPreparedWithGpuSkinning = false;
+        private int _dynamicLightingPreparedGpuBoneCount = 0;
 
         #endregion
 
         #region Instance Fields - Cached State
 
-        private double _lastAnimationUpdateTime = 0;
+        private float _animationStepAccumulatorSeconds = 0f;
+        private double _lastAnimationTotalSeconds; // TotalGameTime at last Animation() call — used to compute true elapsed when throttled
+        private uint _animationPoseVersion = 0;
+        private uint _lastLinkedParentPoseVersion = uint.MaxValue;
+        private ModelObject _lastLinkedParentModel = null;
+        private Matrix[] _lastAttachmentPalette;
+        private uint _lastAttachmentPose;
+        private int _lastAttachmentBone = -1;
         private double _lastFrameTimeMs = 0; // To track timing in methods without GameTime
-        private double _lastStrideAnimationBufferUpdateTimeMs = double.NegativeInfinity;
+        private float _drawShaderTimeSeconds = 0f;
+        private int _animationSampleActionIndex = -1;
+        private int _animationSampleFrame0 = 0;
+        private int _animationSampleFrame1 = 0;
+        private int _animationSampleInterpolationBucket = 0;
+        private bool _animationSampleValid = false;
 
-        private readonly int _animationStrideOffset;
 
         #endregion
 
         #region Properties
 
-        public float ShadowOpacity { get; set; } = 0.5f;
+        public float ShadowOpacity { get; set; } = 1f;
         public Color Color { get; set; } = Color.White;
+        public Vector2 TextureCoordinateOffset { get; protected set; } = Vector2.Zero;
+        public int TextureCoordinateOffsetMeshIndex { get; protected set; } = -1;
         public ItemDefinition ItemDefinition { get; set; }
         protected Matrix[] BoneTransform { get; set; }
-        public Matrix[] GetBoneTransforms() => BoneTransform;
+        // Shared animation palettes are immutable render snapshots. They are kept
+        // separate from the writable per-object BoneTransform array so a monster can
+        // enter a shared pose without copying every matrix and can detach safely when
+        // an action transition starts.
+        private Matrix[] _sharedAnimationRenderBones;
+        public Matrix[] GetBoneTransforms() => GetEffectiveBoneTransforms();
         public int CurrentAction { get; set; }
         public int CurrentFrame { get; private set; }
-        public float CurrentAnimationFrame { get; private set; }
-
-        public double GetLoopedAnimationTime()
-        {
-            if (Model == null || Model.Actions == null || CurrentAction < 0 || CurrentAction >= Model.Actions.Length)
-                return _animTime;
-            var action = Model.Actions[CurrentAction];
-            if (action == null || action.NumAnimationKeys <= 0)
-                return _animTime;
-            return _animTime % action.NumAnimationKeys;
-        }
         public int ParentBoneLink { get; set; } = -1;
 
-        private int _modelLoadVersion;
         private BMD _model;
+        // Meshes from this index on were appended from linked models (BMDLoader.GetModelWithAttachedMeshes): they
+        // are drawn like the model's own meshes but without its item material and item overlays.
+        private int _firstAttachedMesh = int.MaxValue;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsAttachedMesh(int mesh) => mesh >= _firstAttachedMesh;
+
+        // The model has more than one action or an action with more than one key.
+        private bool _modelHasOwnAnimation;
+
+        private static bool HasOwnAnimation(BMD model)
+        {
+            var actions = model?.Actions;
+            if (actions == null || actions.Length == 0)
+                return false;
+            if (actions.Length > 1)
+                return true;
+            var action = actions[0];
+            return action != null && (action.LockPositions ? action.NumAnimationKeys - 1 : action.NumAnimationKeys) > 1;
+        }
+
+        /// <summary>The model has meshes appended from linked models.</summary>
+        internal bool HasAttachedMeshes => _firstAttachedMesh != int.MaxValue;
+
         public BMD Model
         {
             get => _model;
@@ -226,10 +324,12 @@ namespace Client.Main.Objects
                 if (_model != value)
                 {
                     _model = value;
-                    Interlocked.Increment(ref _modelLoadVersion);
+                    _firstAttachedMesh = BMDLoader.Instance.GetFirstAttachedMesh(value);
+                    _modelHasOwnAnimation = HasOwnAnimation(value);
+                    InvalidateMeshRenderPlan();
                     // If the model changes after the object has already been loaded,
                     // we need to re-run the content loading logic to update buffers, textures, etc.
-                    if (Status != GameControlStatus.Disposed)
+                    if (Status is GameControlStatus.Ready or GameControlStatus.Error)
                     {
                         _ = LoadContent();
                     }
@@ -241,12 +341,11 @@ namespace Client.Main.Objects
         {
             get
             {
-                if (ParentBoneLink >= 0 && Parent != null && Parent is ModelObject modelObject)
+                if (ParentBoneLink >= 0 && Parent is ModelObject modelObject)
                 {
-                    if (modelObject.BoneTransform != null && ParentBoneLink < modelObject.BoneTransform.Length)
-                    {
-                        return modelObject.BoneTransform[ParentBoneLink];
-                    }
+                    Matrix[] parentBones = modelObject.GetEffectiveBoneTransforms();
+                    if (parentBones != null && ParentBoneLink < parentBones.Length)
+                        return parentBones[ParentBoneLink];
                 }
                 return Matrix.Identity;
             }
@@ -266,30 +365,64 @@ namespace Client.Main.Objects
                     return;
 
                 _hiddenMesh = value;
-                _sortTextureHintDirty = true;
-                _sortTextureHint = null;
+                InvalidateMeshRenderPlan();
             }
         }
 
         public int BlendMesh
         {
             get => _blendMesh;
-            set => _blendMesh = value;
+            set
+            {
+                if (_blendMesh == value)
+                    return;
+
+                _blendMesh = value;
+                InvalidateMeshRenderPlan();
+            }
         }
 
-        public BlendState BlendMeshState { get; set; } = BlendState.Additive;
+        private BlendState _blendMeshState = Blendings.OneOneAdditive;
+        public BlendState BlendMeshState
+        {
+            get => _blendMeshState;
+            set
+            {
+                if (ReferenceEquals(_blendMeshState, value))
+                    return;
+
+                _blendMeshState = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
 
         public float BlendMeshLight
         {
             get => _blendMeshLight;
             set
             {
+                if (MathF.Abs(_blendMeshLight - value) < 0.0001f)
+                    return;
+
                 _blendMeshLight = value;
-                InvalidateBuffers(BUFFER_FLAG_MATERIAL);
+                // BlendMeshLight is baked into CPU vertex colors. Material-only invalidation
+                // left the cached light untouched, so animated blend brightness did not update.
+                InvalidateBuffers(MeshDirtyFlags.Lighting | MeshDirtyFlags.Material);
             }
         }
 
-        public bool RenderShadow { get => _renderShadow; set { _renderShadow = value; OnRenderShadowChanged(); } }
+        public bool RenderShadow
+        {
+            get => _renderShadow;
+            set
+            {
+                if (_renderShadow == value)
+                    return;
+
+                _renderShadow = value;
+                OnRenderShadowChanged();
+            }
+        }
         public float AnimationSpeed { get; set; } = 4f;
         public bool ContinuousAnimation { get; set; }
 
@@ -300,7 +433,8 @@ namespace Client.Main.Objects
         /// </summary>
         public virtual bool IsStaticForCaching => !ContinuousAnimation
             && (Model?.Bones == null || Model.Bones.Length == 0)
-            && !RequiresPerFrameAnimation;
+            && !RequiresPerFrameAnimation
+            && !UsesMutableMeshData;
 
         /// <summary>
         /// When true, the animation will stop at the last frame instead of looping.
@@ -310,9 +444,88 @@ namespace Client.Main.Objects
 
         protected ILogger _logger;
 
-        public int ItemLevel { get; set; } = 0;
-        public bool IsExcellentItem { get; set; } = false;
-        public bool IsAncientItem { get; set; } = false;
+        private int _itemLevel;
+        public int ItemLevel
+        {
+            get => _itemLevel;
+            set
+            {
+                if (_itemLevel == value)
+                    return;
+
+                _itemLevel = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
+        private int _materialItemGroup = -1;
+        /// <summary>Item group of the rendered item (0 = swords ... 15 = scrolls), -1 when unknown.</summary>
+        public int MaterialItemGroup
+        {
+            get => _materialItemGroup;
+            set
+            {
+                if (_materialItemGroup == value)
+                    return;
+
+                _materialItemGroup = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
+
+        private int _materialItemIndex = -1;
+        public int MaterialItemIndex
+        {
+            get => _materialItemIndex;
+            set
+            {
+                if (_materialItemIndex == value)
+                    return;
+
+                _materialItemIndex = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
+
+        /// <summary>Upgrade level used for the item glow after SourceMain's per-item remapping.</summary>
+        public int EffectiveItemLevel => MaterialItemGroup >= 0
+            ? ItemVisualRules.GetRenderLevel(MaterialItemGroup, MaterialItemIndex, ItemLevel)
+            : ItemLevel;
+
+        /// <summary>Excellent pulse is suppressed for wings and capes.</summary>
+        public bool HasExcellentGlow => IsExcellentItem &&
+            (MaterialItemGroup < 0 || ItemVisualRules.AllowsExcellentGlow(MaterialItemGroup, MaterialItemIndex));
+
+        /// <summary>True when the item needs the item material shader (+3 and higher, excellent or ancient).</summary>
+        public bool HasItemMaterialEffect => EffectiveItemLevel >= 3 || HasExcellentGlow || IsAncientItem ||
+            ItemVisualRules.GetLowLevelChromeMode(MaterialItemGroup, MaterialItemIndex) != 0;
+
+        private bool _isExcellentItem;
+        public bool IsExcellentItem
+        {
+            get => _isExcellentItem;
+            set
+            {
+                if (_isExcellentItem == value)
+                    return;
+
+                _isExcellentItem = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
+
+        private bool _isAncientItem;
+        public bool IsAncientItem
+        {
+            get => _isAncientItem;
+            set
+            {
+                if (_isAncientItem == value)
+                    return;
+
+                _isAncientItem = value;
+                InvalidateMeshRenderPlan();
+            }
+        }
 
         // Monster/NPC glow properties
         public Vector3 GlowColor { get; set; } = new Vector3(1.0f, 0.8f, 0.0f); // Default gold
@@ -323,10 +536,103 @@ namespace Client.Main.Objects
 
         public int AnimationUpdateStride { get; private set; } = 1;
         protected virtual bool RequiresPerFrameAnimation => false;
+
+        /// <summary>Forgets the resolved textures of every mesh (and child), so they are taken from the loader again.</summary>
+        public void RefreshTextures() => RefreshModelTextures(this);
+
+        // A drop is a WorldObject containing a model. Walk through non-model parents as well
+        // so their frozen children release replaced textures before the loader disposes them.
+        internal static void RefreshModelTextures(WorldObject obj)
+        {
+            if (obj == null)
+                return;
+
+            if (obj is ModelObject model && model._meshes is { } meshes)
+            {
+                for (int i = 0; i < meshes.Length; i++)
+                {
+                    if (meshes[i] == null)
+                        continue;
+                    meshes[i].Texture = null;
+                    meshes[i].Data = null;
+                    meshes[i].TextureKey = null;
+                    meshes[i].TexturePrepareRequestFrame = 0;
+                }
+                model.InvalidateMeshRenderPlan();
+                model.InvalidateBuffers(MeshDirtyFlags.All);
+            }
+
+            foreach (var child in obj.Children.GetSnapshotArray())
+                RefreshModelTextures(child);
+        }
+
+        private static readonly HashSet<Client.Data.BMD.BMDTextureMesh> s_insetMeshes = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// Cut-out textures (fences, gates, ropes) are sampled with wrapping, so at the very edge of a mesh whose UVs
+        /// span exactly 0..1 the filter mixes in the opposite border of the texture: a transparent top row picks up the
+        /// solid bottom bar and draws a thin dark line along the quad. For such meshes the UVs are moved half a texel
+        /// inwards (once per model mesh, the model is shared), so filtering never reaches across the border. Meshes
+        /// whose UVs repeat the texture are left alone.
+        /// </summary>
+        private static void InsetCutoutTexCoords(Client.Data.BMD.BMDTextureMesh mesh, MeshRuntimeState state)
+        {
+            var texture = state.Data;
+            var coords = mesh?.TexCoords;
+            if (texture == null || !state.IsRgba || state.BlendByScript || coords == null || coords.Length == 0 ||
+                texture.Width < 4 || texture.Height < 4)
+                return;
+
+            lock (s_insetMeshes)
+            {
+                if (!s_insetMeshes.Add(mesh))
+                    return;
+
+                const float Epsilon = 0.002f;
+                for (int i = 0; i < coords.Length; i++)
+                {
+                    if (coords[i].U < -Epsilon || coords[i].U > 1f + Epsilon || coords[i].V < -Epsilon || coords[i].V > 1f + Epsilon)
+                        return;   // tiling mesh
+                }
+
+                float halfU = 0.5f / texture.Width, halfV = 0.5f / texture.Height;
+                for (int i = 0; i < coords.Length; i++)
+                {
+                    coords[i].U = halfU + Math.Clamp(coords[i].U, 0f, 1f) * (1f - 2f * halfU);
+                    coords[i].V = halfV + Math.Clamp(coords[i].V, 0f, 1f) * (1f - 2f * halfV);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Pose computed every frame instead of at <see cref="Constants.ANIMATION_UPDATE_FPS"/>: the player's own
+        /// character (and what it carries) is always in view and in the middle of the screen, where a pose held for
+        /// several frames reads as stutter on high refresh rate screens.
+        /// </summary>
+        protected internal virtual bool AnimateEveryFrame => Parent is ModelObject parent && parent.AnimateEveryFrame;
+        public bool RequiresPerFrameWorldUpdate => RequiresPerFrameAnimation || UsesMutableMeshData;
         protected virtual bool AllowAnimationUpdates => true;
         protected virtual bool AllowLightingUpdates => true;
         protected virtual bool AllowDynamicLightingShader => true;
+        /// <summary>
+        /// Allows legacy models with unsupported or unusual skin data to opt out of the
+        /// GPU-skinned path and use the same CPU geometry path as the inventory preview.
+        /// </summary>
+        protected virtual bool AllowGpuSkinning => true;
+        /// <summary>
+        /// Forces all meshes to render two-sided. Some legacy effect/helper BMDs were authored
+        /// for an OpenGL render path with culling disabled and otherwise disappear completely
+        /// after the coordinate-system conversion used by the world renderer.
+        /// </summary>
+        protected virtual bool ForceTwoSidedMeshes => false;
+        protected virtual bool AllowMapObjectInstancing => true;
+        protected virtual bool UsesMutableMeshData => false;
+        protected virtual bool PreserveBlendMeshesInLowQuality => false;
         protected virtual bool FreezeDynamicBuffersAfterFirstBuild => false;
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(
+            alwaysUpdate: RequiresPerFrameWorldUpdate,
+            preserveBlendMeshesInLowQuality: PreserveBlendMeshesInLowQuality);
+        internal uint AnimationPoseVersion => _animationPoseVersion;
 
         #endregion
 
@@ -335,8 +641,7 @@ namespace Client.Main.Objects
         public ModelObject()
         {
             _logger = AppLoggerFactory?.CreateLogger(GetType());
-            MatrixChanged += (_s, _e) => UpdateWorldPosition();
-            _animationStrideOffset = Interlocked.Increment(ref _animationStrideSeed) & 31;
+            // MatrixChanged subscription removed - UpdateWorldPosition was a no-op
         }
 
         #endregion
@@ -345,158 +650,81 @@ namespace Client.Main.Objects
 
         public override async Task LoadContent()
         {
-            int loadVersion = Interlocked.Increment(ref _modelLoadVersion);
-            BMD targetModel = _model;
+            await base.LoadContent();
 
             ReleaseDynamicBuffers();
 
-            if (targetModel == null)
+            if (Model == null)
             {
                 // This is a valid state, e.g., when an item is unequipped.
-                // Clear all graphics resources and cached state immediately so no stale model remains visible.
-                _boneVertexBuffers = null;
-                _boneIndexBuffers = null;
-                _boneTextures = null;
-                _scriptTextures = null;
-                _dataTextures = null;
-                _meshIsRGBA = null;
-                _meshHiddenByScript = null;
-                _meshBlendByScript = null;
-                _meshTexturePath = null;
-                _blendMeshIndicesScratch = null;
-                _meshBufferCache = null;
-                _sortTextureHint = null;
-                _sortTextureHintDirty = true;
-                _contentLoaded = false;
-                _boundingComputed = false;
-                _dynamicBuffersFrozen = false;
-                _animationStateValid = false;
-                _boneMatrixCacheValid = false;
-                _cachedBoneMatrix = null;
-                _invalidatedBufferFlags = 0;
-                BoneTransform = null;
-                BoundingBoxLocal = default;
-                ReleaseMeshGroups();
+                // Clear out graphics resources to ensure it becomes invisible.
+                _meshes = null;
                 _logger?.LogDebug("Model is null for {ObjectName}. Clearing buffers. This is likely an unequip action.", ObjectName);
                 // Set to Ready because it's a valid, though non-renderable, state.
                 Status = GameControlStatus.Ready;
                 return;
             }
 
-            await base.LoadContent();
-
-            if (loadVersion != _modelLoadVersion || Status == GameControlStatus.Disposed || !ReferenceEquals(_model, targetModel))
-                return;
-
-            if (targetModel.Meshes == null)
-            {
-                _contentLoaded = false;
-                Status = GameControlStatus.Ready;
-                return;
-            }
-
-            int meshCount = targetModel.Meshes.Length;
-            _boneVertexBuffers = new DynamicVertexBuffer[meshCount];
-            _boneIndexBuffers = new DynamicIndexBuffer[meshCount];
-            _boneTextures = new Texture2D[meshCount];
-            _scriptTextures = new TextureScript[meshCount];
-            _dataTextures = new TextureData[meshCount];
-
-            UpdateWorldPosition();
-
-            _meshIsRGBA = new bool[meshCount];
-            _meshHiddenByScript = new bool[meshCount];
-            _meshBlendByScript = new bool[meshCount];
-            _meshTexturePath = new string[meshCount];
+            int meshCount = Model.Meshes.Length;
+            _meshes = new MeshRuntimeState[meshCount];
+            for (int i = 0; i < meshCount; i++)
+                _meshes[i] = new MeshRuntimeState { BufferCache = new MeshBufferCache { IsValid = false } };
 
             // PERFORMANCE: Preload all textures during LoadContent to avoid SetData during gameplay
-            var texturePreloadTasks = new List<Task>(meshCount);
+            var texturePreloadTasks = new List<Task>();
 
             for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
             {
-                var mesh = targetModel.Meshes[meshIndex];
-                string texturePath = BMDLoader.Instance.GetTexturePath(targetModel, mesh.TexturePath);
+                var mesh = Model.Meshes[meshIndex];
+                string texturePath = BMDLoader.Instance.GetTexturePath(Model, mesh.TexturePath);
 
-                _meshTexturePath[meshIndex] = texturePath;
+                _meshes[meshIndex].TexturePath = texturePath;
 
-                if (string.IsNullOrEmpty(texturePath))
-                    continue;
-
-                // Preload texture data asynchronously to avoid lazy loading during render
-                texturePreloadTasks.Add(TextureLoader.Instance.Prepare(texturePath));
-
-                _boneTextures[meshIndex] = TextureLoader.Instance.GetTexture2D(texturePath);
-                _scriptTextures[meshIndex] = TextureLoader.Instance.GetScript(texturePath);
-                _dataTextures[meshIndex] = TextureLoader.Instance.Get(texturePath);
-
-                _meshIsRGBA[meshIndex] = _dataTextures[meshIndex]?.Components == 4;
-                _meshHiddenByScript[meshIndex] = _scriptTextures[meshIndex]?.HiddenMesh ?? false;
-                _meshBlendByScript[meshIndex] = _scriptTextures[meshIndex]?.Bright ?? false;
+                if (!string.IsNullOrEmpty(texturePath))
+                    texturePreloadTasks.Add(TextureLoader.Instance.Prepare(texturePath));
             }
 
-            // Wait for all textures to be preloaded
             if (texturePreloadTasks.Count > 0)
-            {
                 await Task.WhenAll(texturePreloadTasks);
 
-                if (loadVersion != _modelLoadVersion || Status == GameControlStatus.Disposed || !ReferenceEquals(_model, targetModel))
-                    return;
-
-                // Refresh any textures that finished loading during Prepare so newly equipped gear renders immediately.
-                for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
-                {
-                    if (_boneTextures[meshIndex] != null)
-                        continue;
-
-                    string texturePath = _meshTexturePath[meshIndex];
-                    if (string.IsNullOrEmpty(texturePath))
-                        continue;
-
-                    _boneTextures[meshIndex] = TextureLoader.Instance.GetTexture2D(texturePath);
-                    _scriptTextures[meshIndex] = TextureLoader.Instance.GetScript(texturePath);
-                    _dataTextures[meshIndex] = TextureLoader.Instance.Get(texturePath);
-
-                    _meshIsRGBA[meshIndex] = _dataTextures[meshIndex]?.Components == 4;
-                    _meshHiddenByScript[meshIndex] = _scriptTextures[meshIndex]?.HiddenMesh ?? false;
-                    _meshBlendByScript[meshIndex] = _scriptTextures[meshIndex]?.Bright ?? false;
-                }
+            for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
+            {
+                string texturePath = _meshes[meshIndex].TexturePath;
+                _meshes[meshIndex].Script = TextureLoader.Instance.GetScript(texturePath);
+                _meshes[meshIndex].Data = TextureLoader.Instance.Get(texturePath);
+                _meshes[meshIndex].IsRgba = _meshes[meshIndex].Data?.Components == 4;
+                _meshes[meshIndex].HiddenByScript = _meshes[meshIndex].Script?.HiddenMesh ?? false;
+                _meshes[meshIndex].BlendByScript = _meshes[meshIndex].Script?.Bright ?? false;
+                InsetCutoutTexCoords(Model.Meshes[meshIndex], _meshes[meshIndex]);
             }
 
-            _sortTextureHintDirty = true;
-            _sortTextureHint = null;
+            InvalidateMeshRenderPlan();
 
             _blendMeshIndicesScratch = new int[meshCount];
+            _staticMapInstancedMeshFrameTags = new int[meshCount];
 
-            // Initialize mesh buffer cache
-            _meshBufferCache = new MeshBufferCache[meshCount];
-            for (int i = 0; i < meshCount; i++)
-            {
-                _meshBufferCache[i] = new MeshBufferCache { IsValid = false };
-            }
-
-            _animationStateValid = false;
-            _boneMatrixCacheValid = false;
-            InvalidateBuffers(BUFFER_FLAG_ALL);
+            InvalidateBuffers(MeshDirtyFlags.All);
             _dynamicBuffersFrozen = false;
             _contentLoaded = true;
 
-            if (targetModel.Bones != null && targetModel.Bones.Length > 0)
+            if (Model?.Bones != null && Model.Bones.Length > 0)
             {
-                BoneTransform = new Matrix[targetModel.Bones.Length];
+                _sharedAnimationRenderBones = null;
+                BoneTransform = new Matrix[Model.Bones.Length];
 
                 // Pre-allocate blend buffer to avoid allocations during action transitions
-                if (_blendFromBones == null || _blendFromBones.Length != targetModel.Bones.Length)
-                    _blendFromBones = new Matrix[targetModel.Bones.Length];
+                if (_blendFromBones == null || _blendFromBones.Length != Model.Bones.Length)
+                    _blendFromBones = new Matrix[Model.Bones.Length];
 
-                if (targetModel.Actions != null && targetModel.Actions.Length > 0)
+                if (Model.Actions != null && Model.Actions.Length > 0)
                 {
                     GenerateBoneMatrix(0, 0, 0, 0);
                 }
                 else
                 {
-                    for (int i = 0; i < targetModel.Bones.Length; i++)
+                    for (int i = 0; i < Model.Bones.Length; i++)
                     {
-                        var bone = targetModel.Bones[i];
+                        var bone = Model.Bones[i];
                         var localMatrix = Matrix.Identity;
 
                         BoneTransform[i] = (bone.Parent != -1 && bone.Parent < BoneTransform.Length)
@@ -509,11 +737,29 @@ namespace Client.Main.Objects
             UpdateBoundings();
         }
 
+        // Item effects carried by this model (item link emitters, auras); run by ItemEffectSystem.
+        private List<Client.Main.Objects.Effects.ItemEffect> _itemEffects;
+
+        /// <summary>Attaches an item effect; it is updated and drawn with this model and disposed with it.</summary>
+        internal void AddItemEffect(Client.Main.Objects.Effects.ItemEffect effect)
+        {
+            effect.Owner = this;
+            // Copy on write: models attach effects while loading, possibly off the main thread.
+            var effects = _itemEffects == null
+                ? new List<Client.Main.Objects.Effects.ItemEffect>(1)
+                : new List<Client.Main.Objects.Effects.ItemEffect>(_itemEffects);
+            effects.Add(effect);
+            _itemEffects = effects;
+        }
+
         public override void Update(GameTime gameTime)
         {
             if (World == null || !_contentLoaded || !Visible) return;
 
-            if (!LinkParentAnimation && AllowAnimationUpdates)
+            // A part on a parent bone whose model has no animation of its own (one action of one key, e.g. most
+            // weapons) only follows the parent: LoadContent generated its bones once.
+            bool followsParentOnly = ParentBoneLink >= 0 && !ContinuousAnimation && !_modelHasOwnAnimation;
+            if (!LinkParentAnimation && AllowAnimationUpdates && !FreezeAnimationPose && !followsParentOnly)
             {
                 Animation(gameTime);
             }
@@ -525,49 +771,60 @@ namespace Client.Main.Objects
                 _isBlending = parent._isBlending;
                 _blendElapsed = parent._blendElapsed;
 
-                // Parent's InvalidateBuffers(BUFFER_FLAG_ANIMATION) already propagates to children
-                // when bones change; only force updates while blending.
-                if (parent._isBlending)
-                    InvalidateBuffers(BUFFER_FLAG_ANIMATION);
+                if (!ReferenceEquals(_lastLinkedParentModel, parent))
+                {
+                    _lastLinkedParentModel = parent;
+                    _lastLinkedParentPoseVersion = uint.MaxValue;
+                }
+
+                uint parentPoseVersion = parent.AnimationPoseVersion;
+                if (_lastLinkedParentPoseVersion != parentPoseVersion)
+                {
+                    // Linked equipment uses the parent's bone palette, but the per-buffer
+                    // cache is keyed by this object's pose version. Advance the child
+                    // version whenever the effective parent pose changes, otherwise the
+                    // cache can incorrectly keep the first uploaded animation frame.
+                    unchecked { _animationPoseVersion++; }
+                    InvalidateBuffers(MeshDirtyFlags.Animation);
+                    _lastLinkedParentPoseVersion = parentPoseVersion;
+                }
             }
 
-            if (ParentBoneLink >= 0 || LinkParentAnimation)
+            // Position, angle, scale and parent matrix changes already propagate via
+            // WorldObject. Only a bone attachment also needs to follow pose changes.
+            if (ParentBoneLink >= 0 && Parent is ModelObject owner)
             {
-                RecalculateWorldPosition();
-
-                if (Parent is WalkerObject walker)
+                Matrix[] palette = owner.GetEffectiveBoneTransforms();
+                if (_lastAttachmentBone != ParentBoneLink || _lastAttachmentPose != owner.AnimationPoseVersion ||
+                    !ReferenceEquals(_lastAttachmentPalette, palette))
                 {
-                    int desiredStride = 1;
-                    if (!walker.IsMainWalker)
-                    {
-                        // Respect the walker's own stride (e.g. PlayerObject uses 2 for remote players)
-                        // instead of forcing it back to 1 every frame.
-                        desiredStride = walker.IsOneShotPlaying ? 1 : (LowQuality ? 4 : walker.AnimationUpdateStride);
-                    }
-
-                    if (AnimationUpdateStride != desiredStride)
-                        SetAnimationUpdateStride(desiredStride);
+                    _lastAttachmentBone = ParentBoneLink;
+                    _lastAttachmentPose = owner.AnimationPoseVersion;
+                    _lastAttachmentPalette = palette;
+                    RecalculateWorldPosition();
                 }
+            }
+            else if (_lastAttachmentBone >= 0)
+            {
+                _lastAttachmentBone = -1;
+                _lastAttachmentPalette = null;
+                RecalculateWorldPosition();
             }
 
             base.Update(gameTime);
 
-            var itemEffects = _itemEffects;
-            if (itemEffects != null)
-            {
-                for (int i = 0; i < itemEffects.Count; i++)
-                    Objects.Effects.ItemEffectSystem.Update(itemEffects[i], gameTime);
-            }
-
             if (AllowLightingUpdates && !LinkParentAnimation && _contentLoaded)
             {
-                // PERFORMANCE: Only sample/invalidate lighting on CPU lighting path — shader lighting does not need buffer rebuilds.
+                // Like old code: Check if lighting has changed significantly (for static objects)
                 bool hasDynamicLightingShader = Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
                                                GraphicsManager.Instance.DynamicLightingEffect != null;
 
+                // The shader path samples terrain/dynamic lighting during draw. Do not perform
+                // an additional terrain lookup here because its result cannot invalidate a CPU buffer.
                 if (!hasDynamicLightingShader)
                 {
                     Vector3 currentLight;
+
                     if (LightEnabled && World?.Terrain != null)
                     {
                         var pos = WorldPosition.Translation;
@@ -577,10 +834,7 @@ namespace Client.Main.Objects
 
                         if (_lastLightSampleCell != cell)
                         {
-                            // Terrain base light
-                            _lastSampledLight = World.Terrain.EvaluateTerrainLight(pos.X, pos.Y);
-                            // Include dynamic lights on CPU path only
-                            _lastSampledLight += World.Terrain.EvaluateDynamicLight(new Vector2(pos.X, pos.Y));
+                            _lastSampledLight = EvaluateCombinedTerrainLight(pos.X, pos.Y);
                             _lastLightSampleCell = cell;
                         }
 
@@ -606,7 +860,7 @@ namespace Client.Main.Objects
                         bool lightChanged = Vector3.DistanceSquared(currentLight, _lastFrameLight) > lightThreshold;
                         if (lightChanged)
                         {
-                            InvalidateBuffers(BUFFER_FLAG_LIGHTING);
+                            InvalidateBuffers(MeshDirtyFlags.Lighting);
                             _lastFrameLight = currentLight;
                         }
                         _lastLightUpdateTime = currentTime;
@@ -617,62 +871,154 @@ namespace Client.Main.Objects
             // Track frame time for methods that need it
             _lastFrameTimeMs = gameTime.TotalGameTime.TotalMilliseconds;
 
-            // Like old code: always call SetDynamicBuffers when content is loaded
-            if (_contentLoaded)
+            if (_itemEffects is { } itemEffects)
             {
-                if (!_dynamicBuffersFrozen)
-                {
-                    SetDynamicBuffers();
-                    if (FreezeDynamicBuffersAfterFirstBuild && _invalidatedBufferFlags == 0)
-                        _dynamicBuffersFrozen = true;
-                }
+                for (int i = 0; i < itemEffects.Count; i++)
+                    Client.Main.Objects.Effects.ItemEffectSystem.Update(itemEffects[i], gameTime);
             }
+
+            EnsureDynamicBuffers();
+        }
+
+        /// <summary>
+        /// Rebuilds dirty vertex buffers outside <see cref="Update"/> (renderers drawn several times per frame
+        /// with different BlendMeshLight / UV values). No-op when nothing is invalidated.
+        /// </summary>
+        internal void EnsureDynamicBuffers()
+        {
+            if (!_contentLoaded)
+                return;
+
+            SetDynamicBuffers();
+            if (FreezeDynamicBuffersAfterFirstBuild && _invalidatedBufferFlags == MeshDirtyFlags.None)
+                _dynamicBuffersFrozen = true;
+        }
+
+        /// <summary>
+        /// Replaces a mesh texture at runtime without modifying the shared BMD definition.
+        /// The override remains active across buffer refreshes until explicitly replaced or cleared.
+        /// </summary>
+        protected bool SetMeshTextureOverride(int meshIndex, Texture2D texture)
+        {
+            if (_meshes == null || (uint)meshIndex >= (uint)_meshes.Length)
+                return false;
+
+            MeshRuntimeState meshState = _meshes[meshIndex];
+            if (ReferenceEquals(meshState.TextureOverride, texture) &&
+                ReferenceEquals(meshState.Texture, texture))
+            {
+                return false;
+            }
+
+            meshState.TextureOverride = texture;
+            meshState.Texture = texture;
+            InvalidateMeshRenderPlan();
+            return true;
+        }
+
+        protected Texture2D GetMeshTexture(int meshIndex)
+        {
+            if (_meshes == null || (uint)meshIndex >= (uint)_meshes.Length)
+                return null;
+
+            return _meshes[meshIndex].Texture;
+        }
+
+        protected bool ClearMeshTextureOverride(int meshIndex)
+        {
+            if (_meshes == null || (uint)meshIndex >= (uint)_meshes.Length)
+                return false;
+
+            MeshRuntimeState meshState = _meshes[meshIndex];
+            if (meshState.TextureOverride == null)
+                return false;
+
+            meshState.TextureOverride = null;
+            meshState.Texture = null;
+            InvalidateBuffers(MeshDirtyFlags.Texture);
+            InvalidateMeshRenderPlan();
+            return true;
         }
 
         public override void Dispose()
         {
+            base.Dispose();
+            if (IsLoadInProgress)
+                return;
+
+            ReleaseTerrainShadowResources();
+            _playerComposite?.Dispose();
+            _playerComposite = null;
+            _mergedShadow?.Dispose();
+            _mergedAmbientOcclusionBody?.Dispose();
+            _mergedAmbientOcclusionBody = null;
+            _mergedShadow = null;
             if (_itemEffects != null)
             {
-                for (int i = 0; i < _itemEffects.Count; i++)
-                    _itemEffects[i].Dispose();
-                _itemEffects.Clear();
+                foreach (var itemEffect in _itemEffects)
+                    itemEffect.Dispose();
                 _itemEffects = null;
             }
-
-            base.Dispose();
-
             Model = null;
             BoneTransform = null;
-            _invalidatedBufferFlags = 0;
+            _sharedAnimationRenderBones = null;
+            _invalidatedBufferFlags = MeshDirtyFlags.None;
             ReleaseDynamicBuffers();
 
-            // Release graphics resources and mark content as unloaded
-            _boneVertexBuffers = null;
-            _boneIndexBuffers = null;
-            _boneTextures = null;
-            _scriptTextures = null;
-            _dataTextures = null;
-            _meshIsRGBA = null;
-            _meshHiddenByScript = null;
-            _meshBlendByScript = null;
-            _meshTexturePath = null;
+            _meshes = null;
+            _staticMapInstancedMeshFrameTags = null;
+            _staticMapInstancingMeshPlan = Array.Empty<StaticMapInstancingMeshPlan>();
+            _staticMapInstancingMeshPlanCount = 0;
+            _staticMapInstancingOpaqueMeshCount = 0;
+            _builtStaticMapInstancingPlanVersion = 0;
+            _staticMapInstancingPlanRetryFrame = 0;
+            _staticMapInstancingPlanValidationFrame = 0;
             _blendMeshIndicesScratch = null;
             _contentLoaded = false;
             _boundingComputed = false;
 
-            // Clear cache references
             _cachedBoneMatrix = null;
+            _lastCachedBoneSource = null;
+            _lastCachedBonePoseVersion = uint.MaxValue;
             _boneMatrixCacheValid = false;
-            _meshBufferCache = null;
             _animationStateValid = false;
+            _animationStepAccumulatorSeconds = 0f;
+            _animationPoseVersion = 0;
+            _lastLinkedParentPoseVersion = uint.MaxValue;
+            _lastLinkedParentModel = null;
+            _lastAttachmentBone = -1;
+            _lastAttachmentPalette = null;
 
-            ReleaseMeshGroups();
+            ReleaseFastMeshBatchBuffers();
+            ClearMeshRenderPlans();
             _meshGroupPool.Clear();
         }
 
         #endregion
 
         #region Helper Methods
+
+        private Vector3 EvaluateCombinedTerrainLight(float x, float y)
+        {
+            var terrain = World?.Terrain;
+            if (!LightEnabled || terrain == null)
+                return Vector3.Zero;
+
+            Vector3 result = terrain.EvaluateTerrainLight(x, y);
+            if (Constants.ENABLE_DYNAMIC_LIGHTS)
+            {
+                // Dynamic-light CPU values use the legacy 0..255 scale, while
+                // baked terrain light is normalized to 0..1. Normalize before
+                // combining them for vertex-color fallback paths.
+                result += terrain.EvaluateDynamicLight(new Vector2(x, y)) / 255f;
+            }
+
+            return Vector3.Clamp(result, Vector3.Zero, Vector3.One);
+        }
+
+        /// <summary>Rim light strength for this draw: characters and monsters only.</summary>
+        private float ResolveRimStrength() =>
+            Constants.RIM_LIGHT_STRENGTH > 0f && HasWalkerAncestor() ? Constants.RIM_LIGHT_STRENGTH : 0f;
 
         private bool HasWalkerAncestor()
         {
@@ -687,200 +1033,17 @@ namespace Client.Main.Objects
             return false;
         }
 
-        private float ResolveRimStrength() =>
-            Constants.RIM_LIGHT_STRENGTH > 0f && HasWalkerAncestor() ? Constants.RIM_LIGHT_STRENGTH : 0f;
-
-        protected virtual bool ForceTwoSidedMeshes => false;
-        protected virtual bool ShouldRenderMesh(int mesh) => true;
-        protected virtual bool PreserveBlendMeshesInLowQuality => false;
-        protected virtual bool AllowGpuSkinning => false;
-        protected virtual bool AllowMapObjectInstancing => false;
-        protected bool FreezeAnimationPose { get; set; }
-
-        public double GetAnimationTime() => _animTime;
-        public int TextureCoordinateOffsetMeshIndex { get; protected set; } = -1;
-        public Vector2 TextureCoordinateOffset { get; set; } = Vector2.Zero;
-        public virtual int MaterialItemGroup { get; set; } = -1;
-        public int MaterialItemIndex { get; set; } = -1;
-
-        private List<Objects.Effects.ItemEffect> _itemEffects;
-        internal void AddItemEffect(Objects.Effects.ItemEffect effect)
+        private void SetDrawShaderTimeSeconds(float timeSeconds)
         {
-            if (effect == null)
-                return;
-            effect.Owner = this;
-            _itemEffects ??= new List<Objects.Effects.ItemEffect>(2);
-            _itemEffects.Add(effect);
-        }
-
-        protected int EffectiveItemLevel =>
-            Core.Utilities.ItemVisualRules.GetRenderLevel(MaterialItemGroup, MaterialItemIndex, ItemLevel);
-
-        protected bool HasExcellentGlow =>
-            IsExcellentItem && Core.Utilities.ItemVisualRules.AllowsExcellentGlow(MaterialItemGroup, MaterialItemIndex);
-
-        protected enum ItemOverlayMode
-        {
-            None = 0,
-            Chrome = 1,
-            Chrome6 = 2,
-            Texture = 3,
-            ClampedTexture = 4,
-            Metal = 5,
-            Chrome4 = 6,
-            Chrome5 = 7,
-            Chrome7 = 8
-        }
-
-        protected enum ItemOverlayBlend
-        {
-            Additive = 0,
-            Opaque = 1,
-            Alpha = 2
-        }
-
-        private ItemOverlayMode _activeOverlayMode;
-        private Vector3 _activeOverlayColor = Vector3.One;
-        private Vector2 _activeOverlayUvOffset = Vector2.Zero;
-        private float _activeOverlayAlpha = 1f;
-        private Texture2D _activeOverlayTexture;
-
-        internal void EnsureDynamicBuffers()
-        {
-            if (Model?.Meshes != null)
-                SetDynamicBuffers();
-        }
-
-        private System.Collections.Generic.Dictionary<int, Texture2D> _meshTextureOverrides;
-
-        protected bool SetMeshTextureOverride(int meshIndex, Texture2D texture)
-        {
-            if (_boneTextures == null || (uint)meshIndex >= (uint)_boneTextures.Length)
-                return false;
-            if (ReferenceEquals(_boneTextures[meshIndex], texture))
-                return false;
-            _meshTextureOverrides ??= new System.Collections.Generic.Dictionary<int, Texture2D>();
-            if (!_meshTextureOverrides.ContainsKey(meshIndex))
-                _meshTextureOverrides[meshIndex] = _boneTextures[meshIndex];
-            _boneTextures[meshIndex] = texture;
-            return true;
-        }
-
-        protected bool ClearMeshTextureOverride(int meshIndex)
-        {
-            if (_meshTextureOverrides == null || _boneTextures == null ||
-                (uint)meshIndex >= (uint)_boneTextures.Length ||
-                !_meshTextureOverrides.TryGetValue(meshIndex, out var original))
+            if (!float.IsNaN(timeSeconds) && !float.IsInfinity(timeSeconds) && timeSeconds >= 0f)
             {
-                return false;
-            }
-            _meshTextureOverrides.Remove(meshIndex);
-            _boneTextures[meshIndex] = original;
-            return true;
-        }
-
-        protected Texture2D GetMeshTexture(int meshIndex)
-        {
-            if (_boneTextures == null || (uint)meshIndex >= (uint)_boneTextures.Length)
-                return null;
-            return _boneTextures[meshIndex];
-        }
-
-        private const int MaxGpuSkinBones = 256;
-
-        protected virtual void DrawMeshItemOverlay(
-            int meshIndex,
-            ItemOverlayMode mode,
-            Vector3 tint,
-            Texture2D overlayTexture = null,
-            Vector2? uvOffset = null,
-            ItemOverlayBlend blend = ItemOverlayBlend.Additive,
-            float alpha = 1f)
-        {
-            var gd = GraphicsDevice;
-            var effect = GraphicsManager.Instance.ItemMaterialEffect;
-            if (gd == null || effect == null || Model?.Meshes == null ||
-                (uint)meshIndex >= (uint)Model.Meshes.Length)
-            {
-                return;
-            }
-
-            if (effect.Parameters["ChromeOverlayMode"] == null)
-            {
-                // Older prebuilt shader fallback (until MGCB rebuilds ItemMaterial.fx).
-                if (blend != ItemOverlayBlend.Additive)
-                    return;
-
-                var prevFallbackBlend = gd.BlendState;
-                var prevFallbackDepth = gd.DepthStencilState;
-                bool swapped = overlayTexture != null && SetMeshTextureOverride(meshIndex, overlayTexture);
-                try
-                {
-                    gd.BlendState = Blendings.OneOneAdditive;
-                    gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                    DrawMesh(meshIndex);
-                }
-                finally
-                {
-                    if (swapped)
-                        ClearMeshTextureOverride(meshIndex);
-                    gd.BlendState = prevFallbackBlend;
-                    gd.DepthStencilState = prevFallbackDepth;
-                }
-                return;
-            }
-
-            var prevBlend = gd.BlendState;
-            var prevDepth = gd.DepthStencilState;
-            var prevRaster = gd.RasterizerState;
-            try
-            {
-                _activeOverlayMode = mode;
-                _activeOverlayColor = tint;
-                _activeOverlayUvOffset = uvOffset ?? Vector2.Zero;
-                _activeOverlayAlpha = alpha;
-                _activeOverlayTexture = overlayTexture;
-
-                gd.BlendState = blend switch
-                {
-                    ItemOverlayBlend.Opaque => BlendState.Opaque,
-                    ItemOverlayBlend.Alpha => BlendState.NonPremultiplied,
-                    _ => Blendings.OneOneAdditive,
-                };
-                gd.DepthStencilState = blend == ItemOverlayBlend.Opaque
-                    ? DepthStencilState.Default
-                    : GraphicsManager.ReadOnlyDepth;
-
-                DrawMeshWithItemMaterial(meshIndex);
-            }
-            finally
-            {
-                _activeOverlayMode = ItemOverlayMode.None;
-                _activeOverlayTexture = null;
-                effect.Parameters["ChromeOverlayMode"]?.SetValue(0);
-                gd.BlendState = prevBlend;
-                gd.DepthStencilState = prevDepth;
-                gd.RasterizerState = prevRaster;
+                _drawShaderTimeSeconds = timeSeconds;
             }
         }
 
-        /// <summary>
-        /// Indicates whether the active shader/backend supports GPU bone-palette skinning.
-        /// Currently false on Muoffline (vs_3_0/ps_3_0 shaders lack BonePaletteTexture / Texture2D.Load),
-        /// so CPU skinning remains the guaranteed fallback on iOS/OPENGL.
-        /// </summary>
-        public static bool IsGpuSkinningBackendSupported => false;
-
-        private static float GetCachedTime()
+        private float GetShaderTimeSeconds()
         {
-            int currentTick = Environment.TickCount;
-            if (currentTick != _lastTickCount)
-            {
-                _lastTickCount = currentTick;
-                // Keep shader Time bounded so fp16 math in OpenGL ES/Metal never overflows on long device uptimes.
-                _cachedTime = (float)((Environment.TickCount64 % 3_600_000L) * 0.001);
-            }
-            return _cachedTime;
+            return _drawShaderTimeSeconds;
         }
 
         public void SetAnimationUpdateStride(int stride)
@@ -890,36 +1053,67 @@ namespace Client.Main.Objects
                 return;
 
             AnimationUpdateStride = newStride;
-            _lastStrideAnimationBufferUpdateTimeMs = double.NegativeInfinity;
         }
 
         private void OnRenderShadowChanged()
         {
+            bool modularActorRoot = this is PlayerObject || this is NPCObject;
             foreach (var obj in Children)
             {
-                if (obj is ModelObject modelObj && modelObj.LinkParentAnimation)
+                if (obj is ModelObject modelObj &&
+                    (modularActorRoot || modelObj.LinkParentAnimation || modelObj.ParentBoneLink >= 0))
+                {
                     modelObj.RenderShadow = RenderShadow;
+                }
             }
         }
 
-        private void UpdateWorldPosition()
+        private int ResolveBoundingUpdateInterval()
         {
-            // World transformation changes no longer force buffer rebuilds.
-            // Lighting updates will trigger invalidation when needed.
+            if (IsMouseHover)
+                return BoundingUpdateInterval;
+
+            if (this is WalkerObject walker && (walker.IsMainWalker || walker.IsOneShotPlaying))
+                return BoundingUpdateInterval;
+
+            var camera = Camera.Instance;
+            if (camera == null)
+                return BoundingUpdateInterval;
+
+            Vector3 position = WorldPosition.Translation;
+            Vector3 cameraPosition = camera.Position;
+            float dx = position.X - cameraPosition.X;
+            float dy = position.Y - cameraPosition.Y;
+            float distanceSquared = dx * dx + dy * dy;
+
+            const float mediumDistanceSquared = 900f * 900f;
+            const float farDistanceSquared = 1500f * 1500f;
+            if (distanceSquared > farDistanceSquared)
+                return 30;
+            if (distanceSquared > mediumDistanceSquared)
+                return 12;
+
+            return BoundingUpdateInterval;
         }
+
+        protected virtual bool ShouldIncludeMeshInBounds(int meshIndex) => true;
 
         private void UpdateBoundings()
         {
             if (!RequiresPerFrameAnimation && _contentLoaded && _boundingComputed)
                 return;
 
-            // Recalculate bounding box only every few frames
-            if (_boundingFrameCounter++ < BoundingUpdateInterval)
+            // Animated local bounds change much less than the object transform itself.
+            // Keep nearby/interactive actors accurate, but avoid sampling every animated
+            // mesh at the same frequency when it occupies only a few pixels on screen.
+            int boundingUpdateInterval = ResolveBoundingUpdateInterval();
+            if (_boundingComputed && _boundingFrameCounter++ < boundingUpdateInterval)
                 return;
 
             _boundingFrameCounter = 0;
 
-            if (Model?.Meshes == null || Model.Meshes.Length == 0 || BoneTransform == null) return;
+            Matrix[] activeBones = GetEffectiveBoneTransforms();
+            if (Model?.Meshes == null || Model.Meshes.Length == 0 || activeBones == null) return;
 
             // Use faster min/max calculation with cached vectors
             Vector3 min = _maxValueVector;
@@ -927,17 +1121,24 @@ namespace Client.Main.Objects
 
             bool hasValidVertices = false;
             var meshes = Model.Meshes;
-            var bones = BoneTransform;
+            // Static models are measured once, so every vertex is used: a box built from a few samples misses the
+            // extremes of large map objects (Atlans ships, Icarus islands) and frustum culling then cuts them before
+            // their edges reach the screen. Animated models are re-measured often and keep a sampled box.
+            bool exactBounds = !RequiresPerFrameAnimation || !_boundingComputed;
+            var bones = activeBones;
             int boneCount = bones.Length;
 
             // Optimized: Only sample every 4th vertex for performance while maintaining accuracy
             for (int meshIndex = 0; meshIndex < meshes.Length; meshIndex++)
             {
+                if (!ShouldIncludeMeshInBounds(meshIndex))
+                    continue;
+
                 var mesh = meshes[meshIndex];
                 var vertices = mesh.Vertices;
                 if (vertices == null) continue;
 
-                int step = Math.Max(1, vertices.Length / 32); // Sample max 32 vertices per mesh
+                int step = exactBounds ? 1 : Math.Max(1, vertices.Length / 128); // Animated: max 128 samples per mesh
                 for (int vertexIndex = 0; vertexIndex < vertices.Length; vertexIndex += step)
                 {
                     var vertex = vertices[vertexIndex];
@@ -962,23 +1163,31 @@ namespace Client.Main.Objects
 
             if (hasValidVertices)
             {
+                if (!exactBounds)
+                {
+                    // Sampled boxes can miss outer vertices; pad them by 10% of their size.
+                    Vector3 pad = (max - min) * 0.1f;
+                    min -= pad;
+                    max += pad;
+                }
+
                 BoundingBoxLocal = new BoundingBox(min, max);
                 _boundingComputed = true;
             }
         }
 
-        internal void RefreshWorldTransform() => RecalculateWorldPosition();
-
         protected override void RecalculateWorldPosition()
         {
-            Matrix localMatrix = Matrix.CreateScale(EffectiveScale) *
+            Matrix localMatrix = Matrix.CreateScale(Scale) *
                                  Matrix.CreateFromQuaternion(MathUtils.AngleQuaternion(Angle)) *
                                  Matrix.CreateTranslation(Position);
 
             Matrix newWorldPosition;
             if (Parent != null)
             {
-                newWorldPosition = localMatrix * ParentBodyOrigin * Parent.WorldPosition;
+                if (ParentBoneLink >= 0)
+                    localMatrix *= ParentBodyOrigin;
+                newWorldPosition = localMatrix * Parent.WorldPosition;
             }
             else
             {
@@ -988,7 +1197,7 @@ namespace Client.Main.Objects
             if (WorldPosition != newWorldPosition)
             {
                 WorldPosition = newWorldPosition;
-                InvalidateBuffers(BUFFER_FLAG_TRANSFORM);
+                InvalidateBuffers(MeshDirtyFlags.Transform);
             }
         }
 

@@ -231,7 +231,7 @@ namespace Client.Main.Objects
             int atlasPage = -1;
             bool atlasReady = true;
             var children = Children.GetSnapshotArray();
-            for (int i = 0; i < children.Count && parts.Count < MaxCompositeParts; i++)
+            for (int i = 0; i < children.Length && parts.Count < MaxCompositeParts; i++)
             {
                 if (children[i] is not ModelObject part || !IsCompositeBodyPart(part) ||
                     !ReferenceEquals(part.Parent, this) || !part.Visible)

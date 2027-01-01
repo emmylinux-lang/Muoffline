@@ -1,4 +1,4 @@
-using SixLabors.ImageSharp.PixelFormats;
+﻿using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp;
 
 namespace Client.Data.Texture
@@ -13,7 +13,8 @@ namespace Client.Data.Texture
             if (buffer.Length > 8 && buffer[0] == 137 && buffer[1] == 'P' && buffer[2] == 'N' && buffer[3] == 'G')
             {
                 // OZP prefixes a complete PNG with a second copy of the first four signature bytes.
-                return buffer[4] == 137 ? this.ReadPNG(buffer[4..]) : this.ReadPNG(buffer);
+                // Plain PNG files are client-bundled UI art, premultiplied like the WebP art.
+                return buffer[4] == 137 ? this.ReadPNG(buffer[4..]) : WebPReader.ReadPremultiplied(buffer);
             }
 
             throw new ApplicationException($"Invalid file format");

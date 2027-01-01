@@ -8,7 +8,8 @@ namespace Client.Main.Worlds
     [WorldInfo(7, "Atlans")]
     public class AtlansWorld : WalkableWorldControl
     {
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        // Gameplay colour grade / atmosphere (World Glow, height fog).
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(0.700f, 0.950f, 1.000f);
             glow.Saturation = 1.05f;
@@ -18,9 +19,10 @@ namespace Client.Main.Worlds
         }
 
         public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
-            new(new Microsoft.Xna.Framework.Vector3(0.080f, 0.280f, 0.380f), 0.50f, Falloff: 1f / 200f);
+            new(new Microsoft.Xna.Framework.Vector3(0.080f, 0.280f, 0.380f), 0.5f, Falloff: 1f / 200f);
 
         private BoidManager _boidManager;
+        private Objects.Worlds.Noria.NoriaLeafAmbientEffect _leafEffect;
 
         public AtlansWorld() : base(worldIndex: 8)
         {
@@ -61,6 +63,9 @@ namespace Client.Main.Worlds
 
             // Initialize fish boid system for underwater areas
             _boidManager = new BoidManager(this);
+            _leafEffect = new Objects.Worlds.Noria.NoriaLeafAmbientEffect(this, new Client.Main.Configuration.NoriaLeafEffectSettings());
+            if (_leafEffect != null)
+                Objects.Add(_leafEffect);
 
             base.AfterLoad();
         }
@@ -106,3 +111,9 @@ namespace Client.Main.Worlds
         }
     }
 }
+
+
+
+
+
+

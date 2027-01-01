@@ -52,7 +52,7 @@ namespace Client.Main.Objects.Effects.Scene
             BoundingBoxLocal = new BoundingBox(new Vector3(-reach, -reach, -100f), new Vector3(reach, reach, 200f));
         }
 
-        // Always visible in its scene (Muoffline WorldObject lacks RenderPolicy).
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(forceVisible: true);
 
         // Right after the opaque world: everything transparent on the water (wakes, spray) goes over it.
         public override float Depth => float.MaxValue;
@@ -247,7 +247,7 @@ namespace Client.Main.Objects.Effects.Scene
             BoundingBoxLocal = new BoundingBox(new Vector3(-radius * 4f, -radius * 4f, -100f), new Vector3(radius * 4f, radius * 4f, height + 200f));
         }
 
-        // Always visible in its scene (Muoffline WorldObject lacks RenderPolicy).
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(forceVisible: true);
 
         public override async Task LoadContent()
         {

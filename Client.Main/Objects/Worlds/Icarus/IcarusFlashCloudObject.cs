@@ -87,7 +87,7 @@ namespace Client.Main.Objects.Worlds.Icarus
             Position = heroPosition + new Vector3(0f, 200f, -190f);
             Light = light;
             BlendMeshLight = 1f;
-            InvalidateBuffers(BufferFlagLighting | BufferFlagTransform);
+            InvalidateBuffers(MeshDirtyFlags.Lighting | MeshDirtyFlags.Material | MeshDirtyFlags.Transform);
             Hidden = false;
         }
 

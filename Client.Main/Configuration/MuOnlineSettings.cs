@@ -16,15 +16,25 @@ namespace Client.Main.Configuration
         public int Width { get; set; } = 1280;
         public int Height { get; set; } = 720;
         public bool IsFullScreen { get; set; }
+        public bool IsBorderless { get; set; }
         public int UiVirtualWidth { get; set; } = 1280;
         public int UiVirtualHeight { get; set; } = 720;
         public string QualityPreset { get; set; } = "Auto";
-        public bool IsBorderless { get; set; }
-        public bool ForceMonsterMeshShadows { get; set; }
-        public int DynamicLightUpdateFps { get; set; } = 30;
-        public int AnimationUpdateFps { get; set; } = 60;
-        public bool RemasteredTextures { get; set; }
         public bool EnableLowGpuModels { get; set; }
+        public bool ForceMonsterMeshShadows { get; set; }
+        /// <summary>Remastered world textures bundled with the client instead of the original ones.</summary>
+        public bool RemasteredTextures { get; set; } = true;
+        public int DynamicLightUpdateFps { get; set; } = 23;
+        public int AnimationUpdateFps { get; set; } = 23;
+        public bool EnableCrowdSpatialCulling { get; set; } = true;
+        public bool EnableWalkerCrowdInstancing { get; set; } = true;
+        /// <summary>Crowd-instance monster bodies that carry child objects (weapons, eye glows, bone effects).</summary>
+        public bool EnableWalkerCrowdInstancingWithChildren { get; set; } = true;
+        public bool EnableAnimationThrottling { get; set; } = true;
+        public bool EnableSharedAnimationPalettes { get; set; } = true;
+        public bool EnableBmdMeshBatching { get; set; } = true;
+        public bool EnableEffectPooling { get; set; } = true;
+        public int RenderMetricsLevel { get; set; } = 1;
     }
 
     public abstract class LeafEffectSettingsBase
@@ -141,14 +151,16 @@ namespace Client.Main.Configuration
         public string ProtocolVersion { get; set; } = nameof(TargetProtocolVersion.Season6); // Use nameof for safety
         public string ClientVersion { get; set; } = "2.04d"; // Matches SourceMain5.2 default
         public string ClientSerial { get; set; } = "k1Pk2jcET48mxL3b"; // Matches SourceMain5.2 default
-
-        // Offline Mode Settings
-        public bool OfflineMode { get; set; } = true;
-        public string OfflineSaveFile { get; set; } = "mu_offline_save.json";
-        public float MoveSpeedMultiplier { get; set; } = Constants.MOVE_SPEED_MULTIPLIER_DEFAULT;
         public Dictionary<byte, byte> DirectionMap { get; set; } = new(); // Direction mapping for walk packets
+        public bool UseLegacyChatRoomInvitationFormat { get; set; }
         public PacketLoggingSettings PacketLogging { get; set; } = new();
         public GraphicsSettings Graphics { get; set; } = new();
         public EnvironmentSettings Environment { get; set; } = new();
+        public UiSettings Ui { get; set; } = new();
+    }
+
+    public class UiSettings
+    {
+        public string Theme { get; set; } = "Modern";
     }
 }

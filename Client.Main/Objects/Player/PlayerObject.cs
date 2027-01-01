@@ -1,14 +1,17 @@
 using Client.Main.Content;
+using Client.Main.Core.Client;
 using Client.Main.Controls;
 using Client.Main.Data;
 using Client.Main.Models;
 
 using Client.Main.Objects;
 using Client.Main.Objects.Wings;
+using Client.Main.Objects.Pets;
 using Microsoft.Extensions.Logging;
 using Microsoft.Xna.Framework;
 using MUnique.OpenMU.Network.Packets; // CharacterClassNumber enum
 using System.Threading.Tasks;
+using System.Threading;
 using Client.Main.Core.Utilities;
 using Client.Main.Networking.Services;
 using Client.Main.Networking;
@@ -21,6 +24,8 @@ using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Helpers;
 using Client.Main.Objects.Vehicle;
+using Client.Main.Objects.Effects;
+using Client.Main.Objects.Effects.Cloth;
 using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Scenes;
 using GameDirection = Client.Main.Models.Direction;
@@ -41,10 +46,6 @@ namespace Client.Main.Objects.Player
         private CharacterClassNumber _characterClass;
         // Cached gender flag – avoids evaluating gender every frame
         private bool _isFemale;
-        private float _extendStateTime;
-
-        public Objects.Effects.FullSetAuraEffect FullSetAura { get; private set; }
-        public bool AncientSetCompleteFromEquipment { get; internal set; }
 
         public PlayerMaskHelmObject HelmMask { get; private set; }
         public PlayerHelmObject Helm { get; private set; }
@@ -54,41 +55,39 @@ namespace Client.Main.Objects.Player
         public PlayerBootObject Boots { get; private set; }
         public WeaponObject Weapon1 { get; private set; }
         internal bool IsCloaked => MuGame.Network?.GetBuffManager()?.HasBuff(
-            (ushort)(NetworkId & 0x7FFF), Core.Client.BuffEffectId.Invisible) == true;
+            (ushort)(NetworkId & 0x7FFF), BuffEffectId.Invisible) == true;
+        private readonly PlayerWeaponBlur _weaponBlur;
+        private DarkLordCloth _lordCloth;
+
+        internal float ClothTimeStep
+        {
+            get
+            {
+                var buffs = MuGame.Network?.GetBuffManager();
+                ushort id = (ushort)(NetworkId & 0x7FFF);
+                return buffs != null && (buffs.HasBuff(id, BuffEffectId.Stun) || buffs.HasBuff(id, BuffEffectId.Sleep))
+                    ? 0f : 0.005f;
+            }
+        }
         public WeaponObject Weapon2 { get; private set; }
         public WingObject EquippedWings { get; private set; }
-        public Objects.Pets.FlyingHelperObject EquippedHelper { get; private set; }
+        public FlyingHelperObject EquippedHelper { get; private set; }
 
         public VehicleObject Vehicle { get; private set; }
+        public FullSetAuraEffect FullSetAura { get; private set; }
 
         internal const int LeftHandBoneIndex = 33;
         internal const int RightHandBoneIndex = 42;
         private const int BackWeaponBoneIndex = 47; // Same anchor used by wings
+        private BloodCastleWeapon _bloodCastleWeapon;
         private const short WingOfStormIndex = 36;
         private const short WingOfRuinIndex = 39;
         private string _helmModelPath;
-        private string _helmMaskModelPath;
-        private string _armorModelPath;
-        private string _pantsModelPath;
-        private string _glovesModelPath;
-        private string _bootsModelPath;
-        private string _weapon1ModelPath;
-        private string _weapon2ModelPath;
 
-        // Safe-zone weapon placement (editable XYZ values for clarity)
-        private static readonly Vector3[] WeaponHolsterOffsets =
-        {
-            new(-20f, 8f, 50f), // Weapon 1 (left hand) XYZ offset
-            new(20f, 8f, 50f)  // Weapon 2 (right hand) XYZ offset
-        };
-
-        private static readonly Vector3[] WeaponHolsterRotationDegrees =
-        {
-            new(60f, 0f, 90f), // Weapon 1 (left hand) rotation in degrees (X,Y,Z)
-            new(60f, 0f, -90f)  // Weapon 2 (right hand) rotation in degrees (X,Y,Z)
-        };
-
+        // Weapons ride on the back in the safe zone (placement per item: BackItemPlacement)
         private bool _weaponsHolstered;
+        private FlyingHelperKind _equippedHelperSlotKind = FlyingHelperKind.None;
+        private bool _darkRavenWeaponEquipped;
 
         // Vehicle/mount state
         private bool _isRiding;
@@ -98,49 +97,48 @@ namespace Client.Main.Objects.Player
             11 or 15 => 0, // black
             12 or 16 => 2, // blue
             13 or 17 => 3, // gold
-            _ => 1,        // red / default
+            _ => 1,  // red / default
         };
         public bool IsRidingFenrir => _isRiding && IsFenrirVehicle(_currentVehicleIndex);
+        public bool SuppressesHitReaction =>
+            (_isRiding && _currentVehicleIndex is 0 or 7 or 8) ||
+            CurrentAction is PlayerAction.PlayerDie1 or PlayerAction.PlayerDie2 or
+                PlayerAction.PlayerAttackSkillFuryStrike or PlayerAction.PlayerSkillVitality or
+                PlayerAction.PlayerSkillHellBegin or PlayerAction.PlayerSkillAttUpOurforces or
+                PlayerAction.PlayerSkillHpUpOurforces or PlayerAction.PlayerSkillGiantswing or
+                PlayerAction.PlayerSkillDragonlore;
         private float _currentRiderHeightOffset = 0f;
 
         private int _lastEquipmentAnimationStride = -1;
         private float _lastWingAnimationSpeed = -1f;
+        private float _extendStateTime;
+
+        /// <summary>Complete ancient set flag received with the last equipment change.</summary>
+        public bool AncientSetCompleteFromEquipment { get; private set; }
 
         // Timer for footstep sound playback
         private float _footstepTimer;
-        internal float ClothTimeStep => IsDead ? 0f : 0.005f;
+        private Objects.Effects.PlayerFootstepDustEffect _footstepDust;
+        private bool _footstepDustLoading;
 
-        // Movement speed/run state (single source of truth in MovementSpeedConfig)
-        private const float BaseAnimationSpeed = MovementSpeedConfig.ReferenceFps;
+        // Movement speed/run state (mirrors SourceMain 5.2 behavior)
         private float _runFrames;
-        private float _continuousMoveSeconds;
-        private bool _isCurrentlyRunning;
-        private int _lastSpeedUpdateFrame = -1;
-        private const float RunActivationFrames = MovementSpeedConfig.RunActivationFrames;
-        private const float FenrirRunDelayFrames = MovementSpeedConfig.FenrirRunDelayFrames;
-        private const float BaseWalkSpeedUnits = MovementSpeedConfig.WalkSpeedUnits;
-        private const float BaseRunSpeedUnits = MovementSpeedConfig.RunSpeedUnits;
-        private const float WingFastSpeedUnits = MovementSpeedConfig.WingFastSpeedUnits;
-        private const float DarkHorseSpeedUnits = MovementSpeedConfig.DarkHorseSpeedUnits;
-        private const float FenrirSpeedStage1 = MovementSpeedConfig.FenrirSpeedStage1Units;
-        private const float FenrirSpeedStage2 = MovementSpeedConfig.FenrirSpeedStage2Units;
-        private const float FenrirSpeedNormal = MovementSpeedConfig.FenrirSpeedNormalUnits;
-        private const float FenrirSpeedExcellent = MovementSpeedConfig.FenrirSpeedExcellentUnits;
-        private const float CursedTempleQuicknessSpeedUnits = MovementSpeedConfig.CursedTempleQuicknessSpeedUnits;
+        private const float RunActivationFrames = 40f;
+        private const float FenrirRunDelayFrames = 20f;
+        private const float BaseWalkSpeedUnits = 12f;
+        private const float BaseRunSpeedUnits = 15f;
+        private const float WingFastSpeedUnits = 16f;
+        private const float DarkHorseSpeedUnits = 17f;
+        private const float FenrirSpeedStage1 = 15f;
+        private const float FenrirSpeedStage2 = 16f;
+        private const float FenrirSpeedNormal = 17f;
+        private const float FenrirSpeedExcellent = 19f;
+        private const float CursedTempleQuicknessSpeedUnits = 20f;
 
-        protected override bool IsCurrentlyRunning => _isCurrentlyRunning;
-        protected override float ContinuousMoveSeconds => _continuousMoveSeconds;
-
-        protected override void OnMovementStateReset()
-        {
-            _runFrames = 0f;
-            _continuousMoveSeconds = 0f;
-            _isCurrentlyRunning = false;
-        }
-
-        private const float NpcInteractionRangeTiles = 4f;
         private const int NpcApproachSearchRadius = 6;
-        private ushort _pendingNpcNetworkId;
+        private static readonly Vector2[] NpcAdjacentTiles = { Vector2.UnitX, -Vector2.UnitX, Vector2.UnitY, -Vector2.UnitY };
+        private NPCObject _pendingNpc;
+        private CancellationTokenSource _npcApproachCancellation;
 
         private const byte BuffCursedTempleQuickness = 32;
         private const byte DebuffFreeze = 56;
@@ -155,7 +153,6 @@ namespace Client.Main.Objects.Player
         private float _headTargetPitch;
         private bool _isLookingAtCursor;
         private int _headBoneIndex = -1;
-        public int HeadBoneIndex => _headBoneIndex;
         private int[] _headBoneSubtreeIndices;
 
         private int _standFrames;
@@ -175,6 +172,128 @@ namespace Client.Main.Objects.Player
 
         public string Name { get; set; } = "Character";
         public override string DisplayName => Name;
+
+        /// <summary>
+        /// Hover name plate. Guild members get the original two-line plate (ZzzInterface.cpp RenderBoolean):
+        /// "[Guild] Role" with the guild mark above the character name, coloured like
+        /// GetGuildRelationShipBGColor/TextColor (own character, own guild, other guild).
+        /// </summary>
+        public override void DrawHoverName()
+        {
+            var guilds = _networkManager?.GetGuildManager();
+            var charState = _networkManager?.GetCharacterState();
+            if (guilds == null || charState == null)
+            {
+                base.DrawHoverName();
+                return;
+            }
+
+            ushort id = IsMainWalker ? charState.Id : NetworkId;
+            if (!guilds.TryGetPlayerGuild(id, out var guild, out var role) || guild == null)
+            {
+                base.DrawHoverName();
+                return;
+            }
+
+            var font = GraphicsManager.Instance.Font;
+            if (!Constants.SHOW_NAMES_ON_HOVER || !IsMouseHover || font == null || string.IsNullOrEmpty(Name))
+                return;
+
+            Vector3 anchor = new((BoundingBoxWorld.Min.X + BoundingBoxWorld.Max.X) * 0.5f,
+                (BoundingBoxWorld.Min.Y + BoundingBoxWorld.Max.Y) * 0.5f,
+                BoundingBoxWorld.Max.Z + 20f);
+            Vector3 screen = GraphicsDevice.Viewport.Project(anchor, Camera.Instance.Projection, Camera.Instance.View, Matrix.Identity);
+            if (screen.Z < 0f || screen.Z > 1f)
+                return;
+
+            string roleName = GuildManager.GetRoleName(role);
+            string guildLine = roleName.Length > 0 ? $"[{guild.Name}] {roleName}" : $"[{guild.Name}]";
+
+            font = GraphicsManager.GetScreenFont(Constants.BASE_FONT_SIZE * 0.4f * Constants.RENDER_SCALE, out float scale);
+            Vector2 nameSize = font.MeasureString(Name) * scale;
+            Vector2 guildSize = font.MeasureString(guildLine) * scale;
+            int lineHeight = (int)MathF.Ceiling(MathF.Max(nameSize.Y, guildSize.Y));
+            int markSize = lineHeight - 2;
+            float guildWidth = markSize + 4 + guildSize.X;
+            int width = (int)MathF.Ceiling(MathF.Max(nameSize.X, guildWidth)) + 8;
+            var box = new Rectangle((int)(screen.X - width * 0.5f), (int)(screen.Y - lineHeight * 2 - 4), width, lineHeight * 2 + 4);
+
+            bool isHero = IsMainWalker;
+            bool sameGuild = guilds.HasGuild && guild.Id == guilds.OwnGuildId;
+            Color background = isHero ? new Color(60, 100, 0, 150) : sameGuild ? new Color(20, 50, 80, 150) : new Color(10, 30, 50, 150);
+            Color guildText = isHero || sameGuild ? new Color(200, 255, 0) : new Color(230, 230, 255);
+            Color nameText = isHero ? new Color(200, 255, 0) : new Color(176, 224, 230);
+
+            var sb = GraphicsManager.Instance.Sprite;
+            var pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null || pixel.IsDisposed)
+                return;
+
+            var markRect = new Rectangle(box.X + 4, box.Y + 2 + (lineHeight - markSize) / 2, markSize, markSize);
+            var guildPos = new Vector2(markRect.Right + 4, box.Y + 2);
+            var namePos = new Vector2(MathF.Round(screen.X - nameSize.X * 0.5f), MathF.Round(box.Y + 2 + lineHeight));
+
+            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone))
+            {
+                sb.Draw(pixel, box, background);
+                sb.DrawString(font, guildLine, guildPos, guildText, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                sb.DrawString(font, Name, namePos, nameText, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            }
+
+            // The 8x8 mark is upscaled; point sampling keeps the pixel art crisp.
+            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone))
+            {
+                GuildMarkTextureCache.Draw(sb, GuildMarkTextureCache.Get(guild), markRect);
+            }
+        }
+
+        /// <summary>
+        /// Draws the title of this player's open personal shop above the head.
+        /// Must be called inside an active SpriteBatch scope (see BaseScene pass 2c).
+        /// </summary>
+        public void DrawShopTitle()
+        {
+            var font = GraphicsManager.Instance.Font;
+            var sb = GraphicsManager.Instance.Sprite;
+            var pixel = GraphicsManager.Instance.Pixel;
+            var charState = _networkManager?.GetCharacterState();
+            if (font == null || sb == null || pixel == null || pixel.IsDisposed || charState == null || !Visible)
+                return;
+
+            ushort id = IsMainWalker ? charState.Id : NetworkId;
+            if (!charState.PlayerShopTitles.TryGet(id, out string title))
+                return;
+
+            Vector3 anchor = new((BoundingBoxWorld.Min.X + BoundingBoxWorld.Max.X) * 0.5f,
+                (BoundingBoxWorld.Min.Y + BoundingBoxWorld.Max.Y) * 0.5f,
+                BoundingBoxWorld.Max.Z + 20f);
+            Vector3 screen = GraphicsDevice.Viewport.Project(
+                anchor, Camera.Instance.Projection, Camera.Instance.View, Matrix.Identity);
+            if (screen.Z < 0f || screen.Z > 1f)
+                return;
+
+            font = GraphicsManager.GetScreenFont(Constants.BASE_FONT_SIZE * 0.42f * Constants.RENDER_SCALE, out float scale);
+            Vector2 size = font.MeasureString(title) * scale;
+            // Sit above the (hover) name plate so both stay readable.
+            float lift = size.Y + 14f * Constants.RENDER_SCALE;
+            // The hover plate of guild members has an extra "[Guild] Role" line.
+            if (IsMouseHover && _networkManager?.GetGuildManager()?.TryGetPlayerGuild(id, out var hoverGuild, out _) == true && hoverGuild != null)
+                lift += size.Y + 4f;
+            var pos = new Vector2(MathF.Round(screen.X - size.X * 0.5f), MathF.Round(screen.Y - size.Y - lift));
+
+            var box = new Rectangle((int)(pos.X - 6), (int)(pos.Y - 3), (int)(size.X + 12), (int)(size.Y + 6));
+            var viewport = GraphicsDevice.Viewport;
+            if (box.Right < 0 || box.Bottom < 0 || box.X > viewport.Width || box.Y > viewport.Height)
+                return;
+
+            var border = new Color(214, 170, 70, 220);
+            sb.Draw(pixel, box, new Color(25, 18, 8, 190));
+            sb.Draw(pixel, new Rectangle(box.X, box.Y, box.Width, 1), border);
+            sb.Draw(pixel, new Rectangle(box.X, box.Bottom - 1, box.Width, 1), border);
+            sb.Draw(pixel, new Rectangle(box.X, box.Y, 1, box.Height), border);
+            sb.Draw(pixel, new Rectangle(box.Right - 1, box.Y, 1, box.Height), border);
+            sb.DrawString(font, title, pos, new Color(255, 232, 150), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
 
         private readonly CharacterService _characterService;
         private readonly NetworkManager _networkManager;
@@ -220,8 +339,6 @@ namespace Client.Main.Objects.Player
         public event EventHandler PlayerMoved;
         public event EventHandler PlayerTookDamage;
 
-        private readonly PlayerWeaponBlur _weaponBlur;
-
         // ───────────────────────────────── CONSTRUCTOR ─────────────────────────────────
         public PlayerObject(AppearanceData appearance = default)
         {
@@ -232,21 +349,24 @@ namespace Client.Main.Objects.Player
             Pants = new PlayerPantObject { LinkParentAnimation = true };
             Gloves = new PlayerGloveObject { LinkParentAnimation = true };
             Boots = new PlayerBootObject { LinkParentAnimation = true };
-            Weapon1 = new WeaponObject { };
-            Weapon2 = new WeaponObject { };
+            Weapon1 = new WeaponObject(monsterBlur: false);
+            Weapon2 = new WeaponObject(monsterBlur: false);
             _weaponBlur = new PlayerWeaponBlur(this);
             EquippedWings = new WingObject { LinkParentAnimation = true, Hidden = true };
+            EquippedHelper = new FlyingHelperObject();
             Vehicle = new VehicleObject { Hidden = true };
 
-            FullSetAura = new Objects.Effects.FullSetAuraEffect();
-            var nextGradeEffect = new Objects.Effects.ItemLinkEffect();
+            FullSetAura = new FullSetAuraEffect();
+            // SourceMain5.2 NextGradeObjectRender: glow of +15 weapons and armor ornaments.
+            var nextGradeEffect = new ItemLinkEffect();
             nextGradeEffect.CustomEmitter = effect =>
             {
-                Objects.Effects.ItemLinkEffectEmitter.EmitNextGrade(effect, this);
-                Objects.Effects.ItemLinkEffectEmitter.EmitAncientSet(effect, this, ref _extendStateTime);
+                ItemLinkEffectEmitter.EmitNextGrade(effect, this);
+                ItemLinkEffectEmitter.EmitAncientSet(effect, this, ref _extendStateTime);
             };
             AddItemEffect(nextGradeEffect);
             AddItemEffect(FullSetAura);
+            // The +15 armor ornaments are meshes of the decorated parts (UpdateNextGradeOrnaments).
 
             Children.Add(HelmMask);
             Children.Add(Helm);
@@ -257,13 +377,14 @@ namespace Client.Main.Objects.Player
             Children.Add(Weapon1);
             Children.Add(Weapon2);
             Children.Add(EquippedWings);
+            Children.Add(EquippedHelper);
             Children.Add(Vehicle);
 
             // Enable mouse hover interactions so the name is shown
             Interactive = true;
 
             Scale = 0.85f;
-            AnimationSpeed = BaseAnimationSpeed;
+            AnimationSpeed = 25f;
             CurrentAction = PlayerAction.PlayerStopMale;
             _characterClass = CharacterClassNumber.DarkWizard;
             _isFemale = PlayerActionMapper.IsCharacterFemale(_characterClass);
@@ -340,7 +461,6 @@ namespace Client.Main.Objects.Player
 
         private bool ShouldLookAtCursor(BaseScene scene)
         {
-            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid()) return false;
             if (scene == null) return false;
             if (!IsMouseOverWorld(scene)) return false;
 
@@ -663,49 +783,69 @@ namespace Client.Main.Objects.Player
                 CharacterClass = newClass;
             }
 
-            PlayerClass mapped = MapNetworkClassToModelClass(_characterClass);
-            string classSuffix = ((int)mapped).ToString("D2");
+            // ALWAYS load the default class-specific body parts first.
+            // This will clear shader properties and load defaults
+            await UpdateBodyPartClassesAsync();
 
-            ItemDefinition GetItemDef(byte slot, out byte[] itemData)
+            ItemDefinition GetItemDef(byte slot)
             {
-                if (inventory.TryGetValue(slot, out itemData) && itemData != null && itemData.Length > 0)
-                    return ItemDatabase.GetItemDefinition(itemData);
-
-                itemData = null;
-                return null;
+                return inventory.TryGetValue(slot, out var itemData)
+                    ? ItemDatabase.GetItemDefinition(itemData)
+                    : null;
             }
 
-            // --- Update each equipment part independently (no full-body reset/flicker) ---
+            // --- Overwrite with equipped items ---
 
-            var helmDef = GetItemDef(InventoryConstants.HelmSlot, out var helmData);
-            var armorDef = GetItemDef(InventoryConstants.ArmorSlot, out var armorData);
-            var pantsDef = GetItemDef(InventoryConstants.PantsSlot, out var pantsData);
-            var glovesDef = GetItemDef(InventoryConstants.GlovesSlot, out var glovesData);
-            var bootsDef = GetItemDef(InventoryConstants.BootsSlot, out var bootsData);
-            var leftHandDef = GetItemDef(InventoryConstants.LeftHandSlot, out var leftHandData);
-            var rightHandDef = GetItemDef(InventoryConstants.RightHandSlot, out var rightHandData);
-
-            var partTasks = new List<Task>(7)
+            // Helm
+            var helmDef = GetItemDef(InventoryConstants.HelmSlot);
+            if (helmDef != null)
             {
-                UpdateArmorPartFromInventoryAsync(Helm, "HelmClass", classSuffix, helmData, helmDef),
-                UpdateArmorPartFromInventoryAsync(Armor, "ArmorClass", classSuffix, armorData, armorDef),
-                UpdateArmorPartFromInventoryAsync(Pants, "PantClass", classSuffix, pantsData, pantsDef),
-                UpdateArmorPartFromInventoryAsync(Gloves, "GloveClass", classSuffix, glovesData, glovesDef),
-                UpdateArmorPartFromInventoryAsync(Boots, "BootClass", classSuffix, bootsData, bootsDef),
-                UpdateWeaponPartFromInventoryAsync(Weapon1, leftHandData, leftHandDef, isLeftHand: true),
-                UpdateWeaponPartFromInventoryAsync(Weapon2, rightHandData, rightHandDef, isLeftHand: false)
-            };
+                await LoadPartAsync(Helm, helmDef.TexturePath?.Replace("Item/", "Player/"));
+                SetItemProperties(Helm, inventory[InventoryConstants.HelmSlot]);
+                _helmItemEquipped = true;
+            }
+            else
+            {
+                _helmItemEquipped = false;
+            }
 
-            _helmItemEquipped = helmDef != null && !string.IsNullOrEmpty(helmDef.TexturePath);
+            // Armor
+            var armorDef = GetItemDef(InventoryConstants.ArmorSlot);
+            if (armorDef != null)
+            {
+                await LoadPartAsync(Armor, armorDef.TexturePath?.Replace("Item/", "Player/"));
+                SetItemProperties(Armor, inventory[InventoryConstants.ArmorSlot]);
+            }
+
+            // Pants
+            var pantsDef = GetItemDef(InventoryConstants.PantsSlot);
+            if (pantsDef != null)
+            {
+                await LoadPartAsync(Pants, pantsDef.TexturePath?.Replace("Item/", "Player/"));
+                SetItemProperties(Pants, inventory[InventoryConstants.PantsSlot]);
+            }
+
+            // Gloves
+            var glovesDef = GetItemDef(InventoryConstants.GlovesSlot);
+            if (glovesDef != null)
+            {
+                await LoadPartAsync(Gloves, glovesDef.TexturePath?.Replace("Item/", "Player/"));
+                SetItemProperties(Gloves, inventory[InventoryConstants.GlovesSlot]);
+            }
+
+            // Boots
+            var bootsDef = GetItemDef(InventoryConstants.BootsSlot);
+            if (bootsDef != null)
+            {
+                await LoadPartAsync(Boots, bootsDef.TexturePath?.Replace("Item/", "Player/"));
+                SetItemProperties(Boots, inventory[InventoryConstants.BootsSlot]);
+            }
 
             // Wings
-            var wingsDef = GetItemDef(InventoryConstants.WingsSlot, out _);
+            var wingsDef = GetItemDef(InventoryConstants.WingsSlot);
             if (wingsDef != null && !string.IsNullOrEmpty(wingsDef.TexturePath))
             {
-                EquippedWings.LinkParentAnimation = false;
-                EquippedWings.Hidden = false;
-                EquippedWings.Type = 0;
-                EquippedWings.ItemIndex = (short)wingsDef.Id;
+                ShowEquippedWings((short)wingsDef.Id);
             }
             else
             {
@@ -716,145 +856,56 @@ namespace Client.Main.Objects.Player
                     var mappedIndex = TryMapWingAppearanceToItemIndex(Appearance.WingInfo, CharacterClass);
                     if (mappedIndex.HasValue)
                     {
-                        EquippedWings.LinkParentAnimation = false;
-                        EquippedWings.Hidden = false;
-                        EquippedWings.Type = 0;
-                        EquippedWings.ItemIndex = mappedIndex.Value;
+                        ShowEquippedWings(mappedIndex.Value);
                     }
                     else
                     {
-                        EquippedWings.Hidden = true;
-                        EquippedWings.Type = 0;
-                        EquippedWings.ItemIndex = -1;
+                        HideEquippedWings();
                     }
                 }
                 else
                 {
-                    EquippedWings.Hidden = true;
-                    EquippedWings.Type = 0;
-                    EquippedWings.ItemIndex = -1;
+                    HideEquippedWings();
                 }
             }
 
-            await Task.WhenAll(partTasks);
+            await UpdateHelperFromInventoryAsync(inventory);
+
+            // Left Hand
+            var leftHandDef = GetItemDef(InventoryConstants.LeftHandSlot);
+            if (leftHandDef != null)
+            {
+                Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
+                Weapon1.TexturePath = leftHandDef.TexturePath;
+                Weapon1.ItemGroup = ItemDatabase.GetItemGroup(inventory[InventoryConstants.LeftHandSlot]);
+                Weapon1.LinkParentAnimation = false;
+                SetItemProperties(Weapon1, inventory[InventoryConstants.LeftHandSlot]);
+                RefreshWeaponAttachment(Weapon1, isLeftHand: true);
+            }
+            else
+            {
+                Weapon1.Model = null;
+                Weapon1.TexturePath = null;
+            }
+
+            // Right Hand
+            var rightHandDef = GetItemDef(InventoryConstants.RightHandSlot);
+            if (rightHandDef != null)
+            {
+                Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
+                Weapon2.TexturePath = rightHandDef.TexturePath;
+                Weapon2.ItemGroup = ItemDatabase.GetItemGroup(inventory[InventoryConstants.RightHandSlot]);
+                Weapon2.LinkParentAnimation = false;
+                SetItemProperties(Weapon2, inventory[InventoryConstants.RightHandSlot]);
+                RefreshWeaponAttachment(Weapon2, isLeftHand: false);
+            }
+            else
+            {
+                Weapon2.Model = null;
+                Weapon2.TexturePath = null;
+            }
+
             await EnsureHelmHeadVisibleAsync();
-        }
-
-        private static async Task<string> ResolveArmorModelPathAsync(string itemTexturePath)
-        {
-            if (string.IsNullOrEmpty(itemTexturePath))
-                return null;
-
-            string playerPath = itemTexturePath.Replace("Item/", "Player/");
-            if (!string.Equals(playerPath, itemTexturePath, StringComparison.OrdinalIgnoreCase) &&
-                !await BMDLoader.Instance.AssestExist(playerPath))
-            {
-                return itemTexturePath;
-            }
-
-            return playerPath;
-        }
-
-        private string GetCachedPartModelPath(ModelObject part)
-        {
-            if (part == Helm) return _helmModelPath;
-            if (part == HelmMask) return _helmMaskModelPath;
-            if (part == Armor) return _armorModelPath;
-            if (part == Pants) return _pantsModelPath;
-            if (part == Gloves) return _glovesModelPath;
-            if (part == Boots) return _bootsModelPath;
-            if (part == Weapon1) return _weapon1ModelPath;
-            if (part == Weapon2) return _weapon2ModelPath;
-            return null;
-        }
-
-        private void SetCachedPartModelPath(ModelObject part, string modelPath)
-        {
-            if (part == Helm)
-            {
-                _helmModelPath = modelPath;
-                Helm.ModelPath = modelPath;
-            }
-            else if (part == HelmMask)
-            {
-                _helmMaskModelPath = modelPath;
-                HelmMask.ModelPath = modelPath;
-            }
-            else if (part == Armor) _armorModelPath = modelPath;
-            else if (part == Pants) _pantsModelPath = modelPath;
-            else if (part == Gloves) _glovesModelPath = modelPath;
-            else if (part == Boots) _bootsModelPath = modelPath;
-            else if (part == Weapon1) _weapon1ModelPath = modelPath;
-            else if (part == Weapon2) _weapon2ModelPath = modelPath;
-        }
-
-        private async Task UpdateArmorPartFromInventoryAsync(
-            ModelObject part,
-            string partPrefix,
-            string classSuffix,
-            byte[] itemData,
-            ItemDefinition itemDef)
-        {
-            if (part == null)
-                return;
-
-            bool isEquipped = itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath);
-            string targetPath = isEquipped
-                ? await ResolveArmorModelPathAsync(itemDef.TexturePath)
-                : $"Player/{partPrefix}{classSuffix}.bmd";
-
-            string currentPath = GetCachedPartModelPath(part);
-            if (part.Model == null || !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-            {
-                await LoadPartAsync(part, targetPath);
-            }
-
-            if (isEquipped)
-            {
-                SetItemProperties(part, itemData);
-            }
-            else
-            {
-                ClearItemProperties(part);
-            }
-        }
-
-        private async Task UpdateWeaponPartFromInventoryAsync(
-            WeaponObject weapon,
-            byte[] itemData,
-            ItemDefinition itemDef,
-            bool isLeftHand)
-        {
-            if (weapon == null)
-                return;
-
-            bool isEquipped = itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath);
-            if (isEquipped)
-            {
-                string targetPath = itemDef.TexturePath;
-                string currentPath = GetCachedPartModelPath(weapon);
-                if (weapon.Model == null || !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    var loaded = await BMDLoader.Instance.Prepare(targetPath);
-                    weapon.Model = loaded;
-                    SetCachedPartModelPath(weapon, loaded != null ? targetPath : null);
-                }
-
-                weapon.TexturePath = targetPath;
-                weapon.ItemGroup = ItemDatabase.GetItemGroup(itemData);
-                weapon.LinkParentAnimation = false;
-                SetItemProperties(weapon, itemData);
-                RefreshWeaponAttachment(weapon, isLeftHand);
-            }
-            else
-            {
-                if (weapon.Model != null)
-                    weapon.Model = null;
-                weapon.TexturePath = null;
-                weapon.ItemGroup = 0;
-                SetCachedPartModelPath(weapon, null);
-                ClearItemProperties(weapon);
-            }
         }
 
         private async Task UpdateEquipmentAppearanceAsync()
@@ -874,17 +925,15 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Helm.ItemLevel = Appearance.HelmItemLevel;
                 Helm.MaterialItemGroup = 7;
                 Helm.MaterialItemIndex = Appearance.HelmItemIndex;
-                Helm.ItemLevel = Appearance.HelmItemLevel;
                 Helm.IsExcellentItem = Appearance.HelmExcellent;
                 Helm.IsAncientItem = Appearance.HelmAncient;
                 _helmItemEquipped = true;
             }
             else
             {
-                Helm.MaterialItemGroup = -1;
-                Helm.MaterialItemIndex = -1;
                 _helmItemEquipped = false;
             }
             // Armor
@@ -897,16 +946,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Armor.ItemLevel = Appearance.ArmorItemLevel;
                 Armor.MaterialItemGroup = 8;
                 Armor.MaterialItemIndex = Appearance.ArmorItemIndex;
-                Armor.ItemLevel = Appearance.ArmorItemLevel;
                 Armor.IsExcellentItem = Appearance.ArmorExcellent;
                 Armor.IsAncientItem = Appearance.ArmorAncient;
-            }
-            else
-            {
-                Armor.MaterialItemGroup = -1;
-                Armor.MaterialItemIndex = -1;
             }
 
             // Pants
@@ -919,16 +963,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Pants.ItemLevel = Appearance.PantsItemLevel;
                 Pants.MaterialItemGroup = 9;
                 Pants.MaterialItemIndex = Appearance.PantsItemIndex;
-                Pants.ItemLevel = Appearance.PantsItemLevel;
                 Pants.IsExcellentItem = Appearance.PantsExcellent;
                 Pants.IsAncientItem = Appearance.PantsAncient;
-            }
-            else
-            {
-                Pants.MaterialItemGroup = -1;
-                Pants.MaterialItemIndex = -1;
             }
 
             // Gloves
@@ -947,16 +986,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Gloves.ItemLevel = Appearance.GlovesItemLevel;
                 Gloves.MaterialItemGroup = 10;
                 Gloves.MaterialItemIndex = Appearance.GlovesItemIndex;
-                Gloves.ItemLevel = Appearance.GlovesItemLevel;
                 Gloves.IsExcellentItem = Appearance.GlovesExcellent;
                 Gloves.IsAncientItem = Appearance.GlovesAncient;
-            }
-            else
-            {
-                Gloves.MaterialItemGroup = -1;
-                Gloves.MaterialItemIndex = -1;
             }
 
             // Boots
@@ -975,16 +1009,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
+                Boots.ItemLevel = Appearance.BootsItemLevel;
                 Boots.MaterialItemGroup = 11;
                 Boots.MaterialItemIndex = Appearance.BootsItemIndex;
-                Boots.ItemLevel = Appearance.BootsItemLevel;
                 Boots.IsExcellentItem = Appearance.BootsExcellent;
                 Boots.IsAncientItem = Appearance.BootsAncient;
-            }
-            else
-            {
-                Boots.MaterialItemGroup = -1;
-                Boots.MaterialItemIndex = -1;
             }
 
             // Wings
@@ -993,24 +1022,20 @@ namespace Client.Main.Objects.Player
                 var mappedIndex = TryMapWingAppearanceToItemIndex(Appearance.WingInfo, CharacterClass);
                 if (mappedIndex.HasValue)
                 {
-                    EquippedWings.LinkParentAnimation = false;
-                    EquippedWings.Hidden = false;
-                    EquippedWings.Type = 0;
-                    EquippedWings.ItemIndex = mappedIndex.Value;
+                    ShowEquippedWings(mappedIndex.Value);
                 }
                 else
                 {
-                    EquippedWings.Hidden = true;
-                    EquippedWings.Type = 0;
-                    EquippedWings.ItemIndex = -1;
+                    HideEquippedWings();
                 }
             }
             else
             {
-                EquippedWings.Hidden = true;
-                EquippedWings.Type = 0;
-                EquippedWings.ItemIndex = -1;
+                HideEquippedWings();
             }
+
+            await UpdateHelperFromAppearanceAsync();
+
             // Weapons
             // This requires more sophisticated logic to determine the exact weapon model
             // based on item group, index, and potentially other flags.
@@ -1019,92 +1044,79 @@ namespace Client.Main.Objects.Player
             if (leftHandNumber >= 0 && leftHandNumber != 0xFF)
             {
                 var leftHandDef = ItemDatabase.GetItemDefinition(Appearance.LeftHandItemGroup, leftHandNumber);
-                if (leftHandDef != null && !string.IsNullOrEmpty(leftHandDef.TexturePath))
+                if (leftHandDef != null)
                 {
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
-                    Weapon1.ItemGroup = Appearance.LeftHandItemGroup;
-                    Weapon1.MaterialItemGroup = Appearance.LeftHandItemGroup;
-                    Weapon1.MaterialItemIndex = leftHandNumber;
-                    SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon1.ItemLevel = Appearance.LeftHandItemLevel;
+                    Weapon1.MaterialItemGroup = Appearance.LeftHandItemGroup;
+                    Weapon1.MaterialItemIndex = leftHandNumber;
                     Weapon1.IsExcellentItem = Appearance.LeftHandExcellent;
                     Weapon1.IsAncientItem = Appearance.LeftHandAncient;
-                    Weapon1.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon1, isLeftHand: true);
                 }
                 else
                 {
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
-                    Weapon1.ItemGroup = 0;
-                    Weapon1.MaterialItemGroup = -1;
-                    Weapon1.MaterialItemIndex = -1;
-                    SetCachedPartModelPath(Weapon1, null);
-                    ClearItemProperties(Weapon1);
                 }
             }
             else
             {
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
-                Weapon1.ItemGroup = 0;
-                Weapon1.MaterialItemGroup = -1;
-                Weapon1.MaterialItemIndex = -1;
-                SetCachedPartModelPath(Weapon1, null);
-                ClearItemProperties(Weapon1);
             }
 
             short rightHandNumber = Appearance.RightHandItemNumber;
             if (rightHandNumber >= 0 && rightHandNumber != 0xFF)
             {
                 var rightHandDef = ItemDatabase.GetItemDefinition(Appearance.RightHandItemGroup, rightHandNumber);
-                if (rightHandDef != null && !string.IsNullOrEmpty(rightHandDef.TexturePath))
+                if (rightHandDef != null)
                 {
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
-                    Weapon2.ItemGroup = Appearance.RightHandItemGroup;
-                    Weapon2.MaterialItemGroup = Appearance.RightHandItemGroup;
-                    Weapon2.MaterialItemIndex = rightHandNumber;
-                    SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon2.ItemLevel = Appearance.RightHandItemLevel;
+                    Weapon2.MaterialItemGroup = Appearance.RightHandItemGroup;
+                    Weapon2.MaterialItemIndex = rightHandNumber;
                     Weapon2.IsExcellentItem = Appearance.RightHandExcellent;
                     Weapon2.IsAncientItem = Appearance.RightHandAncient;
-                    Weapon2.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon2, isLeftHand: false);
                 }
                 else
                 {
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
-                    Weapon2.ItemGroup = 0;
-                    Weapon2.MaterialItemGroup = -1;
-                    Weapon2.MaterialItemIndex = -1;
-                    SetCachedPartModelPath(Weapon2, null);
-                    ClearItemProperties(Weapon2);
                 }
             }
             else
             {
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
-                Weapon2.ItemGroup = 0;
-                Weapon2.MaterialItemGroup = -1;
-                Weapon2.MaterialItemIndex = -1;
-                SetCachedPartModelPath(Weapon2, null);
-                ClearItemProperties(Weapon2);
             }
             await EnsureHelmHeadVisibleAsync();
         }
         public async Task UpdateEquipmentAppearanceFromConfig(AppearanceConfig appearanceConfig)
         {
             if (appearanceConfig == null) return; // No appearance data to process
+
+            // Dark Raven is encoded as the group-13/number-5 weapon item in the classic
+            // appearance path. Some server snapshots also expose it through the pet field.
+            _equippedHelperSlotKind = appearanceConfig.Pet == 5
+                ? FlyingHelperKind.DarkRaven
+                : FlyingHelperKind.None;
+            _darkRavenWeaponEquipped = IsDarkRavenItem(
+                    appearanceConfig.LeftHandItemGroup,
+                    appearanceConfig.LeftHandItemIndex) ||
+                IsDarkRavenItem(
+                    appearanceConfig.RightHandItemGroup,
+                    appearanceConfig.RightHandItemIndex);
+            await RefreshEquippedHelperAsync();
 
             // Helm
             if (appearanceConfig.HelmItemIndex != 0XFFFF)
@@ -1122,17 +1134,15 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
-                Helm.MaterialItemGroup = 7;
-                Helm.MaterialItemIndex = (int)appearanceConfig.HelmItemIndex;
                 Helm.ItemLevel = appearanceConfig.HelmItemLevel;
+                Helm.MaterialItemGroup = 7;
+                Helm.MaterialItemIndex = appearanceConfig.HelmItemIndex;
                 Helm.IsExcellentItem = appearanceConfig.HelmExcellent;
                 Helm.IsAncientItem = appearanceConfig.HelmAncient;
                 _helmItemEquipped = true;
             }
             else
             {
-                Helm.MaterialItemGroup = -1;
-                Helm.MaterialItemIndex = -1;
                 _helmItemEquipped = false;
             }
             // Armor
@@ -1151,16 +1161,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
-                Armor.MaterialItemGroup = 8;
-                Armor.MaterialItemIndex = (int)appearanceConfig.ArmorItemIndex;
                 Armor.ItemLevel = appearanceConfig.ArmorItemLevel;
+                Armor.MaterialItemGroup = 8;
+                Armor.MaterialItemIndex = appearanceConfig.ArmorItemIndex;
                 Armor.IsExcellentItem = appearanceConfig.ArmorExcellent;
                 Armor.IsAncientItem = appearanceConfig.ArmorAncient;
-            }
-            else
-            {
-                Armor.MaterialItemGroup = -1;
-                Armor.MaterialItemIndex = -1;
             }
 
             // Pants
@@ -1179,16 +1184,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
-                Pants.MaterialItemGroup = 9;
-                Pants.MaterialItemIndex = (int)appearanceConfig.PantsItemIndex;
                 Pants.ItemLevel = appearanceConfig.PantsItemLevel;
+                Pants.MaterialItemGroup = 9;
+                Pants.MaterialItemIndex = appearanceConfig.PantsItemIndex;
                 Pants.IsExcellentItem = appearanceConfig.PantsExcellent;
                 Pants.IsAncientItem = appearanceConfig.PantsAncient;
-            }
-            else
-            {
-                Pants.MaterialItemGroup = -1;
-                Pants.MaterialItemIndex = -1;
             }
 
             // Gloves
@@ -1212,16 +1212,11 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
-                Gloves.MaterialItemGroup = 10;
-                Gloves.MaterialItemIndex = (int)appearanceConfig.GlovesItemIndex;
                 Gloves.ItemLevel = appearanceConfig.GlovesItemLevel;
+                Gloves.MaterialItemGroup = 10;
+                Gloves.MaterialItemIndex = appearanceConfig.GlovesItemIndex;
                 Gloves.IsExcellentItem = appearanceConfig.GlovesExcellent;
                 Gloves.IsAncientItem = appearanceConfig.GlovesAncient;
-            }
-            else
-            {
-                Gloves.MaterialItemGroup = -1;
-                Gloves.MaterialItemIndex = -1;
             }
 
             // Boots
@@ -1245,28 +1240,21 @@ namespace Client.Main.Objects.Player
                 }
 
                 // Apply item properties for shader effects
-                Boots.MaterialItemGroup = 11;
-                Boots.MaterialItemIndex = (int)appearanceConfig.BootsItemIndex;
                 Boots.ItemLevel = appearanceConfig.BootsItemLevel;
+                Boots.MaterialItemGroup = 11;
+                Boots.MaterialItemIndex = appearanceConfig.BootsItemIndex;
                 Boots.IsExcellentItem = appearanceConfig.BootsExcellent;
                 Boots.IsAncientItem = appearanceConfig.BootsAncient;
-            }
-            else
-            {
-                Boots.MaterialItemGroup = -1;
-                Boots.MaterialItemIndex = -1;
             }
 
             // Wings
             if (appearanceConfig.WingInfo.ItemIndex >= 0)
             {
-                EquippedWings.ItemIndex = appearanceConfig.WingInfo.ItemIndex;
-                EquippedWings.Hidden = false;
-                EquippedWings.LinkParentAnimation = false;
+                ShowEquippedWings(appearanceConfig.WingInfo.ItemIndex);
             }
             else
             {
-                EquippedWings.Hidden = true;
+                HideEquippedWings();
             }
 
             if (appearanceConfig.RidingVehicle >= 0)
@@ -1286,85 +1274,59 @@ namespace Client.Main.Objects.Player
             if (appearanceConfig.LeftHandItemIndex != 255 && appearanceConfig.LeftHandItemIndex != 0xFF)
             {
                 var leftHandDef = ItemDatabase.GetItemDefinition(appearanceConfig.LeftHandItemGroup, appearanceConfig.LeftHandItemIndex);
-                if (leftHandDef != null && !string.IsNullOrEmpty(leftHandDef.TexturePath))
+                if (leftHandDef != null)
                 {
                     Weapon1.Model = await BMDLoader.Instance.Prepare(leftHandDef.TexturePath);
                     Weapon1.TexturePath = leftHandDef.TexturePath;
-                    Weapon1.ItemGroup = appearanceConfig.LeftHandItemGroup;
-                    Weapon1.MaterialItemGroup = appearanceConfig.LeftHandItemGroup;
-                    Weapon1.MaterialItemIndex = appearanceConfig.LeftHandItemIndex;
-                    SetCachedPartModelPath(Weapon1, leftHandDef.TexturePath);
                     Weapon1.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon1.ItemLevel = appearanceConfig.LeftHandItemLevel;
+                    Weapon1.MaterialItemGroup = appearanceConfig.LeftHandItemGroup;
+                    Weapon1.MaterialItemIndex = appearanceConfig.LeftHandItemIndex;
                     Weapon1.IsExcellentItem = appearanceConfig.LeftHandExcellent;
                     Weapon1.IsAncientItem = appearanceConfig.LeftHandAncient;
-                    Weapon1.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon1, isLeftHand: true);
                 }
                 else
                 {
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
-                    Weapon1.ItemGroup = 0;
-                    Weapon1.MaterialItemGroup = -1;
-                    Weapon1.MaterialItemIndex = -1;
-                    SetCachedPartModelPath(Weapon1, null);
-                    ClearItemProperties(Weapon1);
                 }
             }
             else
             {
                 Weapon1.Model = null;
                 Weapon1.TexturePath = null;
-                Weapon1.ItemGroup = 0;
-                Weapon1.MaterialItemGroup = -1;
-                Weapon1.MaterialItemIndex = -1;
-                SetCachedPartModelPath(Weapon1, null);
-                ClearItemProperties(Weapon1);
             }
 
             if (appearanceConfig.RightHandItemIndex != 255 && appearanceConfig.RightHandItemIndex != 0xFF)
             {
                 var rightHandDef = ItemDatabase.GetItemDefinition(appearanceConfig.RightHandItemGroup, appearanceConfig.RightHandItemIndex);
-                if (rightHandDef != null && !string.IsNullOrEmpty(rightHandDef.TexturePath))
+                if (rightHandDef != null)
                 {
                     Weapon2.Model = await BMDLoader.Instance.Prepare(rightHandDef.TexturePath);
                     Weapon2.TexturePath = rightHandDef.TexturePath;
-                    Weapon2.ItemGroup = appearanceConfig.RightHandItemGroup;
-                    Weapon2.MaterialItemGroup = appearanceConfig.RightHandItemGroup;
-                    Weapon2.MaterialItemIndex = appearanceConfig.RightHandItemIndex;
-                    SetCachedPartModelPath(Weapon2, rightHandDef.TexturePath);
                     Weapon2.LinkParentAnimation = false;
 
                     // Apply item properties for shader effects
                     Weapon2.ItemLevel = appearanceConfig.RightHandItemLevel;
+                    Weapon2.MaterialItemGroup = appearanceConfig.RightHandItemGroup;
+                    Weapon2.MaterialItemIndex = appearanceConfig.RightHandItemIndex;
                     Weapon2.IsExcellentItem = appearanceConfig.RightHandExcellent;
                     Weapon2.IsAncientItem = appearanceConfig.RightHandAncient;
-                    Weapon2.InvalidateBuffers();
                     RefreshWeaponAttachment(Weapon2, isLeftHand: false);
                 }
                 else
                 {
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
-                    Weapon2.ItemGroup = 0;
-                    Weapon2.MaterialItemGroup = -1;
-                    Weapon2.MaterialItemIndex = -1;
-                    SetCachedPartModelPath(Weapon2, null);
-                    ClearItemProperties(Weapon2);
                 }
             }
             else
             {
                 Weapon2.Model = null;
                 Weapon2.TexturePath = null;
-                Weapon2.ItemGroup = 0;
-                Weapon2.MaterialItemGroup = -1;
-                Weapon2.MaterialItemIndex = -1;
-                SetCachedPartModelPath(Weapon2, null);
-                ClearItemProperties(Weapon2);
             }
 
             await EnsureHelmHeadVisibleAsync();
@@ -1373,35 +1335,8 @@ namespace Client.Main.Objects.Player
         private void SetActionSpeed(PlayerAction action, float speed)
         {
             int idx = (int)action;
-            if (Model?.Actions is { Length: > 0 } actions && idx >= 0 && idx < actions.Length)
-            {
+            if (Model?.Actions is { Length: > 0 } actions && idx < actions.Length)
                 actions[idx].PlaySpeed = speed;
-            }
-        }
-
-        private static bool IsGroundOrSwimLocomotionAction(PlayerAction action)
-        {
-            return (action >= PlayerAction.PlayerWalkMale && action <= PlayerAction.PlayerRunSwim) ||
-                   action == PlayerAction.PlayerWalkTwoHandSwordTwo ||
-                   action == PlayerAction.PlayerRunTwoHandSwordTwo;
-        }
-
-        protected override bool ShouldPreserveAnimationPhase(int fromActionIndex, int toActionIndex)
-        {
-            return fromActionIndex >= 0 &&
-                   toActionIndex >= 0 &&
-                   IsGroundOrSwimLocomotionAction((PlayerAction)fromActionIndex) &&
-                   IsGroundOrSwimLocomotionAction((PlayerAction)toActionIndex);
-        }
-
-        private void SyncLocomotionAnimationSpeed()
-        {
-            float effectiveSpeed = MoveSpeed * ActiveMoveSpeedMultiplier;
-            float speedRatio = MovementSpeedConfig.WalkSpeedWorldPerSecond > 0.001f
-                ? Math.Clamp(effectiveSpeed / MovementSpeedConfig.WalkSpeedWorldPerSecond, MovementSpeedConfig.BlowOfDestructionSpeedFactor, 2.5f)
-                : 1f;
-
-            AnimationSpeed = BaseAnimationSpeed * speedRatio;
         }
 
         private void SetActionSpeedRange(PlayerAction start, PlayerAction end, float speed)
@@ -1579,7 +1514,8 @@ namespace Client.Main.Objects.Player
             SetActionSpeed(PlayerAction.PlayerSkillHell, 0.50f + magicSpeed2);
             SetActionSpeed(PlayerAction.PlayerRideSkill, 0.30f + magicSpeed2);
 
-            SetActionSpeed(PlayerAction.PlayerSkillHellBegin, 0.50f + magicSpeed2);
+            // Reference client applies an extra 0.5x multiplier to HELL_BEGIN playback.
+            SetActionSpeed(PlayerAction.PlayerSkillHellBegin, 0.25f + (magicSpeed2 * 0.5f));
             SetActionSpeed(PlayerAction.PlayerAttackStrike, 0.25f + attackSpeed1);
             SetActionSpeed(PlayerAction.PlayerAttackRideStrike, 0.20f + attackSpeed1);
             SetActionSpeed(PlayerAction.PlayerAttackRideHorseSword, 0.25f + attackSpeed1);
@@ -1659,6 +1595,8 @@ namespace Client.Main.Objects.Player
         }
 
         // ───────────────────────────────── UPDATE LOOP ─────────────────────────────────
+        // The +15 ornaments (NextGradeOrnaments) are meshes of the armor part they decorate: a +15 part draws
+        // its model with them appended, any other level the plain model.
         private void UpdateNextGradeOrnaments()
         {
             if (Status != GameControlStatus.Ready)
@@ -1677,8 +1615,7 @@ namespace Client.Main.Objects.Player
                 return;
 
             bool wanted = part.ItemLevel >= 15;
-            bool hasAttached = BMDLoader.Instance.GetFirstAttachedMesh(part.Model) < int.MaxValue;
-            if (wanted == hasAttached)
+            if (wanted == part.HasAttachedMeshes)
                 return;
 
             BMD baseModel = BMDLoader.Instance.GetAttachedMeshBaseModel(part.Model);
@@ -1700,15 +1637,20 @@ namespace Client.Main.Objects.Player
                 UpdateHeadRotationTowardsCursor();
             }
 
+            UpdateBloodCastleWeapon();
+            UpdateEquipmentAnimationStride();
             base.Update(gameTime); // movement, camera for main walker, etc.
 
-            UpdateEquipmentAnimationStride();
+            // CreateWeaponBlur + MoveBlurs run after the animation step of this frame.
+            if (GraphicsDevice != null)
+                _weaponBlur.Initialize(GraphicsDevice);
+            _weaponBlur.Update();
+
             UpdateNextGradeOrnaments();
 
             if (World is not WalkableWorldControl world)
             {
-                if (HasEquippedWings)
-                    UpdateWingAnimationSpeed();
+                UpdatePlayerCloth(gameTime);
                 return;
             }
 
@@ -1718,10 +1660,25 @@ namespace Client.Main.Objects.Player
                 UpdateRemotePlayer(world, gameTime);
 
             UpdateWingAnimationSpeed();
+            UpdatePlayerCloth(gameTime);
+        }
 
-            if (GraphicsDevice != null)
-                _weaponBlur.Initialize(GraphicsDevice);
-            _weaponBlur.Update();
+        private void UpdatePlayerCloth(GameTime gameTime)
+        {
+            EquippedWings?.UpdateCapePhysics(gameTime);
+
+            // Hair belongs to the class, even with an empty wing slot.
+            if (!IsDarkLordClass(CharacterClass) || World is null or Client.Main.Worlds.ChaosCastleEventWorldBase)
+            {
+                _lordCloth?.Dispose();
+                _lordCloth = null;
+                return;
+            }
+
+            if (!Visible || IsCloaked || TotalAlpha <= 0.001f || GetBoneTransforms() is not { Length: > 20 })
+                return;
+
+            (_lordCloth ??= new DarkLordCloth()).Update(this);
         }
 
         public override void Draw(GameTime gameTime)
@@ -1729,19 +1686,42 @@ namespace Client.Main.Objects.Player
             base.Draw(gameTime);
         }
 
+        private void UpdateBloodCastleWeapon()
+        {
+            byte weapon = World is WalkableWorldControl { BloodCastleCarrier: { } carrier } &&
+                          carrier.Id == (NetworkId & 0x7FFF)
+                ? carrier.Weapon : (byte)0;
+
+            if (_bloodCastleWeapon != null && _bloodCastleWeapon.Weapon != weapon)
+            {
+                _bloodCastleWeapon.Hidden = true;
+                _bloodCastleWeapon.Dispose();
+                _bloodCastleWeapon = null;
+            }
+
+            if (weapon == 0)
+                return;
+
+            if (_bloodCastleWeapon == null)
+            {
+                _bloodCastleWeapon = new BloodCastleWeapon(weapon) { ParentBoneLink = BackWeaponBoneIndex };
+                Children.Add(_bloodCastleWeapon);
+                _ = _bloodCastleWeapon.Load();
+            }
+
+            _bloodCastleWeapon.AnimationSpeed = CurrentAction is PlayerAction.PlayerFly or PlayerAction.PlayerFlyCrossbow
+                ? 25f : 6.25f;
+        }
+
         private void UpdateEquipmentAnimationStride()
         {
-            int desiredStride = 1;
-
-            if (!IsMainWalker)
-            {
-                desiredStride = IsOneShotPlaying ? 1 : (LowQuality ? 4 : 2);
-            }
+            int desiredStride = IsMainWalker || IsOneShotPlaying
+                ? 1
+                : AnimationUpdateStride;
 
             if (_lastEquipmentAnimationStride == desiredStride)
                 return;
 
-            SetAnimationUpdateStride(desiredStride);
             HelmMask?.SetAnimationUpdateStride(desiredStride);
             Helm?.SetAnimationUpdateStride(desiredStride);
             Armor?.SetAnimationUpdateStride(desiredStride);
@@ -1767,15 +1747,24 @@ namespace Client.Main.Objects.Player
             bool isFlyingAction = CurrentAction == PlayerAction.PlayerFly ||
                                   CurrentAction == PlayerAction.PlayerFlyCrossbow;
 
-            float desiredSpeed = 7f;
-
-            if (wingIndex == WingOfRuinIndex)
+            float desiredSpeed;
+            if (EquippedWings.IsCapeLike)
             {
-                desiredSpeed *= 1.15f;
+                // SourceMain advances rigid cape ornaments at 0.25 frame/tick,
+                // or 1.0 frame/tick while flying, on the 25 Hz reference clock.
+                desiredSpeed = isFlyingAction ? 25f : 6.25f;
             }
-            else if (isFlyingAction)
+            else if (wingIndex == WingOfRuinIndex)
             {
-                desiredSpeed *= wingIndex == WingOfStormIndex ? 1.5f : 2.5f;
+                // RenderLinkObject forces f->PlaySpeed = 0.15f for Wing of Ruin.
+                desiredSpeed = 0.15f * 25f;
+            }
+            else
+            {
+                // RenderCharacter: 0.25 frame/tick standing, 1.0 while flying (0.5 for Wing of Storm).
+                desiredSpeed = !isFlyingAction ? 0.25f * 25f
+                    : wingIndex == WingOfStormIndex ? 0.5f * 25f
+                    : 25f;
             }
 
             if (Math.Abs(desiredSpeed - _lastWingAnimationSpeed) > 0.0001f)
@@ -1796,8 +1785,227 @@ namespace Client.Main.Objects.Player
             return EquippedWings.Type > 0 ? EquippedWings.Type : (short)-1;
         }
 
+        private int _swordCount;
+
+        /// <summary>
+        /// ReceiveMagic AT_SKILL_SWORD5 (Slash): SwordCount % 2 == 0 plays PLAYER_ATTACK_SKILL_SWORD5,
+        /// otherwise PLAYER_ATTACK_TWO_HAND_SWORD1 + 2; SwordCount++ on every cast.
+        /// </summary>
+        internal int ApplySlashSwordCount(int skillId, int animationId)
+        {
+            if (skillId != 23)
+                return animationId;
+
+            int action = _swordCount % 2 == 0 ? animationId : (int)PlayerAction.PlayerAttackTwoHandSword3;
+            _swordCount++;
+            return action;
+        }
+
+        private ushort _localCastSkillId;
+        private int _localCastAction = -1;
+        private double _localCastAtMs;
+        private ushort _localVisualSkillId;
+        private int _localVisualPending;
+        private double _localVisualAtMs;
+
+        /// <summary>
+        /// Hero cast animation started at request time, as SourceMain5.2 does (UseSkillWizard / AttackElf ...:
+        /// SendRequestMagic + SetPlayerMagic); the server echo then only restarts AttackTime (WSclient.cpp:3930).
+        /// </summary>
+        internal void BeginLocalCast(ushort skillId, int animationId)
+        {
+            _localCastSkillId = skillId;
+            _localCastAction = animationId;
+            _localCastAtMs = MuGame.Instance?.GameTime?.TotalGameTime.TotalMilliseconds ?? Environment.TickCount64;
+            TriggerVehicleSkillAnimation();
+            PlayAction((ushort)animationId);
+        }
+
+        /// <summary>True when the echo of a local cast arrives while its animation is still playing: do not restart it.</summary>
+        internal bool ConsumeLocalCast(ushort skillId)
+        {
+            if (_localCastAction < 0 || _localCastSkillId != skillId)
+                return false;
+
+            double now = MuGame.Instance?.GameTime?.TotalGameTime.TotalMilliseconds ?? Environment.TickCount64;
+            bool match = now - _localCastAtMs <= 2000 && (int)CurrentAction == _localCastAction;
+            _localCastAction = -1;
+            return match;
+        }
+
+        /// <summary>
+        /// The skill visual of a local cast was created at request time: MoveCharacter releases it from the hero's own
+        /// Skill / AttackTime state, without waiting for the server echo.
+        /// </summary>
+        internal void NoteLocalSkillVisual(ushort skillId)
+        {
+            double now = MuGame.Instance?.GameTime?.TotalGameTime.TotalMilliseconds ?? Environment.TickCount64;
+            if (_localVisualSkillId != skillId || now - _localVisualAtMs > 2000)
+                _localVisualPending = 0;
+            _localVisualSkillId = skillId;
+            _localVisualAtMs = now;
+            _localVisualPending++;
+        }
+
+        /// <summary>True when the echo belongs to a cast whose visual already exists: do not spawn it again.</summary>
+        internal bool ConsumeLocalSkillVisual(ushort skillId)
+        {
+            if (_localVisualPending <= 0 || _localVisualSkillId != skillId)
+                return false;
+
+            double now = MuGame.Instance?.GameTime?.TotalGameTime.TotalMilliseconds ?? Environment.TickCount64;
+            if (now - _localVisualAtMs > 2000)
+            {
+                _localVisualPending = 0;
+                return false;
+            }
+
+            _localVisualPending--;
+            return true;
+        }
+
+        /// <summary>
+        /// Animation id for a skill packet (0x19 / 0x1E): Dark Lord skills whose action depends on the mount
+        /// (ReceiveMagic Helper.Type / SafeZone) go through <see cref="GetSkillAction"/>, the rest use the table.
+        /// </summary>
+        public int GetPacketSkillAnimation(ushort skillId)
+        {
+            if (skillId is 60 or 66 or 61 or 74 or 508 or 514 or 78 or 518 or 63 or 64 or 65 or 76 or 214 or 458 or 215 or 216 or 219 or 221 or 222 or (>= 67 and <= 72))
+            {
+                bool isInSafeZone = false;
+                if (World is WalkableWorldControl world)
+                    isInSafeZone = world.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y).HasFlag(TWFlags.SafeZone);
+                return (int)GetSkillAction(skillId, isInSafeZone);
+            }
+            return SkillDatabase.GetSkillAnimation(skillId);
+        }
+
         public PlayerAction GetSkillAction(ushort skillId, bool isInSafeZone)
         {
+            // ReceiveMagicContinue: Drain Life selects a distinct animation for each mount.
+            if (skillId is 214 or 458)
+            {
+                if (_isRiding)
+                {
+                    if (_currentVehicleIndex == 7) return PlayerAction.PlayerSkillDrainLifeUni;
+                    if (_currentVehicleIndex == 8) return PlayerAction.PlayerSkillDrainLifeDino;
+                    if (IsFenrirVehicle(_currentVehicleIndex)) return PlayerAction.PlayerSkillDrainLifeFenrir;
+                }
+                return PlayerAction.PlayerSkillDrainLife;
+            }
+            // ReceiveMagic (Sleep) / ReceiveMagicContinue (Weakness, Enervation): PLAYER_SKILL_SLEEP per mount.
+            if (skillId is 219 or 221 or 222)
+            {
+                if (_isRiding)
+                {
+                    if (_currentVehicleIndex == 7) return PlayerAction.PlayerSkillSleepUni;
+                    if (_currentVehicleIndex == 8) return PlayerAction.PlayerSkillSleepDino;
+                    if (IsFenrirVehicle(_currentVehicleIndex)) return PlayerAction.PlayerSkillSleepFenrir;
+                }
+                return PlayerAction.PlayerSkillSleep;
+            }
+            // ReceiveChainMagic: Chain Lightning selects a distinct animation for each mount.
+            if (skillId == 215)
+            {
+                if (_isRiding)
+                {
+                    if (_currentVehicleIndex == 7) return PlayerAction.PlayerSkillChainLightningUni;
+                    if (_currentVehicleIndex == 8) return PlayerAction.PlayerSkillChainLightningDino;
+                    if (IsFenrirVehicle(_currentVehicleIndex)) return PlayerAction.PlayerSkillChainLightningFenrir;
+                }
+                return PlayerAction.PlayerSkillChainLightning;
+            }
+            // ReceiveMagicContinue / UseSkillSummon: Lightning Orb selects a distinct animation for each mount.
+            if (skillId == 216)
+            {
+                if (_isRiding)
+                {
+                    if (_currentVehicleIndex == 7) return PlayerAction.PlayerSkillLightningOrbUni;
+                    if (_currentVehicleIndex == 8) return PlayerAction.PlayerSkillLightningOrbDino;
+                    if (IsFenrirVehicle(_currentVehicleIndex)) return PlayerAction.PlayerSkillLightningOrbFenrir;
+                }
+                return PlayerAction.PlayerSkillLightningOrb;
+            }
+            if (skillId == 76)
+            {
+                bool right = Weapon2?.Model != null;
+                bool left = Weapon1?.Model != null;
+                if (IsRageFighterClass(CharacterClass))
+                    return right && left ? PlayerAction.PlayerRageFenrirTwoSword :
+                        right ? PlayerAction.PlayerRageFenrirOneRight :
+                        left ? PlayerAction.PlayerRageFenrirOneLeft : PlayerAction.PlayerRageFenrir;
+                return right && left ? PlayerAction.PlayerFenrirSkillTwoSword :
+                    right ? PlayerAction.PlayerFenrirSkillOneRight :
+                    left ? PlayerAction.PlayerFenrirSkillOneLeft : PlayerAction.PlayerFenrirSkill;
+            }
+            // Force (60/66), Fire Burst (61/508/514) and Fire Scream (78/518) use the Dark Lord strike
+            // family rather than the generic magic cast. SourceMain5.2 sets
+            // PLAYER_ATTACK_STRIKE / PLAYER_ATTACK_RIDE_STRIKE /
+            // PLAYER_FENRIR_ATTACK_DARKLORD_STRIKE for both skills (ZzzCharacter.cpp,
+            // WSclient.cpp), which is why they are not part of the SkillDefinitions
+            // animation table.
+            if (skillId is 60 or 66 or 61 or 74 or 508 or 514 or 78 or 518)
+            {
+                if (_isRiding && !isInSafeZone)
+                {
+                    if (IsFenrirVehicle(_currentVehicleIndex))
+                        return PlayerAction.PlayerFenrirAttackDarklordStrike;
+
+                    return PlayerAction.PlayerAttackRideStrike;
+                }
+
+                return PlayerAction.PlayerAttackStrike;
+            }
+
+            // Increase Critical Damage (64): PLAYER_SKILL_HAND1 / Dark Horse PLAYER_ATTACK_RIDE_ATTACK_MAGIC /
+            // Fenrir PLAYER_FENRIR_ATTACK_MAGIC (WSclient.cpp:4417; the ride action only for the Dark Horse).
+            if (skillId == 64)
+            {
+                if (_isRiding && !isInSafeZone)
+                {
+                    if (IsFenrirVehicle(_currentVehicleIndex))
+                        return PlayerAction.PlayerFenrirAttackMagic;
+                    if (IsDarkHorseVehicle(_currentVehicleIndex))
+                        return PlayerAction.PlayerAttackRideAttackMagic;
+                }
+                return PlayerAction.PlayerSkillHand1;
+            }
+
+            // Electric Spike (65): PLAYER_SKILL_FLASH / Fenrir PLAYER_FENRIR_ATTACK_DARKLORD_FLASH (WSclient.cpp:4928).
+            if (skillId == 65)
+                return _isRiding && IsFenrirVehicle(_currentVehicleIndex)
+                    ? PlayerAction.PlayerFenrirAttackDarklordFlash
+                    : PlayerAction.PlayerSkillFlash;
+
+            // Stun .. Abolish Magic (67-72): Dark Horse PLAYER_ATTACK_RIDE_ATTACK_MAGIC, Uniria PLAYER_SKILL_RIDER,
+            // Dinorant PLAYER_SKILL_RIDER_FLY, Fenrir PLAYER_FENRIR_ATTACK_MAGIC, else PLAYER_SKILL_VITALITY
+            // (PLAYER_ATTACK_REMOVAL for the cancel skills 68 / 71) (WSclient.cpp:4218-4400).
+            if (skillId is >= 67 and <= 72)
+            {
+                if (_isRiding && !isInSafeZone)
+                {
+                    if (IsDarkHorseVehicle(_currentVehicleIndex))
+                        return PlayerAction.PlayerAttackRideAttackMagic;
+                    if (_currentVehicleIndex == 7)
+                        return PlayerAction.PlayerSkillRider;
+                    if (_currentVehicleIndex == 8)
+                        return PlayerAction.PlayerSkillRiderFly;
+                    if (IsFenrirVehicle(_currentVehicleIndex))
+                        return PlayerAction.PlayerFenrirAttackMagic;
+                }
+                return skillId is 68 or 71 ? PlayerAction.PlayerAttackRemoval : PlayerAction.PlayerSkillVitality;
+            }
+
+            // Summon party (63): PLAYER_ATTACK_TELEPORT / _RIDE_ / PLAYER_FENRIR_ATTACK_DARKLORD_TELEPORT (WSclient.cpp:4436).
+            if (skillId == 63)
+            {
+                if (_isRiding && !isInSafeZone)
+                    return IsFenrirVehicle(_currentVehicleIndex)
+                        ? PlayerAction.PlayerFenrirAttackDarklordTeleport
+                        : PlayerAction.PlayerAttackRideTeleport;
+                return PlayerAction.PlayerAttackTeleport;
+            }
+
             int animationId = SkillDatabase.GetSkillAnimation(skillId);
             if (animationId > 0 && (Model?.Actions == null || animationId < Model.Actions.Length))
                 return (PlayerAction)animationId;
@@ -1886,10 +2094,6 @@ namespace Client.Main.Objects.Player
             cls == CharacterClassNumber.DarkKnight ||
             cls == CharacterClassNumber.BladeKnight ||
             cls == CharacterClassNumber.BladeMaster;
-
-        private static bool IsMagicGladiatorClass(CharacterClassNumber cls) =>
-            cls == CharacterClassNumber.MagicGladiator ||
-            cls == CharacterClassNumber.DuelMaster;
 
         private static bool IsRageFighterClass(CharacterClassNumber cls) =>
             cls == CharacterClassNumber.RageFighter ||
@@ -2008,35 +2212,7 @@ namespace Client.Main.Objects.Player
         {
             if (!IsMainWalker || _networkManager == null)
             {
-                if (!Appearance.RawData.IsEmpty)
-                {
-                    ItemDefinition appLeft = null;
-                    ItemDefinition appRight = null;
-                    byte appLeftGroup = 0;
-                    byte appRightGroup = 0;
-
-                    short leftNum = Appearance.LeftHandItemNumber;
-                    if (leftNum >= 0 && leftNum != 0xFF && leftNum != 0x1FF && Appearance.LeftHandItemGroup != 0xFF)
-                    {
-                        appLeftGroup = Appearance.LeftHandItemGroup;
-                        appLeft = ItemDatabase.GetItemDefinition(appLeftGroup, leftNum);
-                    }
-
-                    short rightNum = Appearance.RightHandItemNumber;
-                    if (rightNum >= 0 && rightNum != 0xFF && rightNum != 0x1FF && Appearance.RightHandItemGroup != 0xFF)
-                    {
-                        appRightGroup = Appearance.RightHandItemGroup;
-                        appRight = ItemDatabase.GetItemDefinition(appRightGroup, rightNum);
-                    }
-
-                    bool appLeftIsAmmo = IsAmmo(appLeft);
-                    bool appRightIsAmmo = IsAmmo(appRight);
-                    var appLeftKind = appLeftIsAmmo ? WeaponKind.None : GetWeaponKind(appLeft, appLeftGroup);
-                    var appRightKind = appRightIsAmmo ? WeaponKind.None : GetWeaponKind(appRight, appRightGroup);
-                    return new WeaponContext(appRight, appLeft, appRightGroup, appLeftGroup, appRightKind, appLeftKind, appRightIsAmmo, appLeftIsAmmo);
-                }
-
-                // Fallback when no appearance bytes were supplied.
+                // Remote players: use class defaults to avoid incorrect local-inventory mapping.
                 var defaultWeapon = Equipment.GetDefaultWeaponTypeForClass(CharacterClass);
                 WeaponKind kind = defaultWeapon switch
                 {
@@ -2055,20 +2231,20 @@ namespace Client.Main.Objects.Player
             }
 
             var charState = _networkManager.GetCharacterState();
-            var inventory = charState.GetInventoryItems();
-
             ItemDefinition left = null;
             ItemDefinition right = null;
             byte leftGroup = 0;
             byte rightGroup = 0;
 
-            if (inventory.TryGetValue(InventoryConstants.LeftHandSlot, out var leftData))
+            var leftData = charState.GetInventorySlot(InventoryConstants.LeftHandSlot);
+            if (!leftData.IsEmpty)
             {
                 left = ItemDatabase.GetItemDefinition(leftData);
                 leftGroup = ItemDatabase.GetItemGroup(leftData);
             }
 
-            if (inventory.TryGetValue(InventoryConstants.RightHandSlot, out var rightData))
+            var rightData = charState.GetInventorySlot(InventoryConstants.RightHandSlot);
+            if (!rightData.IsEmpty)
             {
                 right = ItemDatabase.GetItemDefinition(rightData);
                 rightGroup = ItemDatabase.GetItemGroup(rightData);
@@ -2111,6 +2287,8 @@ namespace Client.Main.Objects.Player
         private static bool IsUnderwaterRunMap(short worldIndex) =>
             worldIndex == 8 || worldIndex == 68; // Atlans + Doppelganger Underwater
 
+        private static bool IsDarkHorseVehicle(short vehicleIndex) => vehicleIndex == 0; // VehicleDatabase: Dark Horse
+
         private static bool IsFenrirVehicle(short vehicleIndex) =>
             vehicleIndex >= 11 && vehicleIndex <= 18;
 
@@ -2136,135 +2314,89 @@ namespace Client.Main.Objects.Player
             return IsFenrirExcellentVehicle(_currentVehicleIndex) ? FenrirSpeedExcellent : FenrirSpeedNormal;
         }
 
-        private bool UpdateMovementSpeedAndRunState(WalkableWorldControl world, TWFlags flags, bool isAboutToMove, float deltaSeconds)
+        private bool UpdateMovementSpeedAndRunState(WalkableWorldControl world, TWFlags flags, bool isAboutToMove)
         {
             bool isInSafeZone = flags.HasFlag(TWFlags.SafeZone);
             bool hasFenrir = _isRiding && IsFenrirVehicle(_currentVehicleIndex);
             bool hasDarkHorse = _isRiding && _currentVehicleIndex == 0;
             bool hasUniriaOrDino = _isRiding && (_currentVehicleIndex == 7 || _currentVehicleIndex == 8);
             bool hasWings = HasEquippedWings && !isInSafeZone;
-            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
 
             GetEquipmentLevels(out int bootsLevel, out int glovesLevel);
             bool useGlovesForRun = IsUnderwaterRunMap(world.WorldIndex);
-            bool hasRunItem = useGlovesForRun
-                ? glovesLevel >= MovementSpeedConfig.RunningGearMinLevel
-                : bootsLevel >= MovementSpeedConfig.RunningGearMinLevel;
+            bool hasRunItem = useGlovesForRun ? glovesLevel >= 5 : bootsLevel >= 5;
 
-            // Match OpenMU / MU 5.2 running-gear rules in online mode so characters without run gear don't rubber-band.
-            // Offline mode uses the same MovementSpeedConfig constants and exact 40-tick (1.60s) walk->run timer.
-            bool isOfflineMode = MuGame.AppSettings?.OfflineMode != false;
-            bool hasOnlineRunAccess =
-                IsMagicGladiatorClass(CharacterClass) ||
+            bool canRun =
+                IsDarkKnightClass(CharacterClass) ||
                 IsDarkLordClass(CharacterClass) ||
                 IsRageFighterClass(CharacterClass) ||
                 hasRunItem ||
                 hasFenrir;
-            bool allowFieldRun = (isOfflineMode && MovementSpeedConfig.OfflineAllowRunWithoutGear) || hasOnlineRunAccess;
 
-            float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
-            bool shouldAdvance = _lastSpeedUpdateFrame != MuGame.FrameIndex;
-            _lastSpeedUpdateFrame = MuGame.FrameIndex;
-
-            // Reset conditions matching MU 5.2 (ZzzCharacter.cpp:192,399-400,11492):
-            // stop moving, enter safe zone, one-shot action (skill/attack/hit), death, or map change (OnWorldChanged).
-            // Changing direction while continuously moving does NOT reset _runFrames.
-            bool canAccumulateMove = isAboutToMove && !IsOneShotPlaying && this.IsAlive();
-            if (!canAccumulateMove)
-            {
-                _continuousMoveSeconds = 0f;
-                _runFrames = 0f;
-            }
-            else if (shouldAdvance)
-            {
-                _continuousMoveSeconds += dtClamped;
-                if (isInSafeZone)
-                {
-                    _runFrames = 0f;
-                }
-                else if (allowFieldRun || hasFenrir)
-                {
-                    _runFrames = MathF.Min(_runFrames + dtClamped * MovementSpeedConfig.ReferenceFps, RunActivationFrames);
-                }
-                else
-                {
-                    _runFrames = 0f;
-                }
-            }
-            else if (isInSafeZone)
+            if (!isAboutToMove || isInSafeZone)
             {
                 _runFrames = 0f;
             }
+            else if (_runFrames < RunActivationFrames && canRun)
+            {
+                _runFrames += FPSCounter.Instance.FPS_ANIMATION_FACTOR;
+                if (_runFrames > RunActivationFrames)
+                    _runFrames = RunActivationFrames;
+            }
 
-            // Original MU 5.2 (ZzzCharacter.cpp:6292,6303,6308,6323,6339): mounts/wings/Chaos Castle/Quickness jump to Run=40.
-            bool instantRun = !isInSafeZone && canAccumulateMove &&
-                (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle || HasActiveBuff(BuffCursedTempleQuickness));
-            if (instantRun)
+            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
+            if (!isInSafeZone && (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle))
             {
                 _runFrames = RunActivationFrames;
             }
 
-            bool isRunning;
+            if (HasActiveBuff(BuffCursedTempleQuickness))
+            {
+                _runFrames = RunActivationFrames;
+            }
+
             float speedUnits;
             if (isInSafeZone)
             {
-                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: true, allowFieldRun: false, runFrames: 0f, out isRunning);
+                speedUnits = BaseWalkSpeedUnits;
             }
             else if (inChaosCastle)
             {
                 speedUnits = BaseRunSpeedUnits;
-                isRunning = canAccumulateMove;
             }
             else if (hasFenrir)
             {
                 speedUnits = GetFenrirSpeedUnits();
-                isRunning = canAccumulateMove && _runFrames >= FenrirRunDelayFrames;
             }
             else if (hasDarkHorse)
             {
                 speedUnits = DarkHorseSpeedUnits;
-                isRunning = canAccumulateMove;
             }
             else if (hasWings || hasUniriaOrDino)
             {
                 speedUnits = HasFastWingEquipped() ? WingFastSpeedUnits : BaseRunSpeedUnits;
-                isRunning = canAccumulateMove;
             }
             else
             {
-                // Original MU 5.2 walk->run: speed (12 -> 15) and animation (WALK -> RUN) switch together at Run >= 40 (1.60s).
-                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: false, allowFieldRun, _runFrames, out isRunning);
+                speedUnits = _runFrames >= RunActivationFrames ? BaseRunSpeedUnits : BaseWalkSpeedUnits;
             }
 
             if (HasActiveBuff(DebuffFreeze))
             {
-                speedUnits *= MovementSpeedConfig.FreezeSpeedFactor;
+                speedUnits *= 0.5f;
             }
             else if (HasActiveBuff(DebuffBlowOfDestruction))
             {
-                speedUnits *= MovementSpeedConfig.BlowOfDestructionSpeedFactor;
+                speedUnits *= 0.33f;
             }
 
             if (HasActiveBuff(BuffCursedTempleQuickness))
             {
                 speedUnits = CursedTempleQuicknessSpeedUnits;
-                isRunning = !isInSafeZone && canAccumulateMove;
             }
 
-            _isCurrentlyRunning = isRunning;
-            float userSpeedMultiplier = IsMainWalker ? Constants.MOVE_SPEED_MULTIPLIER : 1f;
-            MoveSpeed = MovementSpeedConfig.UnitsToWorldSpeed(speedUnits, userSpeedMultiplier);
-
-            return isRunning;
-        }
-
-        protected override void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
-        {
-            if (!IsMainWalker || world is not WalkableWorldControl walkableWorld)
-                return;
-
-            var flags = walkableWorld.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y);
-            UpdateMovementSpeedAndRunState(walkableWorld, flags, isAboutToMove: true, deltaSeconds);
+            MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
+            return _runFrames >= RunActivationFrames;
         }
 
         private static bool IsTwoHandedWeaponKind(WeaponKind kind) =>
@@ -2608,53 +2740,50 @@ namespace Client.Main.Objects.Player
                 return false;
 
             var charState = _networkManager.GetCharacterState();
-            var inventory = charState.GetInventoryItems();
-
-            // Check pet slot (slot 8)
-            if (!inventory.TryGetValue(InventoryConstants.PetSlot, out var petData))
+            var petData = charState.GetInventorySlot(InventoryConstants.PetSlot);
+            if (petData.IsEmpty)
                 return false;
 
             var itemDef = ItemDatabase.GetItemDefinition(petData);
             if (itemDef == null)
                 return false;
 
-            string itemName = itemDef.Name?.ToLowerInvariant() ?? string.Empty;
-
-            // Map pet items to vehicle indices
-            vehicleIndex = MapPetToVehicleIndex(itemName, itemDef.Id);
+            vehicleIndex = MapPetToVehicleIndex(itemDef.Name ?? string.Empty);
             return vehicleIndex >= 0;
         }
 
         /// <summary>
-        /// Maps pet item name/id to the corresponding VehicleDatabase index.
+        /// Maps pet item name to the corresponding VehicleDatabase index.
         /// </summary>
-        private static short MapPetToVehicleIndex(string itemNameLower, int itemId)
+        private static short MapPetToVehicleIndex(string itemName)
         {
             // Dark Horse variations
-            if (itemNameLower.Contains("dark horse"))
+            if (itemName.Contains("dark horse", StringComparison.OrdinalIgnoreCase))
                 return 0; // Dark Horse
 
             // Dinorant
-            if (itemNameLower.Contains("uniria"))
+            if (itemName.Contains("uniria", StringComparison.OrdinalIgnoreCase))
                 return 7; // Rider 01
 
-            if (itemNameLower.Contains("dinorant"))
+            if (itemName.Contains("dinorant", StringComparison.OrdinalIgnoreCase))
                 return 8; // Rider 02
 
             // Horn of Fenrir variations - check for different colors
-            if (itemNameLower.Contains("horn of"))
+            if (itemName.Contains("horn of", StringComparison.OrdinalIgnoreCase))
             {
-                if (itemNameLower.Contains("black") || itemNameLower.Contains("fenrir"))
+                if (itemName.Contains("black", StringComparison.OrdinalIgnoreCase))
                     return 11; // Fenrir Black
-                if (itemNameLower.Contains("blue"))
+                if (itemName.Contains("blue", StringComparison.OrdinalIgnoreCase))
                     return 12; // Fenrir Blue
-                if (itemNameLower.Contains("gold"))
+                if (itemName.Contains("gold", StringComparison.OrdinalIgnoreCase))
                     return 13; // Fenrir Gold
-                if (itemNameLower.Contains("red"))
+                if (itemName.Contains("red", StringComparison.OrdinalIgnoreCase))
                     return 14; // Fenrir Red
 
-                // Default Fenrir
-                return 14; // Fenrir Red as default
+                if (itemName.Contains("fenrir", StringComparison.OrdinalIgnoreCase))
+                    return 14; // Default Horn of Fenrir is red
+
+                return 14; // Fenrir Red fallback
             }
 
             return -1; // Not a rideable pet
@@ -2745,10 +2874,30 @@ namespace Client.Main.Objects.Player
         private void ApplyRiderHeightOffset()
         {
             float targetOffset = 0f;
+            float vehicleZOffset = 0f;
 
             if (_isRiding && Vehicle != null && !Vehicle.Hidden)
             {
                 targetOffset = Vehicle.RiderHeightOffset;
+
+                // SourceMain5.2: Dinorant (index 8) on Tarkan and Icarus floats at +90f
+                if (_currentVehicleIndex == 8)
+                {
+                    bool isFlightMap = World != null && (World.WorldIndex == 8 || World.WorldIndex == 9 || World.WorldIndex == 10 || World.WorldIndex == 11);
+                    if (isFlightMap)
+                    {
+                        targetOffset = 90f;
+                        vehicleZOffset = -targetOffset + 10f; // Dinorant offset -10f in GOBoid.cpp
+                    }
+                    else
+                    {
+                        vehicleZOffset = -targetOffset;
+                    }
+                }
+                else
+                {
+                    vehicleZOffset = -targetOffset;
+                }
             }
 
             // Only update if the offset changed
@@ -2763,7 +2912,7 @@ namespace Client.Main.Objects.Player
                 // (since vehicle inherits parent transform, we need to counter the player's Z offset)
                 if (Vehicle != null)
                 {
-                    Vehicle.Position = new Vector3(Vehicle.Position.X, Vehicle.Position.Y, -targetOffset);
+                    Vehicle.Position = new Vector3(Vehicle.Position.X, Vehicle.Position.Y, vehicleZOffset);
                 }
             }
         }
@@ -2959,25 +3108,18 @@ namespace Client.Main.Objects.Player
             ApplyWeaponAttachment(weapon, isLeftHand, _weaponsHolstered);
         }
 
-        private static Vector3 GetHolsterOffset(bool isLeftHand) => WeaponHolsterOffsets[isLeftHand ? 0 : 1];
-
-        private static Vector3 GetHolsterRotationRadians(bool isLeftHand)
-        {
-            var degrees = WeaponHolsterRotationDegrees[isLeftHand ? 0 : 1];
-            return new Vector3(
-                MathHelper.ToRadians(degrees.X),
-                MathHelper.ToRadians(degrees.Y),
-                MathHelper.ToRadians(degrees.Z));
-        }
-
+        /// <param name="isLeftHand">True for Weapon1, the first equipment slot (SourceMain's Weapon[0]).</param>
         private void ApplyWeaponAttachment(WeaponObject weapon, bool isLeftHand, bool holster)
         {
             if (weapon == null)
                 return;
 
+            // The item's own group and index decide where it sits on the back. They are set on the weapon object by
+            // every equipment path (inventory, appearance, appearance config); ItemGroup only by the inventory one.
             int group = weapon.MaterialItemGroup >= 0 ? weapon.MaterialItemGroup : weapon.ItemGroup;
             int index = weapon.MaterialItemIndex;
 
+            // Holstered in the safe zone; arrows and bolts always ride on the back
             if (holster || BackItemPlacement.IsAmmo(group, index))
             {
                 BackItemPlacement.Get(group, index, rightHandItem: isLeftHand, out Vector3 position, out Vector3 angle);
@@ -2991,9 +3133,13 @@ namespace Client.Main.Objects.Player
                 weapon.Position = Vector3.Zero;
                 weapon.Angle = Vector3.Zero;
             }
-
-            weapon.RefreshWorldTransform();
         }
+
+        /// <summary>
+        /// Faces exactly <paramref name="angleZ"/> (radians) at once, like SourceMain5.2 does for rest/sit objects
+        /// (Hero->Object.Angle[2] = TargetAngle) instead of snapping to one of the eight tile directions.
+        /// </summary>
+        public void FaceExactAngle(float angleZ) => SetFacingAngleZ(angleZ, immediate: true);
 
         public bool TryGetBoneWorldMatrix(int boneIndex, out Matrix worldMatrix)
         {
@@ -3067,6 +3213,7 @@ namespace Client.Main.Objects.Player
             bool relaxedSafeZone = IsRelaxedSafeZone(world, flags);
             var weapons = GetWeaponContext();
             bool isInChaosCastle = IsChaosCastleMap(world.WorldIndex);
+            UpdateWeaponHolsterState(isInSafeZone);
             UpdateVehicleState(isInSafeZone);
 
             bool pathQueued = _currentPath?.Count > 0;
@@ -3081,10 +3228,7 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            bool isActivelySwimming = mode == MovementMode.Swim && isAboutToMove && !IsAttackOrSkillAnimationPlaying();
-            UpdateWeaponHolsterState(isInSafeZone || isActivelySwimming);
-
-            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
+            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove);
 
             if (isAboutToMove)
             {
@@ -3109,43 +3253,35 @@ namespace Client.Main.Objects.Player
 
                 if (!IsOneShotPlaying && CurrentAction != desired)
                     PlayAction((ushort)desired);
-                if (!IsOneShotPlaying)
-                    SyncLocomotionAnimationSpeed();
-                else
-                    AnimationSpeed = BaseAnimationSpeed;
                 PlayFootstepSound(world, gameTime);
             }
-            else
+            else if (!IsOneShotPlaying)
             {
-                AnimationSpeed = BaseAnimationSpeed;
-                if (!IsOneShotPlaying)
+                PlayerAction idleAction;
+                if (relaxedSafeZone)
                 {
-                    PlayerAction idleAction;
-                    if (relaxedSafeZone)
-                    {
-                        idleAction = GetRelaxedIdleAction();
-                    }
-                    else if (_isRiding)
-                    {
-                        // Use riding idle animation when mounted
-                        idleAction = GetRidingIdleAction(weapons);
-                        // Sync vehicle animation
-                        Vehicle?.SetRiderAnimation(isMoving: false);
-                    }
-                    else if (world.WorldIndex == 8 && !isInSafeZone)
-                    {
-                        idleAction = weapons.PrimaryKind == WeaponKind.Crossbow
-                            ? PlayerAction.PlayerStopFlyCrossbow
-                            : PlayerAction.PlayerStopFly;
-                    }
-                    else
-                    {
-                        idleAction = GetIdleAction(mode, weapons, isInSafeZone, isInChaosCastle);
-                    }
-
-                    if (CurrentAction != idleAction)
-                        PlayAction((ushort)idleAction);
+                    idleAction = GetRelaxedIdleAction();
                 }
+                else if (_isRiding)
+                {
+                    // Use riding idle animation when mounted
+                    idleAction = GetRidingIdleAction(weapons);
+                    // Sync vehicle animation
+                    Vehicle?.SetRiderAnimation(isMoving: false);
+                }
+                else if (world.WorldIndex == 8 && !isInSafeZone)
+                {
+                    idleAction = weapons.PrimaryKind == WeaponKind.Crossbow
+                        ? PlayerAction.PlayerStopFlyCrossbow
+                        : PlayerAction.PlayerStopFly;
+                }
+                else
+                {
+                    idleAction = GetIdleAction(mode, weapons, isInSafeZone, isInChaosCastle);
+                }
+
+                if (CurrentAction != idleAction)
+                    PlayAction((ushort)idleAction);
             }
         }
 
@@ -3160,6 +3296,7 @@ namespace Client.Main.Objects.Player
             bool relaxedSafeZone = IsRelaxedSafeZone(world, flags);
             var weapons = GetWeaponContext();
             bool isInChaosCastle = IsChaosCastleMap(world.WorldIndex);
+            UpdateWeaponHolsterState(isInSafeZone);
             UpdateVehicleStateFromAppearance(isInSafeZone);
 
             var mode = (!IsMoving && (pathQueued || MovementIntent))
@@ -3171,10 +3308,7 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            bool isActivelySwimming = mode == MovementMode.Swim && isAboutToMove && !IsAttackOrSkillAnimationPlaying();
-            UpdateWeaponHolsterState(isInSafeZone || isActivelySwimming);
-
-            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
+            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove);
 
             if (isAboutToMove)
             {
@@ -3238,9 +3372,15 @@ namespace Client.Main.Objects.Player
             float dist = Vector2.Distance(Location, RestPlaceTarget.Value);
             if (dist < 0.1f && !IsMoving && !IsOneShotPlaying)
             {
+                // Noria's type-38 rest place uses the original Healing action
+                // (the levitating meditation animation), not the regular Pose.
                 var restAction = world.WorldIndex == 4
-                    ? PlayerAction.PlayerPoseMale1
-                    : PlayerAction.PlayerPoseMale1;
+                    ? (PlayerActionMapper.IsCharacterFemale(CharacterClass)
+                        ? PlayerAction.PlayerHealingFemale1
+                        : PlayerAction.PlayerHealing1)
+                    : (PlayerActionMapper.IsCharacterFemale(CharacterClass)
+                        ? PlayerAction.PlayerPoseFemale1
+                        : PlayerAction.PlayerPoseMale1);
 
                 if (CurrentAction != restAction)
                 {
@@ -3318,34 +3458,6 @@ namespace Client.Main.Objects.Player
             return (ushort)GetIdleAction(world);
         }
 
-        /// <summary>
-        /// Applies the character-selection idle stance without random emotes:
-        /// weapons stay unholstered in hand; wingless characters stand holding their weapon,
-        /// and winged characters use the outside-town flying armed stance.
-        /// </summary>
-        public void ApplySelectionIdlePose()
-        {
-            _weaponsHolstered = false;
-            RefreshWeaponAttachment(Weapon1, isLeftHand: true);
-            RefreshWeaponAttachment(Weapon2, isLeftHand: false);
-
-            var weapons = GetWeaponContext();
-            PlayerAction desired;
-            if (HasEquippedWings)
-            {
-                desired = weapons.PrimaryKind == WeaponKind.Crossbow
-                    ? PlayerAction.PlayerStopFlyCrossbow
-                    : PlayerAction.PlayerStopFly;
-                UpdateWingAnimationSpeed();
-            }
-            else
-            {
-                desired = GetIdleActionForWeapon(weapons, isInChaosCastle: false);
-            }
-
-            PlayAction((ushort)desired);
-        }
-
         // ────────────────────────────── ATTACKS (unchanged) ──────────────────────────────
         public PlayerAction GetAttackAnimation()
         {
@@ -3369,15 +3481,6 @@ namespace Client.Main.Objects.Player
             return action;
         }
 
-        public bool IsInSafeZone()
-        {
-            if (World is not WalkableWorldControl world)
-                return false;
-
-            var flags = world.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y);
-            return flags.HasFlag(TWFlags.SafeZone);
-        }
-
         public void Attack(MonsterObject target)
         {
             if (target == null || World == null) return;
@@ -3385,11 +3488,8 @@ namespace Client.Main.Objects.Player
             // Don't attack if player is dead
             if (IsDead) return;
 
-            // Don't attack inside safe zone
-            if (IsInSafeZone()) return;
-
             // Don't attack dead monsters
-            if (target.IsDead) return;
+            if (target.IsDead || target.IsSummoned) return;
 
             float rangeTiles = GetAttackRangeTiles();
             if (Vector2.Distance(Location, target.Location) > rangeTiles)
@@ -3404,19 +3504,22 @@ namespace Client.Main.Objects.Player
             if (IsAttackOrSkillAnimationPlaying())
                 return;
 
-            _currentPath?.Clear();
-            _currentPath = null;
-            _movementIntent = false;
+            CancelMovement();
 
             // Rotate to face the target
             int dx = (int)(target.Location.X - Location.X);
             int dy = (int)(target.Location.Y - Location.Y);
             if (dx != 0 || dy != 0)
-                Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy);
+                Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy); // server direction byte only
+            // AttackCharacter: o->Angle[2] = CreateAngle2D(o->Position, c->TargetPosition), set before the arrow is
+            // created along o->Angle (the 8-way Direction would aim up to 22.5 degrees aside, and eased too late).
+            FaceTowardsObject(target, immediate: true);
 
-            UpdateWeaponHolsterState(false);
             var attackAction = GetAttackAnimation();
             PlayAction((ushort)attackAction);
+
+            // Bow/crossbow attacks create a real, independent BMD projectile.
+            ArrowProjectileSpawner.SpawnNormal(this, target.NetworkId);
 
             // Play weapon swing sound based on equipped weapon type
             PlayWeaponSwingSound();
@@ -3437,7 +3540,6 @@ namespace Client.Main.Objects.Player
 
             if (IsDead) return;
             if (target.IsDead) return;
-            if (IsInSafeZone() || target.IsInSafeZone()) return;
 
             float rangeTiles = GetAttackRangeTiles();
             if (Vector2.Distance(Location, target.Location) > rangeTiles)
@@ -3449,18 +3551,19 @@ namespace Client.Main.Objects.Player
             if (IsAttackOrSkillAnimationPlaying())
                 return;
 
-            _currentPath?.Clear();
-            _currentPath = null;
-            _movementIntent = false;
+            CancelMovement();
 
             int dx = (int)(target.Location.X - Location.X);
             int dy = (int)(target.Location.Y - Location.Y);
             if (dx != 0 || dy != 0)
-                Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy);
+                Direction = DirectionExtensions.GetDirectionFromMovementDelta(dx, dy); // server direction byte only
+            // AttackCharacter: o->Angle[2] = CreateAngle2D(o->Position, c->TargetPosition), set before the arrow is
+            // created along o->Angle (the 8-way Direction would aim up to 22.5 degrees aside, and eased too late).
+            FaceTowardsObject(target, immediate: true);
 
-            UpdateWeaponHolsterState(false);
             var attackAction = GetAttackAnimation();
             PlayAction((ushort)attackAction);
+            ArrowProjectileSpawner.SpawnNormal(this, target.NetworkId);
             PlayWeaponSwingSound();
 
             byte clientDir = (byte)Direction;
@@ -3470,6 +3573,27 @@ namespace Client.Main.Objects.Player
                 target.NetworkId,
                 (byte)attackAction,
                 serverDir);
+        }
+
+        public PlayerAction GetArrowSkillAnimation(ushort skillId)
+        {
+            if (skillId is not (46 or 235))
+                return GetAttackAnimation(false);
+
+            bool useCrossbow = ArrowProjectileEffect.UsesCrossbow(this);
+            bool isFlying = World is WalkableWorldControl world &&
+                            GetCurrentMovementMode(world) == MovementMode.Fly;
+
+            if (useCrossbow)
+            {
+                return isFlying
+                    ? PlayerAction.PlayerSkillMultishotCrossbowFlying
+                    : PlayerAction.PlayerSkillMultishotCrossbowStand;
+            }
+
+            return isFlying
+                ? PlayerAction.PlayerSkillMultishotBowFlying
+                : PlayerAction.PlayerSkillMultishotBowStand;
         }
 
         public float GetAttackRangeTiles() => GetAttackRangeForAction(GetAttackAnimation(false));
@@ -3485,13 +3609,17 @@ namespace Client.Main.Objects.Player
             if (!ReferenceEquals(npc.World, world))
                 return false;
 
-            ClearPendingNpcInteraction();
+            // Returning false makes NPCObject execute the click immediately.
+            if (!CanMove)
+                return true;
 
             float distance = Vector2.Distance(Location, npc.Location);
-            if (distance <= NpcInteractionRangeTiles)
+            if (distance <= npc.InteractionRangeTiles)
+            {
+                CancelMovement();
                 return false;
+            }
 
-            _pendingNpcNetworkId = npc.NetworkId;
             QueueMoveNearNpc(npc, world);
             return true;
         }
@@ -3501,78 +3629,159 @@ namespace Client.Main.Objects.Player
             if (npc == null)
                 return;
 
-            _movementIntent = true;
+            uint requestVersion = BeginMovement();
+            _pendingNpc = npc;
             OnPlayerMoved();
 
             Vector2 start = new((int)Location.X, (int)Location.Y);
             Vector2 npcTile = new((int)npc.Location.X, (int)npc.Location.Y);
-            HashSet<Vector2> blockedTiles = world.SnapshotBlockedTiles(this, start, npcTile);
+            var cancellation = new CancellationTokenSource();
+            _npcApproachCancellation = cancellation;
+            _ = ComputeNpcApproachPathAsync(
+                start,
+                npcTile,
+                npc,
+                npc.InteractionRangeTiles,
+                world,
+                requestVersion,
+                cancellation);
+        }
 
-            _ = Task.Run(() =>
+        private async Task ComputeNpcApproachPathAsync(
+            Vector2 start,
+            Vector2 npcTile,
+            NPCObject npc,
+            float interactionRange,
+            WalkableWorldControl world,
+            uint requestVersion,
+            CancellationTokenSource cancellation)
+        {
+            CancellationToken token = cancellation.Token;
+            try
             {
-                var path = BuildNpcApproachPath(start, npcTile, world, blockedTiles);
+                List<Vector2> path = await Pathfinding.RunBoundedAsync(
+                    ct => BuildNpcApproachPath(start, npcTile, interactionRange, world, ct),
+                    token).ConfigureAwait(false);
+
+                if (token.IsCancellationRequested)
+                    return;
 
                 MuGame.ScheduleOnMainThread(() =>
                 {
-                    ApplyPathOnMainThread(path, sendToServer: true, world, start, 0);
+                    if (token.IsCancellationRequested || requestVersion != MoveRequestVersion ||
+                        !ReferenceEquals(_pendingNpc, npc) || !ReferenceEquals(World, world))
+                        return;
+
+                    if (!world.TryGetWalkerById(npc.NetworkId, out var current) || !ReferenceEquals(current, npc))
+                    {
+                        CancelMovement();
+                        return;
+                    }
+
+                    ApplyPathOnMainThread(path, sendToServer: true, world, start, requestVersion);
                 });
-            });
+            }
+            catch (OperationCanceledException)
+            {
+                // A newer NPC interaction or movement request superseded this search.
+            }
+            catch (Exception ex)
+            {
+                AppLoggerFactory?.CreateLogger<PlayerObject>()?.LogDebug(
+                    ex,
+                    "Failed to build an NPC approach path");
+                MuGame.ScheduleOnMainThread(() =>
+                    ApplyPathOnMainThread(null, sendToServer: true, world, start, requestVersion));
+            }
+            finally
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(
+                        ref _npcApproachCancellation,
+                        null,
+                        cancellation),
+                    cancellation))
+                {
+                    cancellation.Dispose();
+                }
+            }
         }
 
         private void UpdatePendingNpcInteraction(WalkableWorldControl world)
         {
-            if (_pendingNpcNetworkId == 0)
+            var npc = _pendingNpc;
+            if (npc == null)
                 return;
 
             if (IsDead)
             {
-                ClearPendingNpcInteraction();
+                CancelMovement();
                 return;
             }
 
-            if (!world.TryGetWalkerById(_pendingNpcNetworkId, out var walker) || walker is not NPCObject npc)
+            if (!world.TryGetWalkerById(npc.NetworkId, out var walker) || !ReferenceEquals(walker, npc))
             {
-                ClearPendingNpcInteraction();
+                CancelMovement();
                 return;
             }
 
             float distance = Vector2.Distance(Location, npc.Location);
             bool isMoving = IsMoving || (_currentPath?.Count ?? 0) > 0 || MovementIntent;
 
-            if (distance <= NpcInteractionRangeTiles && !isMoving)
+            if (distance <= npc.InteractionRangeTiles && !isMoving)
             {
-                ClearPendingNpcInteraction();
+                CancelMovement();
                 npc.ExecuteInteraction();
                 return;
             }
 
-            if (!isMoving && distance > NpcInteractionRangeTiles)
+            if (!isMoving && distance > npc.InteractionRangeTiles)
             {
-                ClearPendingNpcInteraction();
+                CancelMovement();
             }
         }
 
-        private void ClearPendingNpcInteraction()
+        protected override void CancelMovement()
         {
-            _pendingNpcNetworkId = 0;
+            base.CancelMovement();
+            _pendingNpc = null;
+            var previous = Interlocked.Exchange(ref _npcApproachCancellation, null);
+            if (previous == null)
+                return;
+
+            try
+            {
+                previous.Cancel();
+            }
+            finally
+            {
+                previous.Dispose();
+            }
         }
 
-        private static List<Vector2> BuildNpcApproachPath(Vector2 start, Vector2 npcTile, WalkableWorldControl world, HashSet<Vector2> blockedTiles)
+        private static List<Vector2> BuildNpcApproachPath(
+            Vector2 start,
+            Vector2 npcTile,
+            float interactionRange,
+            WalkableWorldControl world,
+            CancellationToken cancellationToken)
         {
-            var directPath = Pathfinding.FindPath(start, npcTile, world, blockedTiles);
+            if (cancellationToken.IsCancellationRequested)
+                return null;
+
+            var directPath = IsWithinMapBounds(npcTile) && world.IsWalkable(npcTile)
+                ? Pathfinding.FindPath(start, npcTile, world, cancellationToken)
+                : null;
+            if (interactionRange == 0f)
+                return directPath;
+
             if (directPath != null && directPath.Count > 0)
             {
                 TrimPathBeforeNpc(directPath, npcTile);
-                if (directPath.Count > 0)
+                if (directPath.Count > 0 && Vector2.Distance(directPath[^1], npcTile) <= interactionRange)
                     return directPath;
             }
 
-            var nearbyPath = FindPathToNearbyNpcTile(start, npcTile, world, blockedTiles);
-            if (nearbyPath != null && nearbyPath.Count > 0)
-                return nearbyPath;
-
-            var fallback = BuildDirectPathUntilBlocked(start, npcTile, world);
-            return fallback?.Count > 0 ? fallback : null;
+            return FindPathToNearbyNpcTile(start, npcTile, interactionRange, world, cancellationToken);
         }
 
         private static void TrimPathBeforeNpc(List<Vector2> path, Vector2 npcTile)
@@ -3583,25 +3792,49 @@ namespace Client.Main.Objects.Player
             }
         }
 
-        private static List<Vector2> FindPathToNearbyNpcTile(Vector2 start, Vector2 npcTile, WalkableWorldControl world, HashSet<Vector2> blockedTiles)
+        private static List<Vector2> FindPathToNearbyNpcTile(
+            Vector2 start,
+            Vector2 npcTile,
+            float interactionRange,
+            WalkableWorldControl world,
+            CancellationToken cancellationToken)
         {
-            for (int radius = 1; radius <= NpcApproachSearchRadius; radius++)
+            if (interactionRange == 1f)
             {
+                foreach (var direction in NpcAdjacentTiles)
+                {
+                    if (TryFindPathToCandidate(start, npcTile + direction, world, cancellationToken, out var path))
+                        return path;
+                }
+
+                return null;
+            }
+
+            // Interaction uses Euclidean distance. Square ring corners may lie outside its radius.
+            float rangeSquared = interactionRange * interactionRange;
+            for (int radius = 1; radius <= NpcApproachSearchRadius && radius <= interactionRange; radius++)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return null;
                 // Top/bottom edges of the square ring
                 for (int dx = -radius; dx <= radius; dx++)
                 {
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y + radius), world, blockedTiles, out var path))
+                    if (dx * dx + radius * radius > rangeSquared)
+                        continue;
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y + radius), world, cancellationToken, out var path))
                         return path;
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y - radius), world, blockedTiles, out path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + dx, npcTile.Y - radius), world, cancellationToken, out path))
                         return path;
                 }
 
                 // Left/right edges (excluding corners already checked)
                 for (int dy = -radius + 1; dy <= radius - 1; dy++)
                 {
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + radius, npcTile.Y + dy), world, blockedTiles, out var path))
+                    if (dy * dy + radius * radius > rangeSquared)
+                        continue;
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X + radius, npcTile.Y + dy), world, cancellationToken, out var path))
                         return path;
-                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X - radius, npcTile.Y + dy), world, blockedTiles, out path))
+                    if (TryFindPathToCandidate(start, new Vector2(npcTile.X - radius, npcTile.Y + dy), world, cancellationToken, out path))
                         return path;
                 }
             }
@@ -3609,9 +3842,16 @@ namespace Client.Main.Objects.Player
             return null;
         }
 
-        private static bool TryFindPathToCandidate(Vector2 start, Vector2 candidate, WalkableWorldControl world, HashSet<Vector2> blockedTiles, out List<Vector2> path)
+        private static bool TryFindPathToCandidate(
+            Vector2 start,
+            Vector2 candidate,
+            WalkableWorldControl world,
+            CancellationToken cancellationToken,
+            out List<Vector2> path)
         {
             path = null;
+            if (cancellationToken.IsCancellationRequested)
+                return false;
 
             if (!IsWithinMapBounds(candidate))
                 return false;
@@ -3619,52 +3859,24 @@ namespace Client.Main.Objects.Player
             if (!world.IsWalkable(candidate))
                 return false;
 
-            if (blockedTiles != null && blockedTiles.Contains(candidate))
-                return false;
-
-            path = Pathfinding.FindPath(start, candidate, world, blockedTiles);
+            path = Pathfinding.FindPath(start, candidate, world, cancellationToken);
             return path != null && path.Count > 0;
+        }
+
+
+        public override void Dispose()
+        {
+            UnhookInventoryEvents();
+            _weaponBlur.Dispose();
+            _lordCloth?.Dispose();
+            _lordCloth = null;
+            base.Dispose();
         }
 
         private static bool IsWithinMapBounds(Vector2 position)
         {
             return position.X >= 0 && position.X < Constants.TERRAIN_SIZE &&
                    position.Y >= 0 && position.Y < Constants.TERRAIN_SIZE;
-        }
-
-        private static List<Vector2> BuildDirectPathUntilBlocked(Vector2 start, Vector2 goal, WalkableWorldControl world)
-        {
-            List<Vector2> path = new();
-            Vector2 current = start;
-
-            while (current != goal)
-            {
-                int dx = Math.Sign(goal.X - current.X);
-                int dy = Math.Sign(goal.Y - current.Y);
-                Vector2 next = new(current.X + dx, current.Y + dy);
-
-                if (next == goal)
-                    break;
-
-                if (!IsWithinMapBounds(next) || !world.IsWalkable(next))
-                    break;
-
-                if (dx != 0 && dy != 0)
-                {
-                    Vector2 sideX = new(current.X + dx, current.Y);
-                    Vector2 sideY = new(current.X, current.Y + dy);
-                    if (!IsWithinMapBounds(sideX) || !world.IsWalkable(sideX) ||
-                        !IsWithinMapBounds(sideY) || !world.IsWalkable(sideY))
-                    {
-                        break;
-                    }
-                }
-
-                path.Add(next);
-                current = next;
-            }
-
-            return path;
         }
 
         /// <summary>
@@ -3697,50 +3909,39 @@ namespace Client.Main.Objects.Player
         private void PlayWeaponSwingSound()
         {
             var weapons = GetWeaponContext();
-            var kind = weapons.RightKind != WeaponKind.None ? weapons.RightKind : weapons.LeftKind;
-            string soundPath = kind switch
+            var left = weapons.Left;
+            var right = weapons.Right;
+            if (!IsMainWalker && !Appearance.RawData.IsEmpty)
             {
-                WeaponKind.Bow => "Sound/eBow.wav",
-                WeaponKind.Crossbow => GetCrossbowSound(),
-                WeaponKind.Spear => "Sound/eSwingLightSword.wav",
-                _ => GetRandomMeleeSwingSound() // Swords, axes, maces, etc.
-            };
-
-            Controllers.SoundController.Instance.PlayBuffer(soundPath);
-        }
-
-        /// <summary>
-        /// Determines crossbow sound (special crossbows use magic sound).
-        /// </summary>
-        private string GetCrossbowSound()
-        {
-            if (_networkManager == null)
-                return "Sound/eCrossbow.wav";
-
-            var charState = _networkManager.GetCharacterState();
-            var inventory = charState.GetInventoryItems();
-
-            if (inventory.TryGetValue(InventoryConstants.RightHandSlot, out var rightData))
-            {
-                var item = ItemDatabase.GetItemDefinition(rightData);
-                // Check for special crossbows like Bluewing Crossbow
-                if (item?.Name?.ToLowerInvariant().Contains("bluewing") == true)
-                {
-                    return "Sound/sMagic.wav";
-                }
+                if (Appearance.LeftHandItemNumber is >= 0 and not 255 and not 511)
+                    left = ItemDatabase.GetItemDefinition(Appearance.LeftHandItemGroup, Appearance.LeftHandItemNumber);
+                if (Appearance.RightHandItemNumber is >= 0 and not 255 and not 511)
+                    right = ItemDatabase.GetItemDefinition(Appearance.RightHandItemGroup, Appearance.RightHandItemNumber);
             }
 
-            return "Sound/eCrossbow.wav";
-        }
+            // Match group 4 weapon kinds before special cases, independent of translated names.
+            var ranged = left is { Group: 4, Id: not (7 or 15) } ? left : right;
+            string holds = ranged switch
+            {
+                { Group: 4, Id: >= 0 and <= 6 or 17 or >= 20 and <= 24 } => "bow",
+                { Group: 4, Id: >= 8 and <= 14 or 16 or 18 or 19 } => "crossbow",
+                _ when right is { Group: 0, Id: 10 } or { Group: 3, Id: 0 } => "saberOrSpear",
+                _ when left == null && right == null && (IsMainWalker || !Appearance.RawData.IsEmpty) => null,
+                _ when left == null && right == null && weapons.PrimaryKind == WeaponKind.Crossbow => "crossbow",
+                _ when left == null && right == null && weapons.PrimaryKind == WeaponKind.Bow => "bow",
+                _ => "other"
+            };
+            if (holds == null)
+                return;
 
-        /// <summary>
-        /// Returns random melee weapon swing sound (eSwingWeapon1.wav or eSwingWeapon2.wav).
-        /// </summary>
-        private string GetRandomMeleeSwingSound()
-        {
-            return MuGame.Random.Next(2) == 0
-                ? "Sound/eSwingWeapon1.wav"
-                : "Sound/eSwingWeapon2.wav";
+            string soundPath = PlayerSoundEvents.Pick("playerAttackSwing", holds: holds) ?? (holds switch
+            {
+                "bow" => "Sound/eBow.wav",
+                "crossbow" => "Sound/eCrossbow.wav",
+                "saberOrSpear" => "Sound/eSwingLightSword.wav",
+                _ => MuGame.Random.Next(2) == 0 ? "Sound/eSwingWeapon1.wav" : "Sound/eSwingWeapon2.wav"
+            });
+            SoundController.Instance.PlayBuffer(soundPath);
         }
 
         private static float GetAttackRangeForAction(PlayerAction a) => a switch
@@ -3840,55 +4041,17 @@ namespace Client.Main.Objects.Player
                 return;
             }
 
-            bool helmNeedsBaseHead = HelmModelRules.RequiresBaseHead(_helmModelPath, Helm?.Model) || !HelmetModelHasFace(Helm);
+            bool helmNeedsBaseHead = HelmModelRules.RequiresBaseHead(_helmModelPath, Helm?.Model);
 
             if (helmNeedsBaseHead)
             {
-                PlayerClass mapped = MapNetworkClassToModelClass(_characterClass);
-                string defaultHeadPath = $"Player/HelmClass{(int)mapped:D2}.bmd";
-                if (HelmMask.Model == null || !string.Equals(_helmMaskModelPath, defaultHeadPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    await ResetBodyPartToClassDefaultAsync(HelmMask, "HelmClass");
-                }
-                else
-                {
-                    ClearItemProperties(HelmMask);
-                }
+                await ResetBodyPartToClassDefaultAsync(HelmMask, "HelmClass");
                 HelmMask.Hidden = false;
             }
             else
             {
                 HideHelmMask();
             }
-        }
-
-        private static readonly HashSet<string> HelmModelsRequiringBaseHead = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "HelmMale01",
-            "HelmMale03",
-            "HelmElf01",
-            "HelmElf02",
-            "HelmElf03",
-            "HelmElf04"
-        };
-
-        private static bool HelmetModelHasFace(ModelObject helmObject)
-        {
-            var model = helmObject?.Model;
-            if (model?.Meshes == null)
-                return false;
-
-            if (model.Meshes.Length < 2)
-                return false;
-
-            for (int i = 1; i < model.Meshes.Length; i++)
-            {
-                var mesh = model.Meshes[i];
-                if ((mesh?.Vertices?.Length ?? 0) > 0 && (mesh?.Triangles?.Length ?? 0) > 0)
-                    return true;
-            }
-
-            return false;
         }
 
         private void HideHelmMask()
@@ -3898,8 +4061,6 @@ namespace Client.Main.Objects.Player
 
             HelmMask.Hidden = true;
             HelmMask.Model = null;
-            HelmMask.ModelPath = null;
-            _helmMaskModelPath = null;
             ClearItemProperties(HelmMask);
         }
 
@@ -3929,70 +4090,105 @@ namespace Client.Main.Objects.Player
         public void OnPlayerMoved() => PlayerMoved?.Invoke(this, EventArgs.Empty);
         public void OnPlayerTookDamage() => PlayerTookDamage?.Invoke(this, EventArgs.Empty);
 
-        private const float NameplateHeadClearanceZ = 48f;
-        private const float NameplateFallbackClearanceZ = 14f;
-
         public override void DrawAfter(GameTime gameTime)
         {
             base.DrawAfter(gameTime);
             if (Visible)
-                _weaponBlur.Draw();
-            DrawNameplate();
-        }
-
-        public override void Dispose()
-        {
-            _weaponBlur.Dispose();
-            base.Dispose();
-        }
-
-        public override void DrawHoverName()
-        {
-            // Player nameplates are drawn persistently in GameScene; skip duplicate hover rendering there.
-            if (MuGame.Instance?.ActiveScene is GameScene)
-                return;
-
-            base.DrawHoverName();
-        }
-
-        private void DrawNameplate()
-        {
-            if (Hidden || !Visible || IsDead || MuGame.Instance?.ActiveScene is not GameScene)
-                return;
-
-            var font = GraphicsManager.Instance.Font;
-            if (font == null)
-                return;
-
-            string name = DisplayName;
-            if (string.IsNullOrWhiteSpace(name))
-                return;
-
-            if (!OverheadNameplateRenderer.TryProjectHead(
-                    this,
-                    _headBoneIndex,
-                    NameplateHeadClearanceZ,
-                    NameplateFallbackClearanceZ,
-                    out var screen))
-                return;
-
-            float? hp = null;
-            var partyManager = MuGame.Network?.GetPartyManager();
-            if (partyManager != null && partyManager.IsPartyActive() && partyManager.IsMember(NetworkId))
             {
-                hp = partyManager.GetHealthPercentage(NetworkId);
+                _weaponBlur.Draw();
+                if (CurrentAction is PlayerAction.PlayerSkillAttUpOurforces or PlayerAction.PlayerSkillHpUpOurforces &&
+                    IsRageFighterClass(CharacterClass) && !IsCloaked)
+                    DrawFighterBuffFlash(this);
+                if (_lordCloth != null && !IsCloaked && TotalAlpha > 0.001f && GetBoneTransforms() is { Length: > 20 })
+                    _lordCloth.Draw(GraphicsDevice, TotalAlpha);
             }
+            DrawPartyHealthBar();
+        }
 
-            OverheadNameplateRenderer.EnqueueOrDrawNameplate(
-                GraphicsManager.Instance.Sprite,
-                font,
-                screen,
-                name,
-                hp,
-                Constants.RENDER_SCALE,
-                OverheadNameplateRenderer.PlayerBackgroundColor,
-                OverheadNameplateRenderer.PlayerBorderColor,
-                OverheadNameplateRenderer.PlayerTextColor);
+        private void DrawPartyHealthBar()
+        {
+            var partyManager = MuGame.Network?.GetPartyManager();
+            if (partyManager == null || !partyManager.IsPartyActive())
+                return;
+
+            if (!partyManager.IsMember(NetworkId))
+                return;
+
+            float hpPercent = partyManager.GetHealthPercentage(NetworkId);
+
+            Vector3 anchor = new(
+                (BoundingBoxWorld.Min.X + BoundingBoxWorld.Max.X) * 0.5f,
+                (BoundingBoxWorld.Min.Y + BoundingBoxWorld.Max.Y) * 0.5f,
+                BoundingBoxWorld.Max.Z + 20f);
+
+            Vector3 screen = GraphicsDevice.Viewport.Project(
+                anchor,
+                Camera.Instance.Projection,
+                Camera.Instance.View,
+                Matrix.Identity);
+
+            // Projected coordinates are already in the correct space
+
+            if (screen.Z < 0f || screen.Z > 1f)
+                return;
+
+            const float baseWidth = 50f;
+            const float baseHeight = 5f;
+            const float baseOffsetY = 2f;
+            const float basePadding = 1f;
+
+            // Keep the on-screen size stable when render scale changes (supersampling/undersampling)
+            float pixelScale = MathF.Max(Constants.RENDER_SCALE, 0.1f);
+            int width = Math.Max(1, (int)MathF.Round(baseWidth * pixelScale));
+            int height = Math.Max(1, (int)MathF.Round(baseHeight * pixelScale));
+            int verticalOffset = Math.Max(1, (int)MathF.Round(baseOffsetY * pixelScale));
+            int padding = Math.Max(1, (int)MathF.Round(basePadding * pixelScale));
+            int outline = padding;
+
+            Rectangle bgRect = new(
+                (int)MathF.Round(screen.X) - width / 2,
+                (int)MathF.Round(screen.Y) - height - verticalOffset,
+                width,
+                height);
+
+            int innerWidth = Math.Max(0, width - padding * 2);
+            int innerHeight = Math.Max(1, height - padding * 2);
+            float hpFill = Math.Clamp(hpPercent, 0f, 1f);
+
+            Rectangle fillRect = new(
+                bgRect.X + padding,
+                bgRect.Y + padding,
+                Math.Max(0, (int)MathF.Round(innerWidth * hpFill)),
+                innerHeight);
+
+            float segmentWidth = innerWidth / 8f;
+
+            var sb = GraphicsManager.Instance.Sprite;
+            var pixel = GraphicsManager.Instance.Pixel;
+            using (new SpriteBatchScope(
+                       sb,
+                       SpriteSortMode.Deferred,
+                       BlendState.NonPremultiplied,
+                       SamplerState.PointClamp,
+                       DepthStencilState.None))
+            {
+                sb.Draw(pixel, bgRect, Color.Black * 0.6f);
+                sb.Draw(pixel, fillRect, Color.Red);
+                for (int i = 1; i < 8; i++)
+                {
+                    int x = bgRect.X + padding + (int)MathF.Round(segmentWidth * i);
+                    sb.Draw(pixel,
+                            new Rectangle(x, bgRect.Y + padding, outline, innerHeight),
+                            Color.Black * 0.4f);
+                }
+                sb.Draw(pixel,
+                        new Rectangle(
+                            bgRect.X - outline,
+                            bgRect.Y - outline,
+                            bgRect.Width + outline * 2,
+                            bgRect.Height + outline * 2),
+                        Color.White * 0.3f);
+            }
         }
 
         protected override void OnLocationChanged(Vector2 oldLocation, Vector2 newLocation)
@@ -4042,52 +4238,29 @@ namespace Client.Main.Objects.Player
 
             _footstepTimer = 0f;
 
+            // PlayWalkSound in SourceMain5.2 uses the first terrain mapping layer,
+            // not the visually dominant texture, and only plays for the hero.
+            int tile = world.Terrain.GetHeroTile(Position.X, Position.Y);
+            ushort mapId = world.MapId;
+            bool safeZone = world.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y).HasFlag(TWFlags.SafeZone);
             string soundPath;
-            if (mode == MovementMode.Swim)
-            {
+            if (mapId == 2 && tile is >= 0 and < 10 and not 3)
+                soundPath = "Sound/pWalk(Snow).wav";
+            else if ((mapId == 0 || mapId == 3) && tile == 0)
+                soundPath = "Sound/pWalk(Grass).wav";
+            else if ((mapId == 7 || (mapId >= 24 && mapId <= 29) || mapId == 36 || mapId == 67) && !safeZone)
                 soundPath = "Sound/pSwim.wav";
-            }
+            else if (mapId == 57 || mapId == 58 || mapId == 62 || mapId == 65)
+                soundPath = "Sound/pWalk(Snow).wav";
             else
-            {
-                byte tex = world.Terrain.GetBaseTextureIndexAt((int)Location.X, (int)Location.Y);
-                if (world.Name == "Devias")
-                {
-                    if (tex == 0 || tex == 1)
-                        soundPath = "Sound/pWalk(Snow).wav";
-                    else if (tex == 4)
-                        soundPath = "Sound/pWalk(Soil).wav";
-                    else
-                        soundPath = "Sound/pWalk(Soil).wav";
-                }
-                else
-                {
-                    if (tex == 0 || tex == 1)
-                        soundPath = "Sound/pWalk(Grass).wav";
-                    else if (tex == 4)
-                        soundPath = "Sound/pWalk(Snow).wav";
-                    else
-                        soundPath = "Sound/pWalk(Soil).wav";
-                }
+                soundPath = "Sound/pWalk(Soil).wav";
 
-            }
+            if (IsMainWalker)
+                SoundController.Instance.PlayBufferWithAttenuation(
+                    PlayerSoundEvents.Pick("heroFootstep", mapId, tile, safeZone) ?? soundPath, Position, world.Walker.Position);
 
-            bool safeZone = world.Terrain?.RequestTerrainFlag((int)Location.X, (int)Location.Y).HasFlag(Client.Data.ATT.TWFlags.SafeZone) == true;
-            byte tile = world.Terrain?.GetBaseTextureIndexAt((int)Location.X, (int)Location.Y) ?? 0;
-            string eventSound = PlayerSoundEvents.Pick("heroFootstep", world.MapId, tile, safeZone);
-            SoundController.Instance.PlayBufferWithAttenuation(eventSound ?? soundPath, Position, world.Walker.Position);
-
-            EmitFootstepDust(soundPath);
-        }
-
-        private Objects.Effects.PlayerFootstepDustEffect _footstepDust;
-        private bool _footstepDustLoading;
-
-        private void EmitFootstepDust(string soundPath)
-        {
-            if (Hidden || !Visible || World == null)
-                return;
-
-            _footstepDust ??= new Objects.Effects.PlayerFootstepDustEffect();
+            // Goal directive E: soft terrain-tinted dust puff under the feet
+            _footstepDust ??= new PlayerFootstepDustEffect();
             if (_footstepDust.Status != GameControlStatus.Ready && !_footstepDustLoading)
             {
                 _footstepDustLoading = true;
@@ -4095,11 +4268,11 @@ namespace Client.Main.Objects.Player
                 _ = _footstepDust.LoadContent();
             }
 
-            var tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Soil;
+            var tone = Effects.PlayerFootstepDustEffect.DustTone.Soil;
             if (soundPath == "Sound/pWalk(Grass).wav")
-                tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Grass;
+                tone = Effects.PlayerFootstepDustEffect.DustTone.Grass;
             else if (soundPath == "Sound/pWalk(Snow).wav")
-                tone = Objects.Effects.PlayerFootstepDustEffect.DustTone.Snow;
+                tone = Effects.PlayerFootstepDustEffect.DustTone.Snow;
 
             _footstepDust.EmitFootstep(Position, tone);
         }
@@ -4307,17 +4480,35 @@ namespace Client.Main.Objects.Player
         {
             if (part != null && !string.IsNullOrEmpty(modelPath))
             {
-                var loaded = await BMDLoader.Instance.Prepare(modelPath);
-                if (loaded == null)
+                string originalModelPath = modelPath;
+                if (part == Helm && IsDarkLordClass(CharacterClass))
                 {
-                    _logger?.LogWarning("[PlayerObject] Failed to load model {Path} for {Part}", modelPath, part.GetType().Name);
-                    SetCachedPartModelPath(part, null);
-                    part.Model = null;
-                    return;
+                    modelPath = HelmModelRules.GetDarkLordMaskModelPath(modelPath) ?? modelPath;
                 }
 
-                SetCachedPartModelPath(part, modelPath);
-                part.Model = loaded;
+                if (part == Helm)
+                {
+                    _helmModelPath = modelPath;
+                    Helm.ModelPath = modelPath;
+                }
+                else if (part == HelmMask)
+                {
+                    HelmMask.ModelPath = modelPath;
+                }
+                part.Model = await BMDLoader.Instance.Prepare(modelPath);
+                if (part == Helm && part.Model == null &&
+                    !string.Equals(modelPath, originalModelPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    modelPath = originalModelPath;
+                    _helmModelPath = modelPath;
+                    Helm.ModelPath = modelPath;
+                    part.Model = await BMDLoader.Instance.Prepare(modelPath);
+                }
+
+                if (part.Model == null)
+                {
+                    _logger?.LogWarning("[PlayerObject] Failed to load model {Path} for {Part}", modelPath, part.GetType().Name);
+                }
             }
         }
 
@@ -4326,25 +4517,19 @@ namespace Client.Main.Objects.Player
             if (part == null || itemData == null) return;
 
             var itemDetails = ItemDatabase.ParseItemDetails(itemData);
-            ApplyItemMaterialProperties(part, itemDetails.Level, itemDetails.IsExcellent, itemDetails.IsAncient);
-        }
-
-        private static void ApplyItemMaterialProperties(ModelObject part, int level, bool isExcellent, bool isAncient)
-        {
-            if (part == null) return;
-
-            bool changed = part.ItemLevel != level ||
-                           part.IsExcellentItem != isExcellent ||
-                           part.IsAncientItem != isAncient;
-
-            part.ItemLevel = level;
-            part.IsExcellentItem = isExcellent;
-            part.IsAncientItem = isAncient;
-
-            if (changed)
+            part.ItemLevel = itemDetails.Level;
+            if (ItemDatabase.TryGetItemGroupAndNumber(itemData, out byte itemGroup, out short itemNumber))
             {
-                part.InvalidateBuffers();
+                part.MaterialItemGroup = itemGroup;
+                part.MaterialItemIndex = itemNumber;
             }
+            else
+            {
+                part.MaterialItemGroup = -1;
+                part.MaterialItemIndex = -1;
+            }
+            part.IsExcellentItem = itemDetails.IsExcellent;
+            part.IsAncientItem = itemDetails.IsAncient;
         }
 
         /// <summary>
@@ -4355,9 +4540,13 @@ namespace Client.Main.Objects.Player
             if (equipmentData == null)
             {
                 // Item is being unequipped
+                AncientSetCompleteFromEquipment = false;
                 await UnequipSlotAsync(itemSlot);
                 return;
             }
+
+            // ExtendState: the equipment change packets carry the "set complete" flag.
+            AncientSetCompleteFromEquipment = equipmentData.IsAncientSetComplete;
 
             _logger?.LogDebug($"[PlayerObject] UpdateEquipmentSlotAsync: slot={itemSlot}, data group={equipmentData?.ItemGroup}, data number={equipmentData?.ItemNumber}");
 
@@ -4367,10 +4556,20 @@ namespace Client.Main.Objects.Player
                 {
                     case InventoryConstants.LeftHandSlot: // 0 - Left Hand (Weapon)
                         await UpdateWeaponSlotAsync(Weapon1, equipmentData, 33);
+                        _darkRavenWeaponEquipped = IsDarkRavenItem(
+                                equipmentData.ItemGroup,
+                                (short)equipmentData.ItemNumber) ||
+                            IsDarkRavenWeapon(Weapon2);
+                        await RefreshEquippedHelperAsync();
                         break;
 
                     case InventoryConstants.RightHandSlot: // 1 - Right Hand (Shield/Weapon)
                         await UpdateWeaponSlotAsync(Weapon2, equipmentData, 42);
+                        _darkRavenWeaponEquipped = IsDarkRavenWeapon(Weapon1) ||
+                            IsDarkRavenItem(
+                                equipmentData.ItemGroup,
+                                (short)equipmentData.ItemNumber);
+                        await RefreshEquippedHelperAsync();
                         break;
 
                     case InventoryConstants.HelmSlot: // 2 - Helm
@@ -4400,9 +4599,8 @@ namespace Client.Main.Objects.Player
                         await UpdateWingsSlotAsync(equipmentData);
                         break;
 
-                    case InventoryConstants.PetSlot: // 8 - Pet
-                        // Pet handling would go here
-                        _logger?.LogDebug("Pet slot update not implemented yet for slot {Slot}", itemSlot);
+                    case InventoryConstants.PetSlot: // 8 - Helper
+                        await UpdateHelperSlotAsync(equipmentData);
                         break;
 
                     default:
@@ -4425,17 +4623,17 @@ namespace Client.Main.Objects.Player
                 case InventoryConstants.LeftHandSlot:
                     Weapon1.Model = null;
                     Weapon1.TexturePath = null;
-                    Weapon1.ItemGroup = 0;
-                    SetCachedPartModelPath(Weapon1, null);
                     ClearItemProperties(Weapon1);
+                    _darkRavenWeaponEquipped = IsDarkRavenWeapon(Weapon2);
+                    await RefreshEquippedHelperAsync();
                     break;
 
                 case InventoryConstants.RightHandSlot:
                     Weapon2.Model = null;
                     Weapon2.TexturePath = null;
-                    Weapon2.ItemGroup = 0;
-                    SetCachedPartModelPath(Weapon2, null);
                     ClearItemProperties(Weapon2);
+                    _darkRavenWeaponEquipped = IsDarkRavenWeapon(Weapon1);
+                    await RefreshEquippedHelperAsync();
                     break;
 
                 case InventoryConstants.HelmSlot:
@@ -4466,9 +4664,12 @@ namespace Client.Main.Objects.Player
                     break;
 
                 case InventoryConstants.WingsSlot:
-                    EquippedWings.Hidden = true;
-                    EquippedWings.Type = 0;
-                    EquippedWings.ItemIndex = -1;
+                    HideEquippedWings();
+                    break;
+
+                case InventoryConstants.PetSlot:
+                    _equippedHelperSlotKind = FlyingHelperKind.None;
+                    await RefreshEquippedHelperAsync();
                     break;
 
                 default:
@@ -4483,16 +4684,7 @@ namespace Client.Main.Objects.Player
             var itemDef = ItemDatabase.GetItemDefinition(equipmentData.ItemGroup, (short)equipmentData.ItemNumber);
             if (itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath))
             {
-                string targetPath = itemDef.TexturePath;
-                if (weapon.Model == null || !string.Equals(GetCachedPartModelPath(weapon), targetPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    var loaded = await BMDLoader.Instance.Prepare(targetPath);
-                    weapon.Model = loaded;
-                    SetCachedPartModelPath(weapon, loaded != null ? targetPath : null);
-                }
-
-                weapon.TexturePath = targetPath;
-                weapon.ItemGroup = equipmentData.ItemGroup;
+                weapon.Model = await BMDLoader.Instance.Prepare(itemDef.TexturePath);
                 weapon.LinkParentAnimation = false;
                 SetItemPropertiesFromEquipmentData(weapon, equipmentData);
                 RefreshWeaponAttachment(weapon, isLeftHand);
@@ -4500,9 +4692,6 @@ namespace Client.Main.Objects.Player
             else
             {
                 weapon.Model = null;
-                weapon.TexturePath = null;
-                weapon.ItemGroup = 0;
-                SetCachedPartModelPath(weapon, null);
                 ClearItemProperties(weapon);
             }
         }
@@ -4512,11 +4701,11 @@ namespace Client.Main.Objects.Player
             var itemDef = ItemDatabase.GetItemDefinition(itemGroup, (short)itemNumber);
             if (itemDef != null && !string.IsNullOrEmpty(itemDef.TexturePath))
             {
-                string targetPath = await ResolveArmorModelPathAsync(itemDef.TexturePath);
-                if (armorPart.Model == null || !string.Equals(GetCachedPartModelPath(armorPart), targetPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    await LoadPartAsync(armorPart, targetPath);
-                }
+                string playerTexturePath = itemDef.TexturePath.Replace("Item/", "Player/");
+
+                // Clear old model first
+                armorPart.Model = null;
+                await LoadPartAsync(armorPart, playerTexturePath);
                 SetItemPropertiesFromEquipmentData(armorPart, equipmentData);
             }
             else
@@ -4536,37 +4725,186 @@ namespace Client.Main.Objects.Player
             }
         }
 
+        private void ShowEquippedWings(short wingItemIndex)
+        {
+            if (EquippedWings == null)
+                return;
+
+            EquippedWings.LinkParentAnimation = false;
+            EquippedWings.Hidden = false;
+            EquippedWings.ItemIndex = wingItemIndex;
+        }
+
+        private void HideEquippedWings()
+        {
+            if (EquippedWings == null)
+                return;
+
+            EquippedWings.Hidden = true;
+            EquippedWings.ItemIndex = -1;
+        }
+
         private Task UpdateWingsSlotAsync(EquipmentSlotData equipmentData)
         {
             if (equipmentData.ItemGroup == 12)
             {
-                EquippedWings.Hidden = false;
-                EquippedWings.Type = 0;
-                EquippedWings.ItemIndex = (short)equipmentData.ItemNumber;
-                EquippedWings.LinkParentAnimation = false;
+                ShowEquippedWings((short)equipmentData.ItemNumber);
             }
             else
             {
-                EquippedWings.Hidden = true;
-                EquippedWings.Type = 0;
-                EquippedWings.ItemIndex = -1;
+                HideEquippedWings();
             }
 
             return Task.CompletedTask;
         }
 
+        internal async Task RestoreEquippedHelperAfterWorldChangeAsync()
+        {
+            FlyingHelperKind helperKind = FlyingHelperKind.None;
+            var characterState = MuGame.Network?.GetCharacterState();
+            var inventory = characterState?.GetInventoryItems();
+
+            if (inventory != null &&
+                inventory.TryGetValue(InventoryConstants.PetSlot, out byte[] itemData) &&
+                ItemDatabase.TryGetItemGroupAndNumber(itemData, out byte itemGroup, out short itemNumber))
+            {
+                helperKind = MapFlyingHelper(itemGroup, itemNumber);
+            }
+            else if (Appearance.TryGetHelperItem(out byte appearanceGroup, out short appearanceNumber))
+            {
+                helperKind = MapFlyingHelper(appearanceGroup, appearanceNumber);
+            }
+
+            _equippedHelperSlotKind = helperKind;
+            _darkRavenWeaponEquipped = inventory != null
+                ? ContainsDarkRavenWeapon(inventory)
+                : IsDarkRavenItem(Appearance.LeftHandItemGroup, Appearance.LeftHandItemNumber) ||
+                  IsDarkRavenItem(Appearance.RightHandItemGroup, Appearance.RightHandItemNumber);
+
+            FlyingHelperKind resolvedKind = _equippedHelperSlotKind != FlyingHelperKind.None
+                ? _equippedHelperSlotKind
+                : _darkRavenWeaponEquipped
+                    ? FlyingHelperKind.DarkRaven
+                    : FlyingHelperKind.None;
+
+            if (IsMainWalker)
+            {
+                _networkManager?.GetCharacterState().SetDarkRavenEquipped(
+                    resolvedKind == FlyingHelperKind.DarkRaven);
+            }
+            await EquippedHelper.RestoreAfterWorldChangeAsync(resolvedKind);
+        }
+
+        private async Task UpdateHelperFromInventoryAsync(IReadOnlyDictionary<byte, byte[]> inventory)
+        {
+            _equippedHelperSlotKind = FlyingHelperKind.None;
+            if (inventory.TryGetValue(InventoryConstants.PetSlot, out byte[] itemData) &&
+                ItemDatabase.TryGetItemGroupAndNumber(itemData, out byte itemGroup, out short itemNumber))
+            {
+                _equippedHelperSlotKind = MapFlyingHelper(itemGroup, itemNumber);
+            }
+
+            _darkRavenWeaponEquipped = ContainsDarkRavenWeapon(inventory);
+            await RefreshEquippedHelperAsync();
+        }
+
+        private Task UpdateHelperFromAppearanceAsync()
+        {
+            _equippedHelperSlotKind = Appearance.TryGetHelperItem(
+                out byte itemGroup,
+                out short itemNumber)
+                ? MapFlyingHelper(itemGroup, itemNumber)
+                : FlyingHelperKind.None;
+
+            _darkRavenWeaponEquipped = IsDarkRavenItem(
+                    Appearance.LeftHandItemGroup,
+                    Appearance.LeftHandItemNumber) ||
+                IsDarkRavenItem(
+                    Appearance.RightHandItemGroup,
+                    Appearance.RightHandItemNumber);
+
+            return RefreshEquippedHelperAsync();
+        }
+
+        private Task RefreshEquippedHelperAsync()
+        {
+            FlyingHelperKind resolvedKind = _equippedHelperSlotKind != FlyingHelperKind.None
+                ? _equippedHelperSlotKind
+                : _darkRavenWeaponEquipped
+                    ? FlyingHelperKind.DarkRaven
+                    : FlyingHelperKind.None;
+
+            if (IsMainWalker)
+            {
+                _networkManager?.GetCharacterState().SetDarkRavenEquipped(
+                    resolvedKind == FlyingHelperKind.DarkRaven);
+            }
+
+            return EquippedHelper.SetKindAsync(resolvedKind);
+        }
+
+        private Task UpdateHelperSlotAsync(EquipmentSlotData equipmentData)
+        {
+            _equippedHelperSlotKind = MapFlyingHelper(
+                equipmentData.ItemGroup,
+                (short)equipmentData.ItemNumber);
+            return RefreshEquippedHelperAsync();
+        }
+
+        private static bool ContainsDarkRavenWeapon(IReadOnlyDictionary<byte, byte[]> inventory)
+        {
+            return IsDarkRavenInventoryItem(inventory, InventoryConstants.LeftHandSlot) ||
+                   IsDarkRavenInventoryItem(inventory, InventoryConstants.RightHandSlot);
+        }
+
+        private static bool IsDarkRavenInventoryItem(
+            IReadOnlyDictionary<byte, byte[]> inventory,
+            byte slot)
+        {
+            return inventory.TryGetValue(slot, out byte[] itemData) &&
+                   ItemDatabase.TryGetItemGroupAndNumber(itemData, out byte itemGroup, out short itemNumber) &&
+                   IsDarkRavenItem(itemGroup, itemNumber);
+        }
+
+        private static bool IsDarkRavenItem(byte itemGroup, short itemNumber) =>
+            itemGroup == 13 && itemNumber == 5;
+
+        private static bool IsDarkRavenWeapon(WeaponObject weapon) =>
+            weapon.MaterialItemGroup == 13 && weapon.MaterialItemIndex == 5;
+
+        private static FlyingHelperKind MapFlyingHelper(byte itemGroup, short itemNumber)
+        {
+            if (itemGroup != 13)
+                return FlyingHelperKind.None;
+
+            return itemNumber switch
+            {
+                0 => FlyingHelperKind.GuardianAngel,
+                1 => FlyingHelperKind.Imp,
+                5 => FlyingHelperKind.DarkRaven,
+                _ => FlyingHelperKind.None
+            };
+        }
+
         private void SetItemPropertiesFromEquipmentData(ModelObject part, EquipmentSlotData equipmentData)
         {
-            ApplyItemMaterialProperties(
-                part,
-                equipmentData.ItemLevel,
-                equipmentData.ExcellentFlags > 0,
-                equipmentData.AncientDiscriminator > 0);
+            part.ItemLevel = equipmentData.ItemLevel;
+            part.MaterialItemGroup = equipmentData.ItemGroup;
+            part.MaterialItemIndex = equipmentData.ItemNumber;
+            part.IsExcellentItem = (equipmentData.ExcellentFlags & 0x3F) > 0; // SourceMain: ExcellentFlags & 63
+            part.IsAncientItem = equipmentData.AncientDiscriminator > 0;
         }
 
         private void ClearItemProperties(ModelObject part)
         {
-            ApplyItemMaterialProperties(part, 0, false, false);
+            part.ItemLevel = 0;
+            part.MaterialItemGroup = -1;
+            part.MaterialItemIndex = -1;
+            part.IsExcellentItem = false;
+            part.IsAncientItem = false;
+
+            // Force shader to update by invalidating buffers
+            part.InvalidateBuffers();
         }
 
         public void PlayEmoteAnimation(PlayerAction emoteAction)

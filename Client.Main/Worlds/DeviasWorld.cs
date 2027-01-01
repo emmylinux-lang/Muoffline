@@ -1,6 +1,9 @@
 using Client.Main.Configuration;
+using Client.Data.ATT;
+using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
+using Client.Main.Objects;
 using Client.Main.Objects.Worlds.Devias;
 using Microsoft.Xna.Framework;
 using System.Threading.Tasks;
@@ -10,7 +13,8 @@ namespace Client.Main.Worlds
     [WorldInfo(2, "Devias")]
     public class DeviasWorld : WalkableWorldControl
     {
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        // Gameplay colour grade / atmosphere (World Glow, height fog).
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 0.920f, 1.000f);
             glow.Saturation = 0.98f;
@@ -20,9 +24,11 @@ namespace Client.Main.Worlds
         }
 
         public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
-            new(new Microsoft.Xna.Framework.Vector3(0.750f, 0.800f, 0.880f), 0.40f);
+            new(new Microsoft.Xna.Framework.Vector3(0.750f, 0.800f, 0.880f), 0.4f);
 
         private DeviasSnowAmbientEffect _snowEffect;
+        private bool _insideBuilding;
+        private bool _churchMusic;
         public DeviasWorld() : base(worldIndex: 3)
         {
             BackgroundMusicPath = "Music/Devias.mp3";
@@ -68,17 +74,10 @@ namespace Client.Main.Worlds
             Walker.MoveTargetPosition = Walker.TargetPosition;
             Walker.Position = Walker.TargetPosition;
 
-            Terrain.ConfigureGrass(brightness: 1.0f, textureIndices: new byte[] { 1 });
+            Terrain.ConfigureGrass();
             Terrain.ConfigureDeviasSnow(MuGame.AppSettings?.Environment?.DeviasGroundSnow ?? new DeviasGroundSnowSettings());
 
             base.AfterLoad();
-        }
-
-        public override void Update(GameTime gameTime)
-        {
-            base.Update(gameTime);
-            if (Status == Models.GameControlStatus.Ready)
-                Terrain.UpdateDeviasSnow(gameTime, this);
         }
 
         protected override void CreateMapTileObjects()
@@ -91,8 +90,17 @@ namespace Client.Main.Worlds
             MapTileObjects[19] = typeof(AuroraObject);
             MapTileObjects[20] = typeof(SteelDoorObject);
 
+            MapTileObjects[30] = typeof(DeviasObject);
+            MapTileObjects[66] = typeof(DeviasObject);
+            MapTileObjects[54] = typeof(DeviasObject);
+            MapTileObjects[56] = typeof(DeviasObject);
+            MapTileObjects[92] = typeof(DeviasObject);
+            MapTileObjects[93] = typeof(DeviasObject);
+            MapTileObjects[100] = typeof(DeviasObject);
+
             MapTileObjects[65] = typeof(SteelDoorObject);
-            MapTileObjects[67] = typeof(SteelDoorObject);
+            MapTileObjects[67] = typeof(MapTileObject);
+            MapTileObjects[68] = typeof(MapTileObject);
 
             MapTileObjects[86] = typeof(SteelDoorObject); // Sliding doors
 
@@ -112,6 +120,43 @@ namespace Client.Main.Worlds
 
             MapTileObjects[98] = typeof(HouseWallObject); // Roof
             MapTileObjects[99] = typeof(HouseWallObject); // Roof
+        }
+
+        public override void Update(GameTime time)
+        {
+            base.Update(time);
+            if (Status == Models.GameControlStatus.Ready)
+            {
+                // A world being replaced (map change) leaves the audio to the new one.
+                if (Visible && !AudioSuppressed)
+                {
+                    bool insideBuilding = HeroTile == 3 || HeroTile >= 10;
+                    if (_insideBuilding != insideBuilding)
+                    {
+                        _insideBuilding = insideBuilding;
+                        if (insideBuilding)
+                            SoundController.Instance.StopAmbientSound();
+                        else
+                            SoundController.Instance.PlayAmbientSound(AmbientSoundPath);
+                    }
+
+                    if (Walker != null)
+                    {
+                        int x = (int)Walker.Location.X;
+                        int y = (int)Walker.Location.Y;
+                        if (Terrain.RequestTerrainFlag(x, y).HasFlag(TWFlags.SafeZone))
+                        {
+                            bool churchMusic = x >= 205 && x <= 214 && y >= 13 && y <= 31;
+                            if (_churchMusic != churchMusic)
+                            {
+                                _churchMusic = churchMusic;
+                                SoundController.Instance.PlayBackgroundMusic(churchMusic ? "Music/Church.mp3" : BackgroundMusicPath);
+                            }
+                        }
+                    }
+                }
+                Terrain.UpdateDeviasSnow(time, this);
+            }
         }
 
         public override void Dispose()

@@ -1,617 +1,612 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Client.Main.Content;
+using Client.Data.ATT;
 using Client.Main.Controllers;
+using Client.Main.Controls;
+using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Common;
+using Client.Main.Controls.UI.Game.Common;
+using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Controls.UI.Ornate;
+using Client.Main.Core.Client;
 using Client.Main.Core.Utilities;
 using Client.Main.Helpers;
 using Client.Main.Models;
+using Client.Main.Objects;
 using Client.Main.Objects.Player;
 using Client.Main.Scenes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using Microsoft.Xna.Framework.Input.Touch;
 
 namespace Client.Main.Controls.UI.Game
 {
-    public class MiniMapControl : UIControl, IUiTexturePreloadable
+    public sealed class MiniMapControl : UIControl
     {
-        // --- Constants (Adjust as needed) ---
-        private const int MAP_DISPLAY_SIZE = 200; // On-screen size of the map view (desktop popup)
-        private const float MAP_ROTATION_DEGREES = 0f; // C++ uses 45, set to 0 for simpler start
-        private const float PLAYER_ICON_ROTATION_OFFSET_DEGREES = -90f; // Adjust if player icon faces wrong way
-        private const float ZOOM_STEP = 1200f;
-        private const float ZOOM_STEP_FACTOR = 1.38f;
-        private const float MIN_ZOOM = 2000f;
-        private const float MAX_ZOOM = 25600f;
-        private const float DEFAULT_DESKTOP_ZOOM = 2500f;
-        private const float DEFAULT_MOBILE_ZOOM = 8000f;
-        private const int TOOLTIP_HOVER_RADIUS_SQ = 10 * 10; // Squared radius for tooltip hover
-
-        // --- Mobile Docked Geometry (computed dynamically at 8% screen width inside safe area) ---
-        public const int MOBILE_FRAME_BORDER = 3;
-        public const int MOBILE_HEADER_GAP = 2;
-        public const int MOBILE_ZOOM_GAP = 2;
-        public const int MOBILE_MARGIN_TOP = 8;
-        public const int MOBILE_MARGIN_RIGHT = 10;
-
-        private const float MOBILE_HEADER_TEXT_SCALE_REF = 0.62f;
-        private const int MOBILE_HEADER_PAD_X = 6;
-        private const int MOBILE_TRIANGLE_GAP = 6;
-
-        public readonly struct MobileDockedLayout
+        private enum ProceduralMarkerKind : byte
         {
-            public readonly Rectangle Bounds;
-            public readonly Rectangle HeaderRect;
-            public readonly Rectangle MapRect;
-            public readonly Rectangle ZoomOutRect;
-            public readonly Rectangle ZoomInRect;
-            public readonly int FrameBorder;
-            public readonly int HeaderHeight;
-
-            public MobileDockedLayout(
-                Rectangle bounds,
-                Rectangle headerRect,
-                Rectangle mapRect,
-                Rectangle zoomOutRect,
-                Rectangle zoomInRect,
-                int frameBorder,
-                int headerHeight)
-            {
-                Bounds = bounds;
-                HeaderRect = headerRect;
-                MapRect = mapRect;
-                ZoomOutRect = zoomOutRect;
-                ZoomInRect = zoomInRect;
-                FrameBorder = frameBorder;
-                HeaderHeight = headerHeight;
-            }
+            Npc,
+            Monster,
+            Player,
+            Portal,
+            HeroPulse
         }
 
-        private static class MobileTheme
+        // The gameplay minimap keeps the proven Modern presentation in both themes.
+        private const bool UseModernLayout = true;
+        private static readonly UiThemeDefinition ModernDisplayTheme =
+            UiThemeManager.AvailableThemes.First(theme => theme.Id == UiThemeId.Modern);
+        private static bool IsSeason6 => !UseModernLayout && UiThemeManager.CurrentId == UiThemeId.Season6;
+        private static UiThemeDefinition DisplayTheme => UseModernLayout ? ModernDisplayTheme : UiThemeManager.Current;
+        private int WindowWidth => DisplayTheme.Metrics.MinimapSize.X;
+        private int WindowHeight => DisplayTheme.Metrics.MinimapSize.Y;
+        private const int MapSize = 520;
+        private const int MarkerSize = 23;
+        private const double MapRefreshInterval = 1d / 30d;
+        private int MapDisplayHeight => IsSeason6 ? 480 : 455;
+        private int MapLeft => IsSeason6 ? 20 : 20;
+        private int MapTop => IsSeason6 ? 18 : 10;
+        private const int EdgeMaskSize = 128;
+        private const int TerrainSize = 256;
+        private const int TerrainTexturePadding = 128;
+        private const int TerrainTextureSize = TerrainSize + TerrainTexturePadding * 2;
+        private const float ContourHeightStep = 60f;
+        private const float ReliefHeightRange = 450f;
+        private const int ReliefLayerCount = 4;
+        private const float ReliefLayerOffset = 3f;
+        private const int MarkerRecordCount = 100;
+        private const int MarkerRecordSize = 113;
+        private const int LegacyHeaderSize = 45;
+        private const float MapRotation = MathHelper.Pi / 4f - MathHelper.PiOver2;
+        private const float MapCoverageScale = 1.41421356f;
+        private const float InitialZoom = 800f;
+        private const float MinZoom = 800f;
+        private const float MaxZoom = 1800f;
+        private const float ZoomStep = 200f;
+        private const float MarkerHoverRadius = 10f;
+
+        private static readonly byte[] BuxCode = { 0xFC, 0xCF, 0xAB };
+        private static readonly Color PortalMarkerColor = new(190, 120, 255);
+        private static readonly Matrix MapRotationMatrix = Matrix.CreateRotationZ(MapRotation);
+        private static readonly Vector3 ReliefLightDirection = Vector3.Normalize(new Vector3(-0.55f, -0.45f, 0.75f));
+
+        private static class OverlayTheme
         {
-            public static Color HeaderBg => Mobile.MobileHudTheme.MinimapHeaderBg;
-            public static readonly Color MapBg = new(24, 30, 34, 232);
-            public static readonly Color MapGridLine = new(56, 70, 78, 95);
-            public static Color ZoomBtnBg => Mobile.MobileHudTheme.MinimapZoomBg;
-            public static Color ZoomBtnBgPressed => Mobile.MobileHudTheme.MinimapZoomBgPressed;
-            public static Color ZoomBtnGlyph => Mobile.MobileHudTheme.MinimapZoomGlyph;
-            public static Color TextGold => Mobile.MobileHudTheme.GoldText;
-            public static Color PlayerDot => Mobile.MobileHudTheme.MinimapPlayerDot;
-            public static Color PlayerHalo => Mobile.MobileHudTheme.MinimapPlayerHalo;
-            public static readonly Color PlayerDotRing = new(0, 0, 0, 200);
-            public static readonly Color NpcDot = new(210, 220, 226, 220);
-            public static readonly Color PortalDot = new(120, 198, 255, 235);
+            public static Color MapTint => IsSeason6
+                ? Color.Lerp(DisplayTheme.Palette.AccentBright, Color.White, 0.18f)
+                : new Color(184, 218, 230);
+            public static Color Npc => IsSeason6
+                ? DisplayTheme.Palette.AccentBright : new Color(102, 210, 235);
+            public static Color Monster => IsSeason6
+                ? DisplayTheme.Palette.Danger : new Color(236, 78, 78);
+            public static Color Player => IsSeason6
+                ? DisplayTheme.Palette.Success : new Color(92, 224, 142);
+            public static Color Hero => IsSeason6
+                ? DisplayTheme.Palette.TextGold : new Color(255, 211, 112);
+            public static Color Caption => IsSeason6
+                ? DisplayTheme.Palette.TextWhite : new Color(220, 226, 230);
+            public static Color Text => IsSeason6
+                ? DisplayTheme.Palette.TextWhite : new Color(240, 244, 246);
+            public static Color Dark => IsSeason6
+                ? DisplayTheme.Palette.BgDarkest : new Color(12, 18, 24);
         }
 
-        // --- Textures ---
-        private static Texture2D _cachedPlayerDotTexture;
-        private static Texture2D _cachedDownTriangleTexture;
-        private static Texture2D _cachedHeaderRoundedTexture;
-        private static Texture2D _cachedZoomBtnRoundedTexture;
-        private static Texture2D _cachedZoomBtnBorderTexture;
-        private static Texture2D _cachedCircleRingTexture;
-        private static GraphicsDevice _cachedMobileUiDevice;
-
-        private const int CircleSegments = 64;
-        private const float ExpandedScaleFactor = 1.58f;
-        private BasicEffect _circleMapEffect;
-        private VertexPositionTexture[] _circleVertices;
-
-        private Texture2D _texMap;
-        private bool _ownsMapTexture;
-        private Texture2D _texFrameCorner;
-        private Texture2D _texFrameLine;
-        private Texture2D _texPlayerIcon;
-        private Texture2D _texPortalIcon;
-        private Texture2D _texNpcIcon;
-        private Texture2D _texExitButton;
-        private static readonly string[] s_minimapUiTextures =
+        private readonly GameScene _gameScene;
+        private readonly List<MiniMapMarker> _markers = new();
+        private readonly List<(Vector2 Position, string Text)> _hoverTargets = new();
+        private readonly BlendState _edgeMaskBlendState = new()
         {
-            "Interface/mini_map_ui_corner.tga",
-            "Interface/mini_map_ui_line.jpg",
-            "Interface/mini_map_ui_cha.tga",
-            "Interface/mini_map_ui_portal.tga",
-            "Interface/mini_map_ui_npc.tga",
-            "Interface/mini_map_ui_cancel.tga"
+            ColorSourceBlend = Blend.Zero,
+            ColorDestinationBlend = Blend.SourceAlpha,
+            ColorBlendFunction = BlendFunction.Add,
+            AlphaSourceBlend = Blend.Zero,
+            AlphaDestinationBlend = Blend.SourceAlpha,
+            AlphaBlendFunction = BlendFunction.Add
         };
 
-        // --- Child Controls ---
-        private SpriteControl _playerMarker;
-        private SpriteControl _exitButton;
-        private LabelControl _tooltipLabel;
-
-        // --- State ---
-        private List<MiniMapMarker> _markers = new List<MiniMapMarker>();
-        private Dictionary<int, Vector2> _markerScreenPositions = new Dictionary<int, Vector2>(); // Cache screen pos for tooltips
-        private float _currentZoom = DEFAULT_DESKTOP_ZOOM; // Represents the size of the map area shown
-        private Vector2 _mapTextureSize = Vector2.Zero; // Actual size of the loaded map texture
-        private Rectangle _lastMapSourceRect;
-        private bool _hasLastMapSourceRect;
-        private Vector4 _mapViewRectF; // (x, y, width, height) in texels for sub-pixel smooth zoom & pan
-        private bool _hasMapViewRect;
-        private short _loadedWorldIndex = -1;
-        private short _generatedWorldIndex = -1;
-        private bool _isLoadingWorld;
-
-        // --- Mobile Docked State (cached strings avoid per-frame allocations) ---
-        private bool _mobileDockedMode;
-        private bool _isExpanded;
-        private bool _wasMapBodyPressed;
-        private int? _mapBodyTouchId;
-        private Vector2 _mapBodyPressVirtual;
-        private Vector2 _panLastVirtual;
-        private Vector2 _panOffsetTexels;
-        private Vector2 _panVelocityTexels;
-        private float _targetZoom = DEFAULT_MOBILE_ZOOM;
-        private bool _isPanning;
-        private bool _isPinching;
-        private bool _panMovedBeyondSlop;
-        private bool _gestureConsumedTap;
-        private int? _pinchTouchId0;
-        private int? _pinchTouchId1;
-        private float _pinchPrevDist;
-        private Vector2 _pinchPrevMid;
-        private bool _mouseDraggingMap;
-        private int _mousePrevScroll;
-        private bool _hasMousePrevScroll;
-        private Vector2? _moveTargetTile;
-        private float _targetPulseTime;
-        private int _lastTileX = int.MinValue;
-        private int _lastTileY = int.MinValue;
-        private short _lastHeaderWorldIndex = -1;
-        private string _headerMapName = string.Empty;
-        private string _headerCoordsText = "--, --";
-        private string _headerTitleText = "Map (--, --)";
-        private SpriteFont _cachedHeaderFont;
-        private Vector2 _headerTitleRawSize;
-        private bool _headerTitleSizeDirty = true;
-
-        // --- References ---
-        private GameScene _gameScene; // Reference to the main game scene
-
-        private bool _wasHeaderPressed;
-
-        public bool MobileDockedMode => _mobileDockedMode;
-        public bool IsWarpDropdownOpen { get; set; }
-        public Func<bool> InputBlocked { get; set; }
-        public event Action HeaderPressed;
+        private Texture2D _terrainMapTexture;
+        private Texture2D _terrainReliefTexture;
+        private Texture2D _edgeMaskTexture;
+        private RenderTarget2D _mapSurface;
+        private Texture2D _markerAtlas;
+        private Rectangle _lastMapRectangle;
+        private double _nextMapRefresh;
+        private Color[] _terrainMapPixels;
+        private Color[] _terrainReliefPixels;
+        private bool _terrainTextureDirty;
+        private SpriteFont _font;
+        private float _zoom = InitialZoom;
+        private int _loadGeneration;
+        private string _tooltipText;
+        private Vector2 _tooltipPosition;
+        private string _worldName;
+        private readonly ClickTracker _commandClicks = new();
+        private readonly ClickTracker _mapClicks = new();
+        private bool _canCommand;
+        private static readonly string[] Orders = { "Attack", "Defend", "Wait" };
+        private Rectangle _renderedSource;
+        private int _group = -1;
+        private int _order = -1;
+        private long _nextCommand;
 
         public MiniMapControl(GameScene scene)
         {
             _gameScene = scene ?? throw new ArgumentNullException(nameof(scene));
 
-            // Basic setup
-            Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter; // Set alignment to center
-            Margin = Margin.Empty; // Reset margins for centering
+            Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter;
+            Offset = new Point(0, -55);
             AutoViewSize = false;
-            Visible = false;
+            ControlSize = new Point(WindowWidth, WindowHeight);
+            ViewSize = ControlSize;
             Interactive = true;
-
-            ViewSize = new Point(MAP_DISPLAY_SIZE + 35 * 2, MAP_DISPLAY_SIZE + 35 * 2);
-            ControlSize = ViewSize;
-            CreateChildControls();
+            Visible = false;
         }
 
-        /// <summary>
-        /// Computes full virtual-space layout for the docked mobile minimap from the 2778x1284 reference screen:
-        /// x=2372..2713, header y=37..128, 340x272 map below, and small − / + buttons in the two top corners inside the map.
-        /// </summary>
-        public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize)
-            => ComputeMobileDockedLayout(virtualSize, expanded: false);
-
-        public static MobileDockedLayout ComputeMobileDockedLayout(Point virtualSize, bool expanded)
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
         {
-            Vector2 viewSize = virtualSize.ToVector2();
-
-            Rectangle headerRect = Mobile.MobileHudMetrics.RefRect(
-                viewSize,
-                Mobile.MobileHudMetrics.MiniMapRefX,
-                Mobile.MobileHudMetrics.MiniMapHeaderRefY,
-                Mobile.MobileHudMetrics.MiniMapRefWidth,
-                Mobile.MobileHudMetrics.MiniMapHeaderRefHeight);
-
-            float baseDiameterRef = Mobile.MobileHudMetrics.MiniMapBodyRefHeight * 1.12f; // ~305 on 1284 ref
-            float diameterRef = expanded ? baseDiameterRef * ExpandedScaleFactor : baseDiameterRef;
-            Vector2 radii = Mobile.MobileHudMetrics.RefCircleRadii(viewSize, diameterRef);
-            int mapW = Math.Max(40, (int)MathF.Round(radii.X * 2f));
-            int mapH = Math.Max(40, (int)MathF.Round(radii.Y * 2f));
-
-            // Keep the circle right-aligned beneath the header (expands left & down cleanly).
-            int gapY = Math.Max(3, (int)MathF.Round(viewSize.Y * (6f / Mobile.MobileHudMetrics.HudReferenceHeight)));
-            int mapX = headerRect.Right - mapW;
-            int mapY = headerRect.Bottom + gapY;
-            var mapRect = new Rectangle(mapX, mapY, mapW, mapH);
-
-            // Zoom buttons hidden; pinch-to-zoom is handled directly inside the map circle.
-            var zoomOutRect = Rectangle.Empty;
-            var zoomInRect = Rectangle.Empty;
-
-            Rectangle bounds = Rectangle.Union(headerRect, mapRect);
-            return new MobileDockedLayout(bounds, headerRect, mapRect, zoomOutRect, zoomInRect, frameBorder: 1, headerRect.Height);
+            base.OnThemeChanged(e);
+            ControlSize = new Point(WindowWidth, WindowHeight);
+            ViewSize = ControlSize;
         }
 
-        /// <summary>
-        /// Computes the virtual-space bounding rectangle for the docked mobile minimap at the top-right corner.
-        /// </summary>
-        public static Rectangle ComputeMobileDockedBounds(Point virtualSize)
+        public override async Task Load()
         {
-            return ComputeMobileDockedLayout(virtualSize, expanded: false).Bounds;
+            await base.Load();
+            _font = GraphicsManager.Instance.Font;
         }
 
-        /// <summary>
-        /// Docks the minimap permanently in the top-right corner with a compact header showing map name and coordinates.
-        /// </summary>
-        public void ConfigureMobileDockedMode()
+        public async Task LoadContentForWorld(short worldIndex)
         {
-            _mobileDockedMode = true;
-            _currentZoom = DEFAULT_MOBILE_ZOOM;
-            _targetZoom = DEFAULT_MOBILE_ZOOM;
-            _panOffsetTexels = Vector2.Zero;
-            _panVelocityTexels = Vector2.Zero;
-            Align = ControlAlign.None;
-            Margin = Margin.Empty;
-            AutoViewSize = false;
-            ApplyMobileDockedPosition();
+            int generation = ++_loadGeneration;
+            string worldName = _gameScene.World?.Name;
 
-            if (_exitButton != null)
+            if (string.IsNullOrWhiteSpace(worldName))
             {
-                _exitButton.Visible = false;
-                _exitButton.Interactive = false;
+                worldName = MapDatabase.GetMapName((ushort)Math.Max(0, worldIndex - 1));
             }
 
-            if (_tooltipLabel != null)
-                _tooltipLabel.Visible = false;
+            Color[] terrainMapPixels = BuildTerrainMapPixels(
+                _gameScene.World?.Terrain,
+                out Color[] terrainReliefPixels);
+            List<MiniMapMarker> markers = await LoadMarkersAsync(worldName);
 
-            Visible = true;
-            UpdateHeaderState();
-
-            if (_gameScene?.World != null && _loadedWorldIndex != _gameScene.World.WorldIndex && !_isLoadingWorld)
-                _ = LoadContentForWorld(_gameScene.World.WorldIndex);
-        }
-
-        private void ApplyMobileDockedPosition()
-        {
-            Rectangle bounds = ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded).Bounds;
-            X = bounds.X;
-            Y = bounds.Y;
-            ViewSize = new Point(bounds.Width, bounds.Height);
-            ControlSize = ViewSize;
-        }
-
-        public bool ContainsScreenPoint(Vector2 screenPoint)
-        {
-            if (!Visible)
-                return false;
-
-            Vector2 vPos = Client.Main.Controls.UI.Mobile.VirtualJoystickControl.ScreenToVirtual(screenPoint);
-            if (_mobileDockedMode)
+            if (generation != _loadGeneration)
             {
-                var layout = ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded);
-                if (layout.HeaderRect.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
-                    return true;
-                if (!IsWarpDropdownOpen)
-                {
-                    Vector2 c = new(layout.MapRect.X + layout.MapRect.Width * 0.5f, layout.MapRect.Y + layout.MapRect.Height * 0.5f);
-                    return Mobile.MobileHudMetrics.ContainsEllipse(vPos, c, layout.MapRect.Width * 0.5f, layout.MapRect.Height * 0.5f);
-                }
-                return false;
+                BringToFront();
+                return;
             }
-            return DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y));
+
+            _terrainMapPixels = terrainMapPixels;
+            _terrainReliefPixels = terrainReliefPixels;
+            _terrainTextureDirty = true;
+            _worldName = worldName;
+            _markers.Clear();
+            _markers.AddRange(markers);
+            _hoverTargets.Clear();
+            _zoom = InitialZoom;
         }
 
-        protected override void OnScreenSizeChanged()
+        private static Color[] BuildTerrainMapPixels(
+            TerrainControl terrain,
+            out Color[] reliefPixels)
         {
-            base.OnScreenSizeChanged();
-            if (_mobileDockedMode)
-                ApplyMobileDockedPosition();
-        }
-
-        public IEnumerable<string> GetPreloadTexturePaths() => s_minimapUiTextures;
-
-        private void CreateChildControls()
-        {
-            // Player Marker (fixed in the center)
-            _playerMarker = new SpriteControl
+            reliefPixels = null;
+            if (terrain == null)
             {
-                Name = "PlayerMarker",
-                TexturePath = "Interface/mini_map_ui_cha.tga", // Initial texture path
-                TileWidth = 12, // From C++ RenderImage call
-                TileHeight = 12,
-                BlendState = BlendState.AlphaBlend,
-                Interactive = false,
-                Visible = true // Always visible when map is visible
-            };
-            // We don't add player marker to Controls, drawn manually
-
-            // Exit Button
-            _exitButton = new SpriteControl
-            {
-                Name = "ExitButton",
-                TexturePath = "Interface/mini_map_ui_cancel.tga", // Initial texture path
-                TileWidth = 30, // From C++ SetBtnPos
-                TileHeight = 25,
-                BlendState = BlendState.AlphaBlend,
-                Interactive = true,
-                Visible = true
-            };
-            _exitButton.Click += (s, e) => Hide();
-            Controls.Add(_exitButton);
-
-            // Tooltip Label
-            _tooltipLabel = new LabelControl
-            {
-                Name = "Tooltip",
-                Visible = false,
-                BackgroundColor = Color.Black * 0.7f,
-                TextColor = Color.White,
-                FontSize = 10f,
-                Padding = new Margin { Left = 3, Right = 3, Top = 1, Bottom = 1 },
-                BorderColor = Color.Gray,
-                BorderThickness = 1,
-                UseManualPosition = true // We position it manually
-            };
-            Controls.Add(_tooltipLabel); // Add so it gets drawn
-        }
-
-        private void DisposeOwnedMapTexture()
-        {
-            if (_ownsMapTexture && _texMap != null)
-            {
-                _texMap.Dispose();
-            }
-            _ownsMapTexture = false;
-            _texMap = null;
-            _mapTextureSize = Vector2.Zero;
-            _hasLastMapSourceRect = false;
-            _hasMapViewRect = false;
-            _panOffsetTexels = Vector2.Zero;
-            _panVelocityTexels = Vector2.Zero;
-        }
-
-        private bool TryGenerateTerrainMiniMap()
-        {
-            if (_gameScene?.World is not WalkableWorldControl walkableWorld)
-                return false;
-
-            var terrain = walkableWorld.Terrain;
-            if (terrain == null || terrain.Status != GameControlStatus.Ready)
-                return false;
-
-            GraphicsDevice gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd == null || gd.IsDisposed)
-                return false;
-
-            Texture2D generated = _mobileDockedMode
-                ? terrain.CreateWalkabilityMiniMapTexture(gd)
-                : terrain.CreateMiniMapTexture(gd);
-            if (generated == null)
-                return false;
-
-            DisposeOwnedMapTexture();
-            _texMap = generated;
-            _ownsMapTexture = true;
-            _mapTextureSize = new Vector2(generated.Width, generated.Height);
-            _generatedWorldIndex = walkableWorld.WorldIndex;
-            return true;
-        }
-
-        private static string ResolveMiniMapFilePath(short worldIndex)
-        {
-            string worldDir = Path.Combine(Constants.DataPath, $"World{worldIndex}");
-            if (!Directory.Exists(worldDir))
                 return null;
+            }
 
-            string[] candidates =
-            {
-                "mini_map.tga",
-                "mini_map.ozj",
-                "mini_map.ozt",
-                "minimap.tga",
-                "minimap.ozj",
-                "minimap.ozt"
-            };
+            var flags = new TWFlags[TerrainSize * TerrainSize];
+            var heights = new float[flags.Length];
+            float minimumHeight = float.MaxValue;
+            float maximumHeight = float.MinValue;
 
-            for (int i = 0; i < candidates.Length; i++)
+            for (int y = 0; y < TerrainSize; y++)
             {
-                string actual = Utils.GetActualPath(Path.Combine(worldDir, candidates[i]));
-                if (!string.IsNullOrEmpty(actual) && File.Exists(actual))
+                for (int x = 0; x < TerrainSize; x++)
                 {
-                    return Path.GetRelativePath(Constants.DataPath, actual);
+                    int index = y * TerrainSize + x;
+                    TWFlags tileFlags = terrain.RequestTerrainFlag(x, y);
+                    float height = terrain.RequestTerrainHeight(
+                        x * Constants.TERRAIN_SCALE,
+                        y * Constants.TERRAIN_SCALE);
+
+                    flags[index] = tileFlags;
+                    heights[index] = height;
+
+                    if (!tileFlags.HasFlag(TWFlags.NoGround))
+                    {
+                        minimumHeight = MathF.Min(minimumHeight, height);
+                        maximumHeight = MathF.Max(maximumHeight, height);
+                    }
+                }
+            }
+
+            if (minimumHeight == float.MaxValue || maximumHeight == float.MinValue)
+            {
+                minimumHeight = 0f;
+                maximumHeight = 1f;
+            }
+
+            float heightRange = MathHelper.Clamp(
+                maximumHeight - minimumHeight,
+                1f,
+                ReliefHeightRange);
+            var pixels = new Color[TerrainTextureSize * TerrainTextureSize];
+            reliefPixels = new Color[pixels.Length];
+            for (int y = 0; y < TerrainSize; y++)
+            {
+                for (int x = 0; x < TerrainSize; x++)
+                {
+                    int index = y * TerrainSize + x;
+                    TWFlags tileFlags = flags[index];
+                    int terrainClass = GetTerrainClass(tileFlags);
+                    bool hardEdge = HasDifferentNeighbour(flags, x, y, terrainClass, 1);
+                    bool softEdge = !hardEdge && HasDifferentNeighbour(flags, x, y, terrainClass, 2);
+                    bool contour = terrainClass != 0 && IsHeightContour(heights, x, y);
+                    float normalizedHeight = MathHelper.Clamp(
+                        (heights[index] - minimumHeight) / heightRange,
+                        0f,
+                        1f);
+                    float reliefLight = GetReliefLight(heights, x, y);
+                    int noise = ((x * 37) ^ (y * 19)) & 7;
+
+                    Color color = GetTerrainColor(
+                        tileFlags,
+                        terrainClass,
+                        hardEdge,
+                        softEdge,
+                        contour,
+                        normalizedHeight,
+                        reliefLight,
+                        noise);
+                    int textureX = y + TerrainTexturePadding;
+                    int textureY = x + TerrainTexturePadding;
+                    int textureIndex = textureY * TerrainTextureSize + textureX;
+                    pixels[textureIndex] = color;
+
+                    if (terrainClass != 0)
+                    {
+                        int reliefAlpha = (int)MathF.Round(MathHelper.Lerp(
+                            8f,
+                            190f,
+                            MathF.Pow(normalizedHeight, 0.7f)));
+                        reliefPixels[textureIndex] = Color.FromNonPremultiplied(
+                            18,
+                            34,
+                            48,
+                            reliefAlpha);
+                    }
+                }
+            }
+
+            return pixels;
+        }
+
+        private static float GetReliefLight(float[] heights, int tileX, int tileY)
+        {
+            float left = GetTerrainHeight(heights, tileX - 1, tileY);
+            float right = GetTerrainHeight(heights, tileX + 1, tileY);
+            float top = GetTerrainHeight(heights, tileX, tileY - 1);
+            float bottom = GetTerrainHeight(heights, tileX, tileY + 1);
+            const float reliefSlopeScale = 35f;
+            var normal = Vector3.Normalize(new Vector3(
+                -(right - left) / reliefSlopeScale,
+                -(bottom - top) / reliefSlopeScale,
+                1f));
+            float diffuse = MathF.Max(0f, Vector3.Dot(normal, ReliefLightDirection));
+            float lighting = 0.12f + diffuse * 1.05f;
+            return MathHelper.Clamp(lighting, 0f, 1f);
+        }
+
+        private static bool IsHeightContour(float[] heights, int tileX, int tileY)
+        {
+            int currentBand = (int)MathF.Floor(GetTerrainHeight(heights, tileX, tileY) / ContourHeightStep);
+            int rightBand = (int)MathF.Floor(GetTerrainHeight(heights, tileX + 1, tileY) / ContourHeightStep);
+            int bottomBand = (int)MathF.Floor(GetTerrainHeight(heights, tileX, tileY + 1) / ContourHeightStep);
+            return currentBand != rightBand || currentBand != bottomBand;
+        }
+
+        private static float GetTerrainHeight(float[] heights, int tileX, int tileY)
+        {
+            int x = Math.Clamp(tileX, 0, TerrainSize - 1);
+            int y = Math.Clamp(tileY, 0, TerrainSize - 1);
+            return heights[y * TerrainSize + x];
+        }
+
+        private static int GetTerrainClass(TWFlags flags)
+        {
+            if (flags.HasFlag(TWFlags.NoGround)) return 0;
+            if (flags.HasFlag(TWFlags.Height)) return 1;
+            if (flags.HasFlag(TWFlags.NoMove)) return 2;
+            if (flags.HasFlag(TWFlags.SafeZone)) return 3;
+            if (flags.HasFlag(TWFlags.Water)) return 4;
+            return 5;
+        }
+
+        private static bool HasDifferentNeighbour(
+            TWFlags[] flags,
+            int tileX,
+            int tileY,
+            int terrainClass,
+            int radius)
+        {
+            for (int offsetY = -radius; offsetY <= radius; offsetY++)
+            {
+                for (int offsetX = -radius; offsetX <= radius; offsetX++)
+                {
+                    if (Math.Abs(offsetX) != radius && Math.Abs(offsetY) != radius)
+                    {
+                        continue;
+                    }
+
+                    int x = tileX + offsetX;
+                    int y = tileY + offsetY;
+                    if ((uint)x >= TerrainSize || (uint)y >= TerrainSize)
+                    {
+                        if (terrainClass != 0)
+                        {
+                            return true;
+                        }
+                        continue;
+                    }
+
+                    if (GetTerrainClass(flags[y * TerrainSize + x]) != terrainClass)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static Color GetTerrainColor(
+            TWFlags flags,
+            int terrainClass,
+            bool hardEdge,
+            bool softEdge,
+            bool contour,
+            float normalizedHeight,
+            float reliefLight,
+            int noise)
+        {
+            int red;
+            int green;
+            int blue;
+            int alpha;
+
+            switch (terrainClass)
+            {
+                case 0:
+                    red = 80; green = 110; blue = 124; alpha = 0;
+                    break;
+                case 1:
+                    red = 226; green = 176; blue = 96; alpha = 128 + noise;
+                    break;
+                case 2:
+                    red = 118; green = 150; blue = 164; alpha = 72 + noise;
+                    break;
+                case 3:
+                    red = 86; green = 220; blue = 174; alpha = 112 + noise;
+                    break;
+                case 4:
+                    red = 74; green = 150; blue = 220; alpha = 96 + noise;
+                    break;
+                default:
+                    red = 126; green = 174; blue = 190; alpha = 88 + noise;
+                    break;
+            }
+
+            if (hardEdge)
+            {
+                alpha = terrainClass == 0 ? 112 : 198;
+                if (!flags.HasFlag(TWFlags.Height))
+                {
+                    red = Math.Max(red, 174);
+                    green = Math.Max(green, 208);
+                    blue = Math.Max(blue, 218);
+                }
+            }
+            else if (softEdge)
+            {
+                alpha = Math.Max(alpha, terrainClass == 0 ? 34 : 78);
+            }
+
+            float illumination = MathHelper.Lerp(0.46f, 1.42f, reliefLight);
+            red = Math.Clamp((int)MathF.Round(
+                red * MathHelper.Lerp(0.72f, 1.34f, normalizedHeight) * illumination), 0, 255);
+            green = Math.Clamp((int)MathF.Round(
+                green * MathHelper.Lerp(0.78f, 1.22f, normalizedHeight) * illumination), 0, 255);
+            blue = Math.Clamp((int)MathF.Round(
+                blue * MathHelper.Lerp(0.86f, 1.06f, normalizedHeight) * illumination), 0, 255);
+
+            if (contour)
+            {
+                red = Math.Max(red, 204);
+                green = Math.Max(green, 214);
+                blue = Math.Max(blue, 202);
+                alpha = Math.Max(alpha, 158);
+            }
+
+            return Color.FromNonPremultiplied(red, green, blue, alpha);
+        }
+
+        private async Task<List<MiniMapMarker>> LoadMarkersAsync(string worldName)
+        {
+            string markerPath = FindMarkerDataPath(worldName);
+            if (markerPath == null)
+            {
+                return new List<MiniMapMarker>();
+            }
+
+            try
+            {
+                byte[] fileData = await File.ReadAllBytesAsync(markerPath);
+                return ParseMarkers(fileData);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[MiniMap] Could not load marker data '{markerPath}': {ex.Message}");
+                return new List<MiniMapMarker>();
+            }
+        }
+
+        private static string FindMarkerDataPath(string worldName)
+        {
+            string localRoot = Path.Combine(Constants.DataPath, "Local");
+            if (!Directory.Exists(localRoot) || string.IsNullOrWhiteSpace(worldName))
+            {
+                return null;
+            }
+
+            string normalizedWorldName = NormalizeFileName(worldName);
+            foreach (string languageDirectory in Directory.EnumerateDirectories(localRoot))
+            {
+                string minimapDirectory = Path.Combine(languageDirectory, "Minimap");
+                if (!Directory.Exists(minimapDirectory))
+                {
+                    continue;
+                }
+
+                foreach (string path in Directory.EnumerateFiles(minimapDirectory, "Minimap_*.bmd"))
+                {
+                    string fileName = Path.GetFileNameWithoutExtension(path);
+                    string normalizedFileName = NormalizeFileName(fileName);
+                    if (normalizedFileName.Contains(normalizedWorldName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return path;
+                    }
                 }
             }
 
             return null;
         }
 
-        private static async Task<Texture2D> TryLoadUiTextureAsync(string path)
+        private static string NormalizeFileName(string value)
         {
-            try
-            {
-                return await TextureLoader.Instance.PrepareAndGetTexture(path);
-            }
-            catch
-            {
-                return null;
-            }
+            return new string(value.Where(char.IsLetterOrDigit).ToArray());
         }
 
-        public async Task LoadContentForWorld(short worldIndex)
+        private static List<MiniMapMarker> ParseMarkers(byte[] fileData)
         {
-            _isLoadingWorld = true;
-            _loadedWorldIndex = worldIndex;
-            _generatedWorldIndex = -1;
-            DisposeOwnedMapTexture();
-
-            try
+            int encryptedDataLength = MarkerRecordCount * MarkerRecordSize;
+            if (fileData.Length < encryptedDataLength)
             {
-                if (_mobileDockedMode)
-                {
-                    // Mobile docked minimap always uses walkability data (white-gray lines on black).
-                    TryGenerateTerrainMiniMap();
-                }
-                else
-                {
-                    // 1. Try loading authored mini_map texture (case-insensitive)
-                    string relativePath = ResolveMiniMapFilePath(worldIndex);
-                    if (!string.IsNullOrEmpty(relativePath))
-                    {
-                        try
-                        {
-                            var loaded = await TextureLoader.Instance.PrepareAndGetTexture(relativePath);
-                            if (loaded != null)
-                            {
-                                _texMap = loaded;
-                                _ownsMapTexture = false;
-                                _mapTextureSize = new Vector2(loaded.Width, loaded.Height);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[MiniMap] Failed to load '{relativePath}' for World {worldIndex}: {ex.Message}");
-                        }
-                    }
+                return new List<MiniMapMarker>();
+            }
 
-                    // 2. Fall back to generating a real top-down map directly from terrain data
-                    if (_texMap == null)
-                    {
-                        TryGenerateTerrainMiniMap();
-                    }
+            var offsets = fileData.Length >= LegacyHeaderSize + encryptedDataLength + sizeof(uint)
+                ? new[] { 0, LegacyHeaderSize }
+                : new[] { 0 };
+            List<MiniMapMarker> bestMarkers = new();
+
+            foreach (int dataOffset in offsets)
+            {
+                List<MiniMapMarker> markers = ParseMarkerRecords(fileData, dataOffset, encryptedDataLength);
+                if (markers.Count > bestMarkers.Count)
+                {
+                    bestMarkers = markers;
+                }
+            }
+
+            return bestMarkers;
+        }
+
+        private static List<MiniMapMarker> ParseMarkerRecords(byte[] fileData, int dataOffset, int dataLength)
+        {
+            if (fileData.Length < dataOffset + dataLength)
+            {
+                return new List<MiniMapMarker>();
+            }
+
+            var markers = new List<MiniMapMarker>();
+            for (int i = 0; i < MarkerRecordCount; i++)
+            {
+                int offset = dataOffset + i * MarkerRecordSize;
+                byte[] record = new byte[MarkerRecordSize];
+                Buffer.BlockCopy(fileData, offset, record, 0, record.Length);
+                BuxConvert(record);
+
+                byte kind = record[0];
+                if (kind == 0)
+                {
+                    break;
                 }
 
-                // 3. Load optional UI textures individually so missing icons never clear _texMap
-                if (_texFrameCorner == null)
-                    _texFrameCorner = await TryLoadUiTextureAsync("Interface/mini_map_ui_corner.tga");
-                if (_texFrameLine == null)
-                    _texFrameLine = await TryLoadUiTextureAsync("Interface/mini_map_ui_line.jpg");
-                if (_texPlayerIcon == null)
-                    _texPlayerIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_cha.tga");
-                if (_texPortalIcon == null)
-                    _texPortalIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_portal.tga");
-                if (_texNpcIcon == null)
-                    _texNpcIcon = await TryLoadUiTextureAsync("Interface/mini_map_ui_npc.tga");
-                if (_texExitButton == null)
-                    _texExitButton = await TryLoadUiTextureAsync("Interface/mini_map_ui_cancel.tga");
+                if (kind is not 1 and not 2)
+                {
+                    continue;
+                }
 
-                // 4. Assign textures to controls
-                _playerMarker.SetTexture(_texPlayerIcon);
-                _exitButton.SetTexture(_texExitButton);
+                int x = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(1, sizeof(int)));
+                int y = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(5, sizeof(int)));
+                int rotation = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(9, sizeof(int)));
+                string name = DecodeMarkerName(record.AsSpan(13, 100));
 
-                // 5. Load Marker Data
-                LoadSimulatedMarkerData(worldIndex);
+                if ((uint)x >= 256 || (uint)y >= 256)
+                {
+                    continue;
+                }
 
-                // 6. Update Layout
-                UpdateLayout();
+                markers.Add(new MiniMapMarker
+                {
+                    ID = i,
+                    Kind = (MiniMapMarkerKind)kind,
+                    Location = new Vector2(x, y),
+                    Rotation = rotation,
+                    Name = name
+                });
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[MiniMap] Error loading content for World {worldIndex}: {ex.Message}");
-            }
-            finally
-            {
-                _isLoadingWorld = false;
-            }
+
+            return markers;
         }
 
-        // Helper to set texture and update view size for SpriteControl
-        private void SetTexture(SpriteControl control, Texture2D texture)
+        private static string DecodeMarkerName(ReadOnlySpan<byte> bytes)
         {
-            control?.SetTexture(texture); // Assuming SpriteControl has such a method or handles it via TexturePath
-            if (control != null && texture != null)
-            {
-                // Optionally resize based on texture if needed, but buttons have fixed TileWidth/Height
-            }
+            int length = bytes.IndexOf((byte)0);
+            if (length < 0) length = bytes.Length;
+            return Constants.DATA_TEXT_ENCODING.GetString(bytes[..length]).Trim();
         }
 
-        private void LoadSimulatedMarkerData(short worldIndex)
+        private static void BuxConvert(Span<byte> bytes)
         {
-            _markers.Clear();
-            int idCounter = 0;
-
-            // Example Data (Add more worlds as needed)
-            switch (worldIndex)
+            for (int i = 0; i < bytes.Length; i++)
             {
-                case 1: // Lorencia
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.NPC, Location = new Vector2(138, 124), Rotation = 0, Name = "NPC Liaman" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.NPC, Location = new Vector2(120, 111), Rotation = 0, Name = "NPC Potion Girl" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(130, 240), Rotation = 0, Name = "-> Noria" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(1, 130), Rotation = 0, Name = "-> Devias" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(143, 4), Rotation = 0, Name = "-> Dungeon" });
-                    break;
-                case 4: // Noria
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.NPC, Location = new Vector2(173, 125), Rotation = 0, Name = "Elf Lala" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.NPC, Location = new Vector2(195, 124), Rotation = 0, Name = "Eo the Craftsman" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.NPC, Location = new Vector2(171, 104), Rotation = 0, Name = "Charon" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(192, 244), Rotation = 0, Name = "-> Lorencia" });
-                    break;
-                case 3: // Devias
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(228, 243), Rotation = 0, Name = "-> Lorencia" });
-                    _markers.Add(new MiniMapMarker { ID = idCounter++, Kind = MiniMapMarkerKind.Portal, Location = new Vector2(3, 19), Rotation = 0, Name = "-> Elbeland" });
-                    break;
-                    // Add cases for other worlds
+                bytes[i] ^= BuxCode[i % BuxCode.Length];
             }
-        }
-
-        private void UpdateLayout()
-        {
-            if (_mobileDockedMode)
-            {
-                ApplyMobileDockedPosition();
-                return;
-            }
-
-            if (GraphicsDevice == null) return;
-
-            // Main minimap area size
-            int frameThickness = 10; // Approximate thickness based on C++ UI texture sizes
-            int totalWidth = MAP_DISPLAY_SIZE + frameThickness * 2;
-            int totalHeight = MAP_DISPLAY_SIZE + frameThickness * 2;
-
-            ViewSize = new Point(totalWidth, totalHeight);
-            ControlSize = ViewSize; // Update control size
-
-            // Re-align based on new size (usually top-right)
-            AlignControl();
-
-            // Position exit button (e.g., top-right corner of the frame)
-            if (_exitButton != null)
-            {
-                // Position relative to the MiniMapControl's top-right corner
-                _exitButton.X = ViewSize.X - _exitButton.ViewSize.X - frameThickness / 2;
-                _exitButton.Y = frameThickness / 2;
-            }
-
-            // Player marker is drawn centrally, no layout needed here.
-            // Tooltip position is dynamic.
         }
 
         public void Show()
         {
-            if (!Visible)
+            if (Visible)
             {
-                if (_texMap == null && _gameScene?.World != null && !_isLoadingWorld)
-                {
-                    // Attempt to load content if map isn't loaded (e.g., first show)
-                    _ = LoadContentForWorld(_gameScene.World.WorldIndex);
-                }
-                Visible = true;
-                BringToFront();
+                return;
+            }
+
+            Visible = true;
+            _nextMapRefresh = 0;
+            BringToFront();
+
+            if (_terrainMapPixels == null && _gameScene.World != null)
+            {
+                _ = LoadContentForWorld(_gameScene.World.WorldIndex);
             }
         }
 
         public void Hide()
         {
-            if (_mobileDockedMode)
-                return;
-
-            if (Visible)
+            ResetCommands();
+            _mapClicks.Reset();
+            Visible = false;
+            _tooltipText = null;
+            if (Scene?.FocusControl == this)
             {
-                Visible = false;
-                _tooltipLabel.Visible = false; // Hide tooltip when map closes
+                Scene.FocusControl = null;
             }
         }
 
@@ -619,1593 +614,788 @@ namespace Client.Main.Controls.UI.Game
         {
             if (!Visible || Status != GameControlStatus.Ready)
             {
-                _tooltipLabel.Visible = false;
                 return;
             }
 
-            // Auto-load map texture & markers whenever the player enters a new world.
-            if (_gameScene?.World != null && _gameScene.World.WorldIndex != _loadedWorldIndex && !_isLoadingWorld)
-            {
-                _moveTargetTile = null;
-                _panOffsetTexels = Vector2.Zero;
-                _panVelocityTexels = Vector2.Zero;
-                _ = LoadContentForWorld(_gameScene.World.WorldIndex);
-            }
-
-            if (_mobileDockedMode)
-            {
-                float dt = Math.Clamp((float)gameTime.ElapsedGameTime.TotalSeconds, 0.001f, 0.05f);
-                _targetPulseTime += dt;
-                if (_moveTargetTile.HasValue && _gameScene?.World is WalkableWorldControl wCheck && wCheck.Walker != null)
-                {
-                    float curX = wCheck.Walker.Position.X / Constants.TERRAIN_SCALE;
-                    float curY = wCheck.Walker.Position.Y / Constants.TERRAIN_SCALE;
-                    float dist = Vector2.Distance(new Vector2(curX, curY), _moveTargetTile.Value);
-                    if (dist <= 2.2f)
-                        _moveTargetTile = null;
-                }
-
-                ApplyMobileDockedPosition();
-                UpdateHeaderState();
-
-                if (_gameScene?.World is WalkableWorldControl ww &&
-                    ww.Terrain?.Status == GameControlStatus.Ready &&
-                    _generatedWorldIndex != ww.WorldIndex)
-                {
-                    TryGenerateTerrainMiniMap();
-                }
-
-                HandleMobileZoomInput(dt);
-                UpdateMobileMapPhysics(dt);
-                return;
-            }
-
-            if (_texMap == null)
-            {
-                if (_gameScene?.World is WalkableWorldControl ww &&
-                    ww.Terrain?.Status == GameControlStatus.Ready &&
-                    _generatedWorldIndex != ww.WorldIndex)
-                {
-                    TryGenerateTerrainMiniMap();
-                }
-
-                if (_texMap == null)
-                {
-                    _tooltipLabel.Visible = false; // Ensure tooltip is hidden if map is not visible/ready
-                    return;
-                }
-            }
-
-            base.Update(gameTime); // Update children (exit button)
-
-            HandleInput();
-            UpdateTooltips();
-        }
-
-        private void UpdateHeaderState()
-        {
-            bool changed = false;
-            var world = _gameScene?.World;
-            if (world != null)
-            {
-                string worldName = world.Name;
-                if (world.WorldIndex != _lastHeaderWorldIndex || (string.IsNullOrEmpty(_headerMapName) && !string.IsNullOrEmpty(worldName)))
-                {
-                    _lastHeaderWorldIndex = world.WorldIndex;
-                    _headerMapName = !string.IsNullOrEmpty(worldName) ? worldName : $"Map {world.WorldIndex}";
-                    changed = true;
-                }
-            }
-            else if (string.IsNullOrEmpty(_headerMapName))
-            {
-                _headerMapName = "Map";
-                changed = true;
-            }
-
-            if (world is WalkableWorldControl walkable && walkable.Walker != null)
-            {
-                int tileX = Math.Clamp((int)(walkable.Walker.Position.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-                int tileY = Math.Clamp((int)(walkable.Walker.Position.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-                if (tileX != _lastTileX || tileY != _lastTileY)
-                {
-                    _lastTileX = tileX;
-                    _lastTileY = tileY;
-                    _headerCoordsText = $"{tileX}, {tileY}";
-                    changed = true;
-                }
-            }
-            else if (_lastTileX != int.MinValue || _lastTileY != int.MinValue)
-            {
-                _lastTileX = int.MinValue;
-                _lastTileY = int.MinValue;
-                _headerCoordsText = "--, --";
-                changed = true;
-            }
-
-            if (changed)
-            {
-                _headerTitleText = $"{_headerMapName}  ({_headerCoordsText})";
-                _headerTitleSizeDirty = true;
-            }
-        }
-
-        private static bool IsInsideMapCircle(Vector2 vPos, Rectangle mapRect)
-        {
-            Vector2 center = new(mapRect.X + mapRect.Width * 0.5f, mapRect.Y + mapRect.Height * 0.5f);
-            return Mobile.MobileHudMetrics.ContainsEllipse(vPos, center, mapRect.Width * 0.5f, mapRect.Height * 0.5f);
-        }
-
-        private static float ToPhysicalPinchDistance(Vector2 a, Vector2 b)
-        {
-            float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
-            float dx = (a.X - b.X) / y2x;
-            float dy = a.Y - b.Y;
-            return MathF.Sqrt(dx * dx + dy * dy);
-        }
-
-        private static float ApplyRubberBandDelta(float current, float delta, float minVal, float maxVal, float viewSpan)
-        {
-            float next = current + delta;
-            if (minVal > maxVal)
-            {
-                float mid = (minVal + maxVal) * 0.5f;
-                float over = next - mid;
-                float limit = MathF.Max(30f, viewSpan * 0.28f);
-                return current + delta / (1f + MathF.Abs(over) / limit);
-            }
-
-            if (next < minVal && delta < 0f)
-            {
-                float over = minVal - current;
-                float limit = MathF.Max(30f, viewSpan * 0.30f);
-                float resist = 1f / (1f + MathF.Max(0f, over) / limit);
-                return current + delta * resist;
-            }
-
-            if (next > maxVal && delta > 0f)
-            {
-                float over = current - maxVal;
-                float limit = MathF.Max(30f, viewSpan * 0.30f);
-                float resist = 1f / (1f + MathF.Max(0f, over) / limit);
-                return current + delta * resist;
-            }
-
-            return next;
-        }
-
-        private static float ApplyElasticZoom(float rawZoom)
-        {
-            if (rawZoom < MIN_ZOOM)
-            {
-                float over = MIN_ZOOM - rawZoom;
-                float elastic = over / (1f + over / (MIN_ZOOM * 0.35f));
-                return MathF.Max(MIN_ZOOM * 0.72f, MIN_ZOOM - elastic);
-            }
-
-            if (rawZoom > MAX_ZOOM)
-            {
-                float over = rawZoom - MAX_ZOOM;
-                float elastic = over / (1f + over / (MAX_ZOOM * 0.35f));
-                return MathF.Min(MAX_ZOOM * 1.24f, MAX_ZOOM + elastic);
-            }
-
-            return rawZoom;
-        }
-
-        private bool TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out float viewW, out float viewH)
-        {
-            minPanX = maxPanX = minPanY = maxPanY = 0f;
-            viewW = viewH = 0f;
-
-            if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 ||
-                _gameScene?.World is not WalkableWorldControl walkable || walkable.Walker == null)
-            {
-                return false;
-            }
-
-            float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-            float playerRelX = Math.Clamp(walkable.Walker.Position.X / mapWorldSize, 0f, 1f);
-            float playerRelY = Math.Clamp(walkable.Walker.Position.Y / mapWorldSize, 0f, 1f);
-            float playerTexX = playerRelY * _mapTextureSize.X;
-            float playerTexY = playerRelX * _mapTextureSize.Y;
-
-            float zoomSpan = _isExpanded ? _currentZoom * 1.15f : _currentZoom;
-            viewW = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.X, 1f, _texMap.Width);
-            viewH = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.Y, 1f, _texMap.Height);
-
-            float halfW = viewW * 0.5f;
-            float halfH = viewH * 0.5f;
-            float minCenterX = MathF.Min(halfW, _texMap.Width - halfW);
-            float maxCenterX = MathF.Max(halfW, _texMap.Width - halfW);
-            float minCenterY = MathF.Min(halfH, _texMap.Height - halfH);
-            float maxCenterY = MathF.Max(halfH, _texMap.Height - halfH);
-
-            minPanX = minCenterX - playerTexX;
-            maxPanX = maxCenterX - playerTexX;
-            minPanY = minCenterY - playerTexY;
-            maxPanY = maxCenterY - playerTexY;
-            return true;
-        }
-
-        private void ApplyPanDeltaWithBounce(Vector2 virtualDelta, Rectangle mapRect, float dt)
-        {
-            if (!TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out float viewW, out float viewH))
-                return;
-
-            float texPerVX = viewW / MathF.Max(1f, mapRect.Width);
-            float texPerVY = viewH / MathF.Max(1f, mapRect.Height);
-            float dx = -virtualDelta.X * texPerVX;
-            float dy = -virtualDelta.Y * texPerVY;
-
-            float prevX = _panOffsetTexels.X;
-            float prevY = _panOffsetTexels.Y;
-            _panOffsetTexels.X = ApplyRubberBandDelta(_panOffsetTexels.X, dx, minPanX, maxPanX, viewW);
-            _panOffsetTexels.Y = ApplyRubberBandDelta(_panOffsetTexels.Y, dy, minPanY, maxPanY, viewH);
-
-            if (dt > 0.0005f)
-            {
-                Vector2 instVel = new((_panOffsetTexels.X - prevX) / dt, (_panOffsetTexels.Y - prevY) / dt);
-                const float maxVel = 1800f;
-                float velLen = instVel.Length();
-                if (velLen > maxVel)
-                    instVel *= maxVel / velLen;
-                _panVelocityTexels = Vector2.Lerp(_panVelocityTexels, instVel, Math.Clamp(18f * dt, 0f, 1f));
-            }
-        }
-
-        private void UpdateMobileMapPhysics(float dt)
-        {
-            // Spring zoom cleanly back into [MIN_ZOOM, MAX_ZOOM] when not pinching.
-            if (!_isPinching)
-            {
-                float clampedTarget = Math.Clamp(_targetZoom, MIN_ZOOM, MAX_ZOOM);
-                _targetZoom = clampedTarget;
-                float zLerp = 1f - MathF.Exp(-14f * dt);
-                _currentZoom = MathHelper.Lerp(_currentZoom, clampedTarget, zLerp);
-                if (MathF.Abs(_currentZoom - clampedTarget) < 1f)
-                    _currentZoom = clampedTarget;
-            }
-
-            if (_isPanning || _isPinching)
-                return;
-
-            if (!TryGetMobilePanBounds(out float minPanX, out float maxPanX, out float minPanY, out float maxPanY, out _, out _))
-            {
-                _panOffsetTexels = Vector2.Zero;
-                _panVelocityTexels = Vector2.Zero;
-                return;
-            }
-
-            if (!_isExpanded)
-            {
-                // Smoothly re-center on the player when the minimap is collapsed.
-                float centerLerp = 1f - MathF.Exp(-11f * dt);
-                _panOffsetTexels = Vector2.Lerp(_panOffsetTexels, Vector2.Zero, centerLerp);
-                _panVelocityTexels = Vector2.Zero;
-                if (_panOffsetTexels.LengthSquared() < 0.01f)
-                    _panOffsetTexels = Vector2.Zero;
-                return;
-            }
-
-            // Integrate inertial momentum (iOS UIScrollView-like exponential deceleration).
-            _panOffsetTexels += _panVelocityTexels * dt;
-            float decel = MathF.Exp(-4.6f * dt);
-            _panVelocityTexels *= decel;
-
-            // Rubber-band spring bounce back to valid map edges on both axes.
-            float clampedX = Math.Clamp(_panOffsetTexels.X, minPanX, maxPanX);
-            float clampedY = Math.Clamp(_panOffsetTexels.Y, minPanY, maxPanY);
-            float springLerp = 1f - MathF.Exp(-14f * dt);
-
-            if (MathF.Abs(_panOffsetTexels.X - clampedX) > 0.001f)
-            {
-                _panOffsetTexels.X = MathHelper.Lerp(_panOffsetTexels.X, clampedX, springLerp);
-                _panVelocityTexels.X *= MathF.Exp(-12f * dt);
-                if (MathF.Abs(_panOffsetTexels.X - clampedX) < 0.05f)
-                {
-                    _panOffsetTexels.X = clampedX;
-                    _panVelocityTexels.X = 0f;
-                }
-            }
-
-            if (MathF.Abs(_panOffsetTexels.Y - clampedY) > 0.001f)
-            {
-                _panOffsetTexels.Y = MathHelper.Lerp(_panOffsetTexels.Y, clampedY, springLerp);
-                _panVelocityTexels.Y *= MathF.Exp(-12f * dt);
-                if (MathF.Abs(_panOffsetTexels.Y - clampedY) < 0.05f)
-                {
-                    _panOffsetTexels.Y = clampedY;
-                    _panVelocityTexels.Y = 0f;
-                }
-            }
-
-            if (_panVelocityTexels.LengthSquared() < 0.25f)
-                _panVelocityTexels = Vector2.Zero;
-        }
-
-        private void HandleMobileZoomInput(float dt)
-        {
-            if (TextFieldControl.ShouldBlockGameTouch || InputBlocked?.Invoke() == true || Mobile.MobileInputGuard.IsFrameConsumed)
-            {
-                _wasHeaderPressed = false;
-                _wasMapBodyPressed = false;
-                _mapBodyTouchId = null;
-                _isPanning = false;
-                _isPinching = false;
-                _pinchTouchId0 = null;
-                _pinchTouchId1 = null;
-                _mouseDraggingMap = false;
-                return;
-            }
-
-            MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded);
-            float tapSlop = MathF.Max(6f, UiScaler.VirtualSize.Y * (14f / Mobile.MobileHudMetrics.HudReferenceHeight));
-            float tapSlopSq = tapSlop * tapSlop;
-
-            bool hitHeader = false;
-            bool anyFreshOutside = false;
-            int? headerTouchId = null;
-
-            int bodyTouchCount = 0;
-            int t0Id = -1, t1Id = -1;
-            Vector2 t0Pos = Vector2.Zero, t1Pos = Vector2.Zero;
-            bool trackedPanStillDown = false;
-            Vector2 trackedPanPos = _panLastVirtual;
-
-            TouchCollection touches = MuGame.Instance != null ? MuGame.Instance.Touch : default;
-            if (touches.Count > 0)
-            {
-                _mouseDraggingMap = false;
-                for (int t = 0; t < touches.Count; t++)
-                {
-                    TouchLocation touch = touches[t];
-                    if (touch.State != TouchLocationState.Pressed && touch.State != TouchLocationState.Moved)
-                        continue;
-                    if (Mobile.MobileInputGuard.IsTouchBlocked(touch.Id))
-                        continue;
-
-                    Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(touch.Position);
-                    int px = (int)MathF.Round(vPos.X);
-                    int py = (int)MathF.Round(vPos.Y);
-                    bool onHeader = layout.HeaderRect.Contains(px, py);
-                    bool onBody = !IsWarpDropdownOpen && IsInsideMapCircle(vPos, layout.MapRect);
-
-                    if (onHeader) { hitHeader = true; headerTouchId = touch.Id; }
-
-                    if (_isPinching && (_pinchTouchId0 == touch.Id || _pinchTouchId1 == touch.Id))
-                    {
-                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
-                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
-                        bodyTouchCount++;
-                    }
-                    else if (_mapBodyTouchId == touch.Id)
-                    {
-                        trackedPanStillDown = true;
-                        trackedPanPos = vPos;
-                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
-                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
-                        bodyTouchCount++;
-                    }
-                    else if (onBody)
-                    {
-                        if (bodyTouchCount == 0) { t0Id = touch.Id; t0Pos = vPos; }
-                        else if (bodyTouchCount == 1) { t1Id = touch.Id; t1Pos = vPos; }
-                        bodyTouchCount++;
-                    }
-                    else if (_isExpanded && !onHeader && touch.State == TouchLocationState.Pressed && !_isPinching && !_isPanning)
-                    {
-                        anyFreshOutside = true;
-                    }
-                }
-
-                // Multi-touch pinch-to-zoom + midpoint pan inside the circular map (works compact or expanded).
-                if (bodyTouchCount >= 2 && !IsWarpDropdownOpen)
-                {
-                    float pinchDist = MathF.Max(8f, ToPhysicalPinchDistance(t0Pos, t1Pos));
-                    Vector2 pinchMid = (t0Pos + t1Pos) * 0.5f;
-
-                    if (!_isPinching || _pinchTouchId0 != t0Id || _pinchTouchId1 != t1Id)
-                    {
-                        _isPinching = true;
-                        _isPanning = false;
-                        _gestureConsumedTap = true;
-                        _panMovedBeyondSlop = true;
-                        _panVelocityTexels = Vector2.Zero;
-                        _pinchTouchId0 = t0Id;
-                        _pinchTouchId1 = t1Id;
-                        _pinchPrevDist = pinchDist;
-                        _pinchPrevMid = pinchMid;
-                    }
-                    else
-                    {
-                        float ratio = _pinchPrevDist / pinchDist;
-                        float desiredZoom = ApplyElasticZoom(_currentZoom * ratio);
-                        _currentZoom = desiredZoom;
-                        _targetZoom = Math.Clamp(desiredZoom, MIN_ZOOM, MAX_ZOOM);
-
-                        Vector2 midDelta = pinchMid - _pinchPrevMid;
-                        if (midDelta.LengthSquared() > 0.01f && _isExpanded)
-                            ApplyPanDeltaWithBounce(midDelta, layout.MapRect, dt);
-
-                        _pinchPrevDist = pinchDist;
-                        _pinchPrevMid = pinchMid;
-                    }
-
-                    _wasMapBodyPressed = true;
-                    _mapBodyTouchId = t0Id;
-                    _panLastVirtual = t0Pos;
-                }
-                else
-                {
-                    if (_isPinching)
-                    {
-                        _isPinching = false;
-                        _pinchTouchId0 = null;
-                        _pinchTouchId1 = null;
-                        _panVelocityTexels = Vector2.Zero;
-                        _targetZoom = Math.Clamp(_currentZoom, MIN_ZOOM, MAX_ZOOM);
-                    }
-
-                    bool hitMapBody = bodyTouchCount == 1;
-                    if (hitMapBody)
-                    {
-                        Vector2 curPos = trackedPanStillDown ? trackedPanPos : t0Pos;
-                        int curId = trackedPanStillDown ? _mapBodyTouchId.Value : t0Id;
-
-                        if (!_wasMapBodyPressed)
-                        {
-                            _wasMapBodyPressed = true;
-                            _mapBodyTouchId = curId;
-                            _mapBodyPressVirtual = curPos;
-                            _panLastVirtual = curPos;
-                            _panMovedBeyondSlop = false;
-                            _gestureConsumedTap = false;
-                            _isPanning = false;
-                            // Stop active inertia immediately on finger touch (like iOS).
-                            _panVelocityTexels = Vector2.Zero;
-                        }
-                        else if (curId == _mapBodyTouchId)
-                        {
-                            Vector2 totalDelta = curPos - _mapBodyPressVirtual;
-                            if (!_panMovedBeyondSlop && totalDelta.LengthSquared() > tapSlopSq)
-                            {
-                                _panMovedBeyondSlop = true;
-                                _gestureConsumedTap = true;
-                                _isPanning = _isExpanded;
-                            }
-
-                            Vector2 stepDelta = curPos - _panLastVirtual;
-                            if (_isPanning && stepDelta.LengthSquared() > 0.001f)
-                            {
-                                ApplyPanDeltaWithBounce(stepDelta, layout.MapRect, dt);
-                            }
-                            _panLastVirtual = curPos;
-                        }
-                    }
-                    else if (_wasMapBodyPressed)
-                    {
-                        if (_mapBodyTouchId.HasValue)
-                            Mobile.MobileInputGuard.ConsumeTouchUntilRelease(_mapBodyTouchId.Value, Scene);
-                        else
-                            Mobile.MobileInputGuard.ConsumeFrame(Scene);
-
-                        if (!_gestureConsumedTap)
-                        {
-                            if (!_isExpanded)
-                            {
-                                _isExpanded = true;
-                            }
-                            else
-                            {
-                                TryAutoMoveFromMapTap(_mapBodyPressVirtual, layout.MapRect);
-                            }
-                        }
-
-                        _wasMapBodyPressed = false;
-                        _mapBodyTouchId = null;
-                        _isPanning = false;
-                        _gestureConsumedTap = false;
-                        _panMovedBeyondSlop = false;
-                    }
-                }
-            }
-            else if (!Mobile.MobileInputGuard.IsMouseBlocked)
-            {
-                MouseState mouse = Mouse.GetState();
-                Vector2 vPos = Mobile.VirtualJoystickControl.ScreenToVirtual(new Vector2(mouse.X, mouse.Y));
-                int px = (int)MathF.Round(vPos.X);
-                int py = (int)MathF.Round(vPos.Y);
-                bool onHeader = layout.HeaderRect.Contains(px, py);
-                bool onBody = !IsWarpDropdownOpen && IsInsideMapCircle(vPos, layout.MapRect);
-
-                // Desktop mouse-wheel zoom when hovering the circular map.
-                if (_hasMousePrevScroll && onBody)
-                {
-                    int scrollDelta = mouse.ScrollWheelValue - _mousePrevScroll;
-                    if (scrollDelta != 0)
-                    {
-                        float factor = MathF.Pow(1.12f, -scrollDelta / 120f);
-                        _targetZoom = Math.Clamp(_targetZoom * factor, MIN_ZOOM, MAX_ZOOM);
-                    }
-                }
-                _mousePrevScroll = mouse.ScrollWheelValue;
-                _hasMousePrevScroll = true;
-
-                if (mouse.LeftButton == ButtonState.Pressed)
-                {
-                    if (onHeader && !_mouseDraggingMap)
-                    {
-                        hitHeader = true;
-                    }
-                    else if (onBody || _mouseDraggingMap)
-                    {
-                        if (!_wasMapBodyPressed)
-                        {
-                            _wasMapBodyPressed = true;
-                            _mouseDraggingMap = true;
-                            _mapBodyPressVirtual = vPos;
-                            _panLastVirtual = vPos;
-                            _panMovedBeyondSlop = false;
-                            _gestureConsumedTap = false;
-                            _isPanning = false;
-                            _panVelocityTexels = Vector2.Zero;
-                        }
-                        else
-                        {
-                            Vector2 totalDelta = vPos - _mapBodyPressVirtual;
-                            if (!_panMovedBeyondSlop && totalDelta.LengthSquared() > tapSlopSq)
-                            {
-                                _panMovedBeyondSlop = true;
-                                _gestureConsumedTap = true;
-                                _isPanning = _isExpanded;
-                            }
-
-                            Vector2 stepDelta = vPos - _panLastVirtual;
-                            if (_isPanning && stepDelta.LengthSquared() > 0.001f)
-                            {
-                                ApplyPanDeltaWithBounce(stepDelta, layout.MapRect, dt);
-                            }
-                            _panLastVirtual = vPos;
-                        }
-                    }
-                    else if (_isExpanded && !_wasMapBodyPressed && !_wasHeaderPressed)
-                    {
-                        anyFreshOutside = true;
-                    }
-                }
-                else if (_wasMapBodyPressed)
-                {
-                    Mobile.MobileInputGuard.ConsumeFrame(Scene);
-                    if (!_gestureConsumedTap)
-                    {
-                        if (!_isExpanded)
-                        {
-                            _isExpanded = true;
-                        }
-                        else
-                        {
-                            TryAutoMoveFromMapTap(_mapBodyPressVirtual, layout.MapRect);
-                        }
-                    }
-                    _wasMapBodyPressed = false;
-                    _mouseDraggingMap = false;
-                    _isPanning = false;
-                    _gestureConsumedTap = false;
-                    _panMovedBeyondSlop = false;
-                }
-            }
-
-            if (anyFreshOutside && !_wasMapBodyPressed && !hitHeader)
-            {
-                _isExpanded = false;
-                _panVelocityTexels = Vector2.Zero;
-            }
-
-            if (!hitHeader && _wasHeaderPressed)
-            {
-                _isExpanded = false;
-                _panVelocityTexels = Vector2.Zero;
-                if (headerTouchId.HasValue)
-                    Mobile.MobileInputGuard.ConsumeTouchUntilRelease(headerTouchId.Value, Scene);
-                else
-                    Mobile.MobileInputGuard.ConsumeAllActivePointersUntilRelease(Scene);
-                HeaderPressed?.Invoke();
-            }
-
-            _wasHeaderPressed = hitHeader;
-        }
-
-        private static Vector2? FindNearestWalkableTile(WalkableWorldControl world, int startX, int startY, int maxRadius = 8)
-        {
-            var candidate = new Vector2(startX, startY);
-            if (world.IsWalkable(candidate))
-                return candidate;
-
-            float bestDistSq = float.MaxValue;
-            Vector2? best = null;
-            for (int r = 1; r <= maxRadius; r++)
-            {
-                for (int dy = -r; dy <= r; dy++)
-                {
-                    for (int dx = -r; dx <= r; dx++)
-                    {
-                        if (Math.Abs(dx) != r && Math.Abs(dy) != r)
-                            continue;
-                        int nx = startX + dx;
-                        int ny = startY + dy;
-                        if (nx < 0 || ny < 0 || nx >= Constants.TERRAIN_SIZE || ny >= Constants.TERRAIN_SIZE)
-                            continue;
-                        var pt = new Vector2(nx, ny);
-                        if (!world.IsWalkable(pt))
-                            continue;
-                        float dSq = dx * dx + dy * dy;
-                        if (dSq < bestDistSq)
-                        {
-                            bestDistSq = dSq;
-                            best = pt;
-                        }
-                    }
-                }
-                if (best.HasValue)
-                    return best;
-            }
-
-            return null;
-        }
-
-        private void TryAutoMoveFromMapTap(Vector2 virtualTapPos, Rectangle mapRect)
-        {
-            if ((!_hasMapViewRect && !_hasLastMapSourceRect) ||
-                _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f ||
-                mapRect.Width <= 0 || mapRect.Height <= 0)
-            {
-                return;
-            }
-
-            if (_gameScene?.World is not WalkableWorldControl walkable || walkable.Walker == null)
-                return;
-
-            float vx = _hasMapViewRect ? _mapViewRectF.X : _lastMapSourceRect.X;
-            float vy = _hasMapViewRect ? _mapViewRectF.Y : _lastMapSourceRect.Y;
-            float vw = _hasMapViewRect ? _mapViewRectF.Z : _lastMapSourceRect.Width;
-            float vh = _hasMapViewRect ? _mapViewRectF.W : _lastMapSourceRect.Height;
-            if (vw <= 0f || vh <= 0f)
-                return;
-
-            float rx = Math.Clamp((virtualTapPos.X - mapRect.X) / mapRect.Width, 0f, 1f);
-            float ry = Math.Clamp((virtualTapPos.Y - mapRect.Y) / mapRect.Height, 0f, 1f);
-            float texU = vx + rx * vw;
-            float texV = vy + ry * vh;
-
-            // Exact inverse of DrawCircularMap: World Y -> Texture U, World X -> Texture V.
-            // MUST be integer tile coordinates because Pathfinding.FindPath compares exact Vector2 equality
-            // while stepping integer offsets from (int)Location.
-            int rawTileX = Math.Clamp((int)MathF.Round((texV / _mapTextureSize.Y) * Constants.TERRAIN_SIZE), 0, Constants.TERRAIN_SIZE - 1);
-            int rawTileY = Math.Clamp((int)MathF.Round((texU / _mapTextureSize.X) * Constants.TERRAIN_SIZE), 0, Constants.TERRAIN_SIZE - 1);
-
-            Vector2? walkableTarget = FindNearestWalkableTile(walkable, rawTileX, rawTileY, maxRadius: 8);
-            if (!walkableTarget.HasValue)
-                return;
-
-            Vector2 target = walkableTarget.Value;
-            _moveTargetTile = target;
-            walkable.Walker.MoveTo(target, sendToServer: true, usePathfinding: true);
-        }
-
-        private void HandleInput()
-        {
-            // Keyboard
-            if (MuGame.Instance.Keyboard.IsKeyDown(Keys.Escape) && MuGame.Instance.PrevKeyboard.IsKeyUp(Keys.Escape))
+            _canCommand = CanCommand();
+            base.Update(gameTime);
+
+            if (_gameScene.PauseMenu?.Visible == true) return;
+            if (TryConsumeEscape())
             {
                 Hide();
-            }
-
-            // Mouse Wheel for Zoom
-            int scrollDelta = MuGame.Instance.UiMouseState.ScrollWheelValue - MuGame.Instance.PrevUiMouseState.ScrollWheelValue;
-            if (scrollDelta != 0)
-            {
-                _currentZoom -= scrollDelta / 120f * ZOOM_STEP; // Divide by 120 (standard wheel delta)
-                _currentZoom = Math.Clamp(_currentZoom, MIN_ZOOM, MAX_ZOOM);
-            }
-        }
-
-        private void UpdateTooltips()
-        {
-            if (!Visible || !_tooltipLabel.Visible) _tooltipLabel.Visible = false; // Default hide
-
-            Point mousePos = MuGame.Instance.UiMouseState.Position;
-
-            // Check only if mouse is roughly over the map display area
-            Rectangle mapScreenRect = GetMapScreenRect();
-            if (!mapScreenRect.Contains(mousePos))
-            {
-                _tooltipLabel.Visible = false;
                 return;
             }
 
-
-            MiniMapMarker hoveredMarker = null;
-            float closestDistSq = TOOLTIP_HOVER_RADIUS_SQ;
-
-            foreach (var kvp in _markerScreenPositions)
+            var pointer = OrnatePointer.Capture();
+            Point mousePosition = PointerForHitTest(pointer.Position);
+            Rectangle mapRectangle = GetMapScreenRectangle();
+            int hit = 0;
+            for (int i = 1; i <= 3; i++)
+                if (MapButton(mapRectangle, i).Contains(mousePosition)) hit = i;
+            int clicked = _mapClicks.Update(hit, pointer);
+            if (clicked == 1)
             {
-                int markerId = kvp.Key;
-                Vector2 screenPos = kvp.Value;
-                float distSq = Vector2.DistanceSquared(mousePos.ToVector2(), screenPos);
+                Hide();
+                return;
+            }
+            if (_canCommand && hit == 0) UpdateCommands(mapRectangle);
+            else if (!_canCommand) ResetCommands();
+            else _commandClicks.Reset();
 
-                if (distSq < closestDistSq)
+            int zoomDirection = clicked == 2 ? 1 : clicked == 3 ? -1 : 0;
+            if (mapRectangle.Contains(mousePosition))
+                zoomDirection += Math.Sign(MuGame.Instance.UiMouseState.ScrollWheelValue - MuGame.Instance.PrevUiMouseState.ScrollWheelValue);
+            if (zoomDirection != 0)
+            {
+                _zoom = MathHelper.Clamp(_zoom + zoomDirection * ZoomStep, MinZoom, MaxZoom);
+                _nextMapRefresh = 0;
+            }
+
+            // Refresh the off-screen surface outside the HUD batch. Hover stays
+            // responsive on every frame, including after a zoom or layout change.
+            double now = gameTime.TotalGameTime.TotalSeconds;
+            if (now >= _nextMapRefresh || now < _nextMapRefresh - MapRefreshInterval ||
+                _terrainTextureDirty || _mapSurface == null || _mapSurface.IsDisposed ||
+                mapRectangle != _lastMapRectangle)
+            {
+                EnsureTerrainTexture();
+                RenderMapSurface(gameTime);
+                _lastMapRectangle = mapRectangle;
+                _nextMapRefresh = now + MapRefreshInterval;
+            }
+
+            UpdateTooltip(mousePosition, mapRectangle);
+        }
+
+        // Leave the central map click-through outside sieges. The toolbar sits between command rows.
+        internal override bool ContainsUiPoint(Point point)
+        {
+            var map = GetMapScreenRectangle();
+            bool wheel = MuGame.Instance.UiMouseState.ScrollWheelValue != MuGame.Instance.PrevUiMouseState.ScrollWheelValue;
+            return ((_canCommand || wheel) && map.Contains(point)) || MapButton(map, 1).Contains(point)
+                || MapButton(map, 2).Contains(point) || MapButton(map, 3).Contains(point);
+        }
+
+        private static Rectangle MapButton(Rectangle map, int id) =>
+            new(map.Right - 46, map.Y + 44 + (id - 1) * 48, 42, 42);
+
+        private void ResetCommands()
+        {
+            _commandClicks.Reset();
+            _group = _order = -1;
+            _canCommand = false;
+        }
+
+        private static bool CanCommand()
+        {
+            var network = MuGame.Network;
+            if (network?.GetCharacterState().MapId != CastleSiegeManager.SiegeMapId)
+                return false;
+            var guild = network.GetGuildManager();
+            var siege = network.GetCastleSiegeManager();
+            return guild.IsGuildMaster && (guild.IsAllianceMaster || guild.OwnGuild?.AllianceName == string.Empty)
+                && siege.IsBattleRunning && siege.Side != CastleSiegeManager.JoinSide.None;
+        }
+
+        // Seven group slots across the top, three orders across the bottom.
+        private static Rectangle CommandButton(Rectangle map, int index)
+        {
+            bool group = index < 7;
+            int width = map.Width / (group ? 7 : 3);
+            return new Rectangle(map.X + (group ? index : index - 7) * width + 3,
+                group ? map.Y : map.Bottom - 34, width - 6, 34);
+        }
+
+        private void UpdateCommands(Rectangle map)
+        {
+            var pointer = OrnatePointer.Capture();
+            int hit = 0;
+            if (IsMouseOver && map.Contains(pointer.Position))
+            {
+                hit = 11;
+                for (int i = 0; i < 10; i++)
+                    if (CommandButton(map, i).Contains(pointer.Position)) { hit = i + 1; break; }
+            }
+
+            int clicked = _commandClicks.Update(hit, pointer) - 1;
+            if (clicked < 0) return;
+            if (clicked < 7)
+            {
+                _group = _group == clicked ? -1 : clicked;
+                _order = -1;
+            }
+            else if (_group >= 0 && clicked < 10)
+            {
+                _order = _order == clicked - 7 ? -1 : clicked - 7;
+            }
+            else if (_order >= 0 && Environment.TickCount64 >= _nextCommand &&
+                     TryGetCommandTile(pointer.Position, map, _renderedSource, out Point tile))
+            {
+                _ = MuGame.Network.GetCastleSiegeService().SendCommandAsync((byte)_group, (byte)tile.X, (byte)tile.Y, (byte)_order);
+                _nextCommand = Environment.TickCount64 + 1000;
+                _order = -1;
+            }
+        }
+
+        // Invert TryGetLocalMapPosition using the last displayed crop, even if the hero moved this frame.
+        internal static bool TryGetCommandTile(Point pointer, Rectangle map, Rectangle source, out Point tile)
+        {
+            tile = default;
+            if (source.IsEmpty || !map.Contains(pointer)) return false;
+            var relative = new Vector2((pointer.X - map.X) / (float)map.Width - 0.5f,
+                                       (pointer.Y - map.Y) / (float)map.Height - 0.5f);
+            if (relative.LengthSquared() > 0.48f * 0.48f) return false;
+            var uv = Vector2.Transform(relative, Matrix.Transpose(MapRotationMatrix)) / MapCoverageScale;
+            tile = new Point((int)MathF.Round(source.Y + (uv.Y + 0.5f) * source.Height - TerrainTexturePadding),
+                             (int)MathF.Round(source.X + (uv.X + 0.5f) * source.Width - TerrainTexturePadding));
+            return (uint)tile.X < TerrainSize && (uint)tile.Y < TerrainSize;
+        }
+
+        private void DrawCommands(SpriteBatch sb)
+        {
+            Rectangle map = GetMapScreenRectangle();
+            for (int i = 0; i < 10; i++)
+            {
+                bool selected = i < 7 ? i == _group : i - 7 == _order;
+                PlayerShopUi.DrawButton(sb, CommandButton(map, i), i < 7 ? $"G{i + 1}" : Orders[i - 7],
+                    _commandClicks.IsHover(i + 1), i < 7 || _group >= 0,
+                    selected ? ModernHudTheme.Success : ModernHudTheme.Accent, Alpha);
+            }
+        }
+
+        private void UpdateTooltip(Point mousePosition, Rectangle mapRectangle)
+        {
+            _tooltipText = null;
+            if (!mapRectangle.Contains(mousePosition))
+            {
+                return;
+            }
+
+            float hoverRadius = MarkerHoverRadius * Scale;
+            float closestDistanceSquared = hoverRadius * hoverRadius;
+            foreach (var target in _hoverTargets)
+            {
+                float distanceSquared = Vector2.DistanceSquared(mousePosition.ToVector2(), target.Position);
+                if (distanceSquared < closestDistanceSquared)
                 {
-                    closestDistSq = distSq;
-                    hoveredMarker = null;
-                    for (int m = 0; m < _markers.Count; m++)
-                    {
-                        if (_markers[m].ID == markerId)
-                        {
-                            hoveredMarker = _markers[m];
-                            break;
-                        }
-                    }
+                    closestDistanceSquared = distanceSquared;
+                    _tooltipText = target.Text;
                 }
             }
 
-            if (hoveredMarker != null)
+            if (!string.IsNullOrWhiteSpace(_tooltipText))
             {
-                _tooltipLabel.Text = hoveredMarker.Name;
-                _tooltipLabel.Visible = true;
-                // Position tooltip near mouse
-                _tooltipLabel.X = mousePos.X + 10;
-                _tooltipLabel.Y = mousePos.Y + 10;
-                // Ensure tooltip stays on screen (basic check)
-                if (_tooltipLabel.X + _tooltipLabel.ViewSize.X > UiScaler.VirtualSize.X)
-                    _tooltipLabel.X = mousePos.X - _tooltipLabel.ViewSize.X - 5;
-                if (_tooltipLabel.Y + _tooltipLabel.ViewSize.Y > UiScaler.VirtualSize.Y)
-                    _tooltipLabel.Y = mousePos.Y - _tooltipLabel.ViewSize.Y - 5;
-
-                _tooltipLabel.BringToFront(); // Make sure tooltip is drawn over other map elements
-            }
-            else
-            {
-                _tooltipLabel.Visible = false;
+                _tooltipPosition = mousePosition.ToVector2() + new Vector2(12f, 12f);
             }
         }
 
         public override void Draw(GameTime gameTime)
         {
-            if (!Visible || Status != GameControlStatus.Ready) return;
-
-            var spriteBatch = GraphicsManager.Instance.Sprite;
-
-            if (_mobileDockedMode)
+            if (!Visible || Status != GameControlStatus.Ready)
             {
-                UpdateHeaderState();
-                MobileDockedLayout layout = ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded);
-                EnsureMobileUiTextures(GraphicsManager.Instance?.GraphicsDevice);
+                return;
+            }
 
-                if (!IsWarpDropdownOpen)
-                {
-                    DrawCircularMap(layout.MapRect);
-
-                    using (new SpriteBatchScope(
-                        spriteBatch,
-                        SpriteSortMode.Deferred,
-                        BlendState.AlphaBlend,
-                        SamplerState.LinearClamp,
-                        DepthStencilState.None,
-                        RasterizerState.CullNone,
-                        transform: UiScaler.SpriteTransform))
-                    {
-                        DrawCircularMapMarkersAndPath(spriteBatch, layout.MapRect);
-                        DrawPlayerMarker(spriteBatch, layout.MapRect);
-                        DrawMobileMapFrame(spriteBatch, layout.MapRect);
-                    }
-                }
-
-                // Draw header text/arrow in native actual pixels for crisp Retina rendering.
-                using (new SpriteBatchScope(
+            SpriteBatch spriteBatch = GraphicsManager.Instance.Sprite;
+            SpriteBatchScope? scope = null;
+            if (!SpriteBatchScope.BatchIsBegun)
+            {
+                scope = new SpriteBatchScope(
                     spriteBatch,
                     SpriteSortMode.Deferred,
                     BlendState.AlphaBlend,
                     SamplerState.LinearClamp,
-                    DepthStencilState.None,
-                    RasterizerState.CullNone,
-                    null,
-                    Matrix.Identity))
-                {
-                    DrawMobileHeader(spriteBatch, in layout);
-                }
+                    transform: UiScaler.SpriteTransform);
             }
-            else
+
+            try
             {
-                Rectangle destRect = GetMapScreenRect();
-                using (new SpriteBatchScope(
-                    spriteBatch,
-                    SpriteSortMode.Deferred,
-                    BlendState.AlphaBlend,
-                    SamplerState.LinearClamp,
-                    DepthStencilState.None,
-                    RasterizerState.CullNone,
-                    transform: UiScaler.SpriteTransform))
-                {
-                    DrawMap(spriteBatch, destRect);
-                    DrawPlayerMarker(spriteBatch, destRect);
-                    DrawFrame(spriteBatch);
-                }
-                base.Draw(gameTime);
+                DrawMapSurface(spriteBatch);
+                if (_canCommand) DrawCommands(spriteBatch);
+                else DrawOverlayCaption(spriteBatch);
+                var map = GetMapScreenRectangle();
+                PlayerShopUi.DrawButton(spriteBatch, MapButton(map, 1), "X", _mapClicks.IsHover(1), true, ModernHudTheme.Danger, Alpha, 17f);
+                PlayerShopUi.DrawButton(spriteBatch, MapButton(map, 2), "+", _mapClicks.IsHover(2), _zoom < MaxZoom, ModernHudTheme.Accent, Alpha, 21f);
+                PlayerShopUi.DrawButton(spriteBatch, MapButton(map, 3), "-", _mapClicks.IsHover(3), _zoom > MinZoom, ModernHudTheme.Accent, Alpha, 21f);
+                if (_mapClicks.Hover == ClickTracker.None) DrawTooltip(spriteBatch);
+            }
+            finally
+            {
+                scope?.Dispose();
             }
         }
 
-        private Rectangle GetMapScreenRect()
+        private void EnsureTerrainTexture()
         {
-            if (_mobileDockedMode)
-            {
-                return ComputeMobileDockedLayout(UiScaler.VirtualSize, _isExpanded).MapRect;
-            }
-
-            // Calculate the rectangle on the screen where the map itself is displayed
-            // This depends on your frame drawing logic. Assuming frame adds 'frameThickness' padding.
-            int frameThickness = 10; // Match UpdateLayout calculation
-            return new Rectangle(
-                DisplayRectangle.X + frameThickness,
-                DisplayRectangle.Y + frameThickness,
-                MAP_DISPLAY_SIZE,
-                MAP_DISPLAY_SIZE);
-        }
-
-        private static void EnsureMobileUiTextures(GraphicsDevice device)
-        {
-            if (device == null || device.IsDisposed)
-                return;
-
-            if (_cachedMobileUiDevice == device &&
-                _cachedPlayerDotTexture != null && !_cachedPlayerDotTexture.IsDisposed &&
-                _cachedDownTriangleTexture != null && !_cachedDownTriangleTexture.IsDisposed &&
-                _cachedHeaderRoundedTexture != null && !_cachedHeaderRoundedTexture.IsDisposed &&
-                _cachedZoomBtnRoundedTexture != null && !_cachedZoomBtnRoundedTexture.IsDisposed &&
-                _cachedZoomBtnBorderTexture != null && !_cachedZoomBtnBorderTexture.IsDisposed &&
-                _cachedCircleRingTexture != null && !_cachedCircleRingTexture.IsDisposed)
+            GraphicsDevice graphicsDevice = GraphicsManager.Instance.GraphicsDevice;
+            if (graphicsDevice == null)
             {
                 return;
             }
 
-            _cachedPlayerDotTexture?.Dispose();
-            _cachedDownTriangleTexture?.Dispose();
-            _cachedHeaderRoundedTexture?.Dispose();
-            _cachedZoomBtnRoundedTexture?.Dispose();
-            _cachedZoomBtnBorderTexture?.Dispose();
-            _cachedCircleRingTexture?.Dispose();
-
-            _cachedPlayerDotTexture = CreatePlayerDotTexture(device, 128);
-            _cachedDownTriangleTexture = CreateDownTriangleTexture(device, 128);
-            _cachedHeaderRoundedTexture = Mobile.MobileHudTheme.CreateRoundedRectTexture(
-                device, 512, 128, 22f,
-                roundTopLeft: true, roundTopRight: true, roundBottomLeft: false, roundBottomRight: false);
-            _cachedZoomBtnRoundedTexture = Mobile.MobileHudTheme.CreateRoundedRectTexture(
-                device, 128, 128, 22f);
-            _cachedZoomBtnBorderTexture = Mobile.MobileHudTheme.CreateRoundedRectBorderTexture(
-                device, 128, 128, 22f, 4.5f);
-            _cachedCircleRingTexture = CreateCircleRingTexture(device, 256);
-            _cachedMobileUiDevice = device;
-        }
-
-        private static Texture2D CreateCircleRingTexture(GraphicsDevice device, int size)
-        {
-            var pixels = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float outerR = half - 1.5f;
-            float thickness = size * 0.022f;
-            float innerR = outerR - thickness;
-
-            for (int y = 0; y < size; y++)
+            if (_edgeMaskTexture == null || _edgeMaskTexture.IsDisposed)
             {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = x - half;
-                    float dy = y - half;
-                    float dist = MathF.Sqrt(dx * dx + dy * dy);
-                    if (dist < innerR - 2f || dist > outerR + 2f)
-                    {
-                        pixels[y * size + x] = Color.Transparent;
-                        continue;
-                    }
-
-                    float outerEdge = Math.Clamp(outerR + 0.8f - dist, 0f, 1f);
-                    float innerEdge = Math.Clamp(dist - innerR + 0.8f, 0f, 1f);
-                    float a = outerEdge * innerEdge;
-                    byte v = (byte)Math.Clamp(MathF.Round(a * 255f), 0f, 255f);
-                    pixels[y * size + x] = new Color(v, v, v, v);
-                }
+                _edgeMaskTexture = CreateEdgeMaskTexture(graphicsDevice);
             }
 
-            return Mobile.MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
-        }
-
-        private static Texture2D CreatePlayerDotTexture(GraphicsDevice device, int size)
-        {
-            var pixels = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float maxR = half - 0.5f;
-            float coreR = size * 0.17f;
-
-            for (int y = 0; y < size; y++)
+            if (!_terrainTextureDirty)
             {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = x - half;
-                    float dy = y - half;
-                    float dist = MathF.Sqrt(dx * dx + dy * dy);
-                    if (dist > maxR)
-                    {
-                        pixels[y * size + x] = Color.Transparent;
-                        continue;
-                    }
-
-                    // Soft radial green halo + bright green core, NO white box/ring.
-                    float coreA = Math.Clamp(coreR - dist + 1.0f, 0f, 1f);
-                    float haloT = Math.Clamp(1f - dist / maxR, 0f, 1f);
-                    float haloA = haloT * haloT * 0.55f;
-                    float outA = Math.Clamp(coreA + haloA * (1f - coreA), 0f, 1f);
-
-                    float baseR = MathHelper.Lerp(MobileTheme.PlayerHalo.R, MobileTheme.PlayerDot.R, coreA);
-                    float baseG = MathHelper.Lerp(MobileTheme.PlayerHalo.G, MobileTheme.PlayerDot.G, coreA);
-                    float baseB = MathHelper.Lerp(MobileTheme.PlayerHalo.B, MobileTheme.PlayerDot.B, coreA);
-
-                    pixels[y * size + x] = new Color(
-                        (byte)Math.Clamp(MathF.Round(baseR * outA), 0f, 255f),
-                        (byte)Math.Clamp(MathF.Round(baseG * outA), 0f, 255f),
-                        (byte)Math.Clamp(MathF.Round(baseB * outA), 0f, 255f),
-                        (byte)Math.Clamp(MathF.Round(outA * 255f), 0f, 255f));
-                }
-            }
-
-            return Mobile.MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
-        }
-
-        private static Texture2D CreateDownTriangleTexture(GraphicsDevice device, int size)
-        {
-            var pixels = new Color[size * size];
-            float half = (size - 1) * 0.5f;
-            float topY = size * 0.22f;
-            float botY = size * 0.78f;
-            float triH = botY - topY;
-            float maxHalfW = size * 0.44f;
-
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    if (y < topY - 1f || y > botY + 1f)
-                    {
-                        pixels[y * size + x] = Color.Transparent;
-                        continue;
-                    }
-
-                    float t = Math.Clamp((y - topY) / triH, 0f, 1f);
-                    float allowedHalfW = maxHalfW * (1f - t);
-                    float vAlpha = Math.Clamp(MathF.Min(y - (topY - 0.5f), (botY + 0.5f) - y), 0f, 1f);
-                    float hAlpha = Math.Clamp(allowedHalfW - MathF.Abs(x - half) + 0.85f, 0f, 1f);
-                    float a = vAlpha * hAlpha;
-                    byte v = (byte)Math.Clamp(MathF.Round(a * 255f), 0f, 255f);
-                    pixels[y * size + x] = new Color(v, v, v, v);
-                }
-            }
-
-            return Mobile.MobileHudTheme.CreateMipmappedTexture(device, size, size, pixels);
-        }
-
-        private void DrawMobileHeader(SpriteBatch spriteBatch, in MobileDockedLayout layout)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            SpriteFont font = GraphicsManager.Instance.Font;
-            if (pixel == null)
                 return;
-
-            Rectangle headerRect = UiScaler.ToActual(layout.HeaderRect);
-            float scaleRef = MathF.Max(0.4f, UiScaler.ActualSize.Y / Mobile.MobileHudMetrics.HudReferenceHeight);
-
-            // Dark rounded header, NO gray border.
-            if (_cachedHeaderRoundedTexture != null)
-                spriteBatch.Draw(_cachedHeaderRoundedTexture, headerRect, MobileTheme.HeaderBg);
-            else
-                spriteBatch.Draw(pixel, headerRect, MobileTheme.HeaderBg);
-
-            if (font != null)
-            {
-                if (_headerTitleSizeDirty || !ReferenceEquals(_cachedHeaderFont, font))
-                {
-                    _cachedHeaderFont = font;
-                    _headerTitleRawSize = font.MeasureString(_headerTitleText);
-                    _headerTitleSizeDirty = false;
-                }
-
-                float padX = MathF.Max(8f, MathF.Round(16f * scaleRef));
-                float triGap = MathF.Max(5f, MathF.Round(8f * scaleRef));
-                float triSize = MathF.Max(10f, MathF.Round(headerRect.Height * 0.24f));
-
-                float hudFontMul = Math.Clamp(Configuration.GameSettingsStore.Current.HudFontSizePercent / 100f, 0.75f, 1.4f);
-                float maxTextW = MathF.Max(20f, headerRect.Width - padX * 2f - triGap - triSize);
-                float maxTextH = MathF.Max(12f, headerRect.Height * 0.56f);
-                Vector2 rawSize = _headerTitleRawSize;
-                float textScale = MathF.Min(
-                    (headerRect.Height * 0.44f * hudFontMul) / MathF.Max(rawSize.Y, 1f),
-                    MathF.Min(maxTextH / MathF.Max(rawSize.Y, 1f), maxTextW / MathF.Max(rawSize.X, 1f)));
-                textScale = Math.Clamp(textScale, 0.30f, 1.45f);
-
-                Vector2 textSize = rawSize * textScale;
-                // Left-aligned map name + coords with dropdown arrow right next to it.
-                float startX = MathF.Round(headerRect.X + padX);
-                Vector2 textPos = new(
-                    startX,
-                    MathF.Round(headerRect.Y + (headerRect.Height - textSize.Y) * 0.5f));
-
-                float shadowOff = MathF.Max(1f, MathF.Round(1.2f * scaleRef));
-                float boldOff = MathF.Max(0.55f, 0.7f * scaleRef);
-                spriteBatch.DrawString(font, _headerTitleText, textPos + new Vector2(shadowOff, shadowOff), Color.Black * 0.88f, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
-                spriteBatch.DrawString(font, _headerTitleText, textPos, MobileTheme.TextGold, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
-                spriteBatch.DrawString(font, _headerTitleText, textPos + new Vector2(boldOff, 0f), MobileTheme.TextGold, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
-
-                if (_cachedDownTriangleTexture != null)
-                {
-                    int triInt = Math.Max(8, (int)MathF.Round(triSize));
-                    var triRect = new Rectangle(
-                        (int)MathF.Round(startX + textSize.X + triGap),
-                        (int)MathF.Round(headerRect.Y + (headerRect.Height - triInt) * 0.5f + 1f * scaleRef),
-                        triInt,
-                        triInt);
-                    spriteBatch.Draw(
-                        _cachedDownTriangleTexture,
-                        triRect,
-                        null,
-                        MobileTheme.TextGold,
-                        0f,
-                        Vector2.Zero,
-                        IsWarpDropdownOpen ? SpriteEffects.FlipVertically : SpriteEffects.None,
-                        0f);
-                }
             }
-        }
 
-        private void DrawMobileMapFrame(SpriteBatch spriteBatch, Rectangle mapRect)
-        {
-            if (_cachedCircleRingTexture == null || _cachedCircleRingTexture.IsDisposed)
+            _terrainTextureDirty = false;
+            _terrainMapTexture?.Dispose();
+            _terrainMapTexture = null;
+            _terrainReliefTexture?.Dispose();
+            _terrainReliefTexture = null;
+
+            if (_terrainMapPixels == null)
+            {
                 return;
+            }
 
-            // Soft, balanced white rim matching potion slots and skill buttons.
-            Color rimColor = _isExpanded
-                ? new Color(242, 245, 250, 205)
-                : new Color(235, 238, 244, 155);
-            spriteBatch.Draw(_cachedCircleRingTexture, mapRect, rimColor);
+            _terrainMapTexture = new Texture2D(
+                graphicsDevice,
+                TerrainTextureSize,
+                TerrainTextureSize,
+                false,
+                SurfaceFormat.Color);
+            _terrainMapTexture.SetData(_terrainMapPixels);
+
+            if (_terrainReliefPixels != null)
+            {
+                _terrainReliefTexture = new Texture2D(
+                    graphicsDevice,
+                    TerrainTextureSize,
+                    TerrainTextureSize,
+                    false,
+                    SurfaceFormat.Color);
+                _terrainReliefTexture.SetData(_terrainReliefPixels);
+            }
         }
 
-        private void DrawCircularMap(Rectangle destRect)
+        private static Texture2D CreateEdgeMaskTexture(GraphicsDevice graphicsDevice)
         {
-            var gd = GraphicsManager.Instance?.GraphicsDevice;
-            if (gd == null || gd.IsDisposed)
+            var texture = new Texture2D(
+                graphicsDevice,
+                EdgeMaskSize,
+                EdgeMaskSize,
+                false,
+                SurfaceFormat.Color);
+            var pixels = new Color[EdgeMaskSize * EdgeMaskSize];
+            float center = EdgeMaskSize * 0.5f;
+
+            for (int y = 0; y < EdgeMaskSize; y++)
+            {
+                for (int x = 0; x < EdgeMaskSize; x++)
+                {
+                    float normalizedX = (x + 0.5f - center) / center;
+                    float normalizedY = (y + 0.5f - center) / center;
+                    float angle = MathF.Atan2(normalizedY, normalizedX);
+                    float organicOffset = MathF.Sin(angle * 5f) * 0.012f + MathF.Cos(angle * 3f) * 0.008f;
+                    float radius = MathF.Sqrt(normalizedX * normalizedX + normalizedY * normalizedY) + organicOffset;
+                    float fade = MathHelper.Clamp((radius - 0.64f) / 0.34f, 0f, 1f);
+                    fade = fade * fade * (3f - 2f * fade);
+                    int alpha = (int)MathF.Round((1f - fade) * 255f);
+                    pixels[y * EdgeMaskSize + x] = Color.FromNonPremultiplied(255, 255, 255, alpha);
+                }
+            }
+
+            texture.SetData(pixels);
+            return texture;
+        }
+
+        private void RenderMapSurface(GameTime gameTime)
+        {
+            _renderedSource = Rectangle.Empty;
+            _hoverTargets.Clear();
+            if (_terrainMapTexture == null)
+            {
                 return;
-
-            Texture2D tex = _texMap;
-            WalkableWorldControl walkableWorld = null;
-            bool hasWorld = tex != null && tex.Width > 0 && tex.Height > 0 &&
-                            _gameScene?.World is WalkableWorldControl ww && ww.Walker != null &&
-                            (walkableWorld = ww) != null;
-
-            if (!hasWorld)
-            {
-                _hasLastMapSourceRect = false;
-                _hasMapViewRect = false;
-                tex = GraphicsManager.Instance?.Pixel;
-                if (tex == null)
-                    return;
-            }
-            else
-            {
-                var player = walkableWorld.Walker;
-                float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-                float playerRelX = Math.Clamp(player.Position.X / mapWorldSize, 0f, 1f);
-                float playerRelY = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f);
-
-                // World Y -> Texture U (horizontal), World X -> Texture V (vertical).
-                float sourceCenterX = playerRelY * _mapTextureSize.X + _panOffsetTexels.X;
-                float sourceCenterY = playerRelX * _mapTextureSize.Y + _panOffsetTexels.Y;
-
-                // Keep square texel sampling for a true undistorted circular map (sub-pixel float precision).
-                float zoomSpan = _isExpanded ? _currentZoom * 1.15f : _currentZoom;
-                float viewW = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.X, 1f, tex.Width);
-                float viewH = Math.Clamp((zoomSpan / mapWorldSize) * _mapTextureSize.Y, 1f, tex.Height);
-
-                float srcXF = sourceCenterX - viewW * 0.5f;
-                float srcYF = sourceCenterY - viewH * 0.5f;
-
-                _mapViewRectF = new Vector4(srcXF, srcYF, viewW, viewH);
-                _hasMapViewRect = true;
-
-                int intW = Math.Clamp((int)MathF.Round(viewW), 1, tex.Width);
-                int intH = Math.Clamp((int)MathF.Round(viewH), 1, tex.Height);
-                int intX = Math.Clamp((int)MathF.Round(srcXF), 0, Math.Max(0, tex.Width - intW));
-                int intY = Math.Clamp((int)MathF.Round(srcYF), 0, Math.Max(0, tex.Height - intH));
-                _lastMapSourceRect = new Rectangle(intX, intY, intW, intH);
-                _hasLastMapSourceRect = true;
             }
 
-            if (_circleMapEffect == null || _circleMapEffect.IsDisposed || _circleMapEffect.GraphicsDevice != gd)
+            GraphicsDevice graphicsDevice = GraphicsManager.Instance.GraphicsDevice;
+            if (graphicsDevice == null)
             {
-                _circleMapEffect?.Dispose();
-                _circleMapEffect = new BasicEffect(gd)
-                {
-                    TextureEnabled = true,
-                    VertexColorEnabled = false,
-                    LightingEnabled = false,
-                    World = Matrix.Identity,
-                    View = Matrix.Identity
-                };
-            }
-
-            _circleVertices ??= new VertexPositionTexture[CircleSegments * 3];
-
-            Rectangle actualRect = UiScaler.ToActual(destRect);
-            float cx = actualRect.X + actualRect.Width * 0.5f;
-            float cy = actualRect.Y + actualRect.Height * 0.5f;
-            float rx = MathF.Max(1f, actualRect.Width * 0.5f - 1f);
-            float ry = MathF.Max(1f, actualRect.Height * 0.5f - 1f);
-
-            float u0 = 0f, v0 = 0f, u1 = 1f, v1 = 1f;
-            if (hasWorld)
-            {
-                u0 = _mapViewRectF.X / tex.Width;
-                v0 = _mapViewRectF.Y / tex.Height;
-                u1 = (_mapViewRectF.X + _mapViewRectF.Z) / tex.Width;
-                v1 = (_mapViewRectF.Y + _mapViewRectF.W) / tex.Height;
-            }
-
-            float uMid = (u0 + u1) * 0.5f;
-            float vMid = (v0 + v1) * 0.5f;
-            float uRad = (u1 - u0) * 0.5f;
-            float vRad = (v1 - v0) * 0.5f;
-
-            for (int i = 0; i < CircleSegments; i++)
-            {
-                float a0 = (i / (float)CircleSegments) * MathHelper.TwoPi;
-                float a1 = ((i + 1) / (float)CircleSegments) * MathHelper.TwoPi;
-                float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
-                float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
-
-                int idx = i * 3;
-                _circleVertices[idx] = new VertexPositionTexture(new Vector3(cx, cy, 0f), new Vector2(uMid, vMid));
-                _circleVertices[idx + 1] = new VertexPositionTexture(new Vector3(cx + c0 * rx, cy + s0 * ry, 0f), new Vector2(uMid + c0 * uRad, vMid + s0 * vRad));
-                _circleVertices[idx + 2] = new VertexPositionTexture(new Vector3(cx + c1 * rx, cy + s1 * ry, 0f), new Vector2(uMid + c1 * uRad, vMid + s1 * vRad));
-            }
-
-            Viewport vp = gd.Viewport;
-            _circleMapEffect.Projection = Matrix.CreateOrthographicOffCenter(0f, Math.Max(1, vp.Width), Math.Max(1, vp.Height), 0f, -1f, 1f);
-            _circleMapEffect.Texture = tex;
-            _circleMapEffect.DiffuseColor = hasWorld ? Vector3.One : new Vector3(MobileTheme.MapBg.R / 255f, MobileTheme.MapBg.G / 255f, MobileTheme.MapBg.B / 255f);
-            _circleMapEffect.Alpha = hasWorld ? 0.96f : 0.90f;
-
-            var prevBlend = gd.BlendState;
-            var prevDepth = gd.DepthStencilState;
-            var prevRaster = gd.RasterizerState;
-            var prevSampler = gd.SamplerStates[0];
-
-            gd.BlendState = BlendState.AlphaBlend;
-            gd.DepthStencilState = DepthStencilState.None;
-            gd.RasterizerState = RasterizerState.CullNone;
-            gd.SamplerStates[0] = SamplerState.LinearClamp;
-
-            foreach (var pass in _circleMapEffect.CurrentTechnique.Passes)
-            {
-                pass.Apply();
-                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _circleVertices, 0, CircleSegments);
-            }
-
-            gd.BlendState = prevBlend;
-            gd.DepthStencilState = prevDepth;
-            gd.RasterizerState = prevRaster;
-            gd.SamplerStates[0] = prevSampler;
-        }
-
-        private bool TryProjectTileToMap(Vector2 tile, Rectangle destRect, out Vector2 screenPos)
-        {
-            screenPos = Vector2.Zero;
-            if ((!_hasMapViewRect && !_hasLastMapSourceRect) || _mapTextureSize.X <= 0f || _mapTextureSize.Y <= 0f)
-            {
-                return false;
-            }
-
-            float vx = _hasMapViewRect ? _mapViewRectF.X : _lastMapSourceRect.X;
-            float vy = _hasMapViewRect ? _mapViewRectF.Y : _lastMapSourceRect.Y;
-            float vw = _hasMapViewRect ? _mapViewRectF.Z : _lastMapSourceRect.Width;
-            float vh = _hasMapViewRect ? _mapViewRectF.W : _lastMapSourceRect.Height;
-            if (vw <= 0f || vh <= 0f)
-                return false;
-
-            float u = Math.Clamp(tile.Y / Constants.TERRAIN_SIZE, 0f, 1f) * _mapTextureSize.X;
-            float v = Math.Clamp(tile.X / Constants.TERRAIN_SIZE, 0f, 1f) * _mapTextureSize.Y;
-            float rx = (u - vx) / vw;
-            float ry = (v - vy) / vh;
-            screenPos = new Vector2(destRect.X + rx * destRect.Width, destRect.Y + ry * destRect.Height);
-
-            Vector2 c = new(destRect.X + destRect.Width * 0.5f, destRect.Y + destRect.Height * 0.5f);
-            return Mobile.MobileHudMetrics.ContainsEllipse(screenPos, c, destRect.Width * 0.45f, destRect.Height * 0.45f);
-        }
-
-        private void DrawCircularMapMarkersAndPath(SpriteBatch spriteBatch, Rectangle destRect)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null || !_hasLastMapSourceRect)
                 return;
-
-            Vector2 circleCenter = new(destRect.X + destRect.Width * 0.5f, destRect.Y + destRect.Height * 0.5f);
-            float radX = destRect.Width * 0.46f;
-            float radY = destRect.Height * 0.46f;
-
-            // NPC / Portal markers clipped inside the circular map.
-            foreach (var marker in _markers)
-            {
-                if (!TryProjectTileToMap(marker.Location, destRect, out Vector2 pos))
-                    continue;
-                if (!Mobile.MobileHudMetrics.ContainsEllipse(pos, circleCenter, radX, radY))
-                    continue;
-
-                Texture2D iconTexture = marker.Kind == MiniMapMarkerKind.NPC ? _texNpcIcon : _texPortalIcon;
-                if (iconTexture != null)
-                {
-                    float markerRotation = MathHelper.ToRadians(marker.Rotation) + MathHelper.PiOver2;
-                    spriteBatch.Draw(
-                        iconTexture,
-                        pos,
-                        null,
-                        Color.White,
-                        markerRotation,
-                        new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f),
-                        0.46f,
-                        SpriteEffects.None,
-                        0f);
-                }
-                else
-                {
-                    Color dotColor = marker.Kind == MiniMapMarkerKind.Portal ? MobileTheme.PortalDot : MobileTheme.NpcDot;
-                    int px = (int)MathF.Round(pos.X);
-                    int py = (int)MathF.Round(pos.Y);
-                    spriteBatch.Draw(pixel, new Rectangle(px - 2, py - 2, 5, 5), MobileTheme.PlayerDotRing);
-                    spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 3, 3), dotColor);
-                }
             }
 
-            // Pulsing colored auto-walk target marker + dotted trail from player to destination.
-            if (_moveTargetTile.HasValue && _gameScene?.World is WalkableWorldControl walkable && walkable.Walker != null)
+            if (_markerAtlas == null || _markerAtlas.IsDisposed)
+                _markerAtlas = CreateMarkerAtlas(graphicsDevice);
+
+            if (_mapSurface == null || _mapSurface.IsDisposed)
             {
-                Vector2 playerTile = new(walkable.Walker.Position.X / Constants.TERRAIN_SCALE, walkable.Walker.Position.Y / Constants.TERRAIN_SCALE);
-                Vector2 targetTile = _moveTargetTile.Value;
+                Client.Main.Graphics.UiRenderTargetPool.Return(_mapSurface);
+                _mapSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(graphicsDevice, MapSize, MapSize);
+            }
 
-                bool hasPlayer = TryProjectTileToMap(playerTile, destRect, out Vector2 playerPos);
-                bool hasTarget = TryProjectTileToMap(targetTile, destRect, out Vector2 targetPos);
+            RenderTargetBinding[] previousTargets = graphicsDevice.GetRenderTargets();
+            Viewport previousViewport = graphicsDevice.Viewport;
+            try
+            {
+                graphicsDevice.SetRenderTarget(_mapSurface);
+                graphicsDevice.Clear(Color.Transparent);
 
-                if (hasPlayer && hasTarget)
+                SpriteBatch spriteBatch = GraphicsManager.Instance.Sprite;
+                using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp))
                 {
-                    Vector2 delta = targetPos - playerPos;
-                    float dist = delta.Length();
-                    if (dist > 8f)
-                    {
-                        int steps = Math.Clamp((int)(dist / 7f), 2, 18);
-                        for (int i = 1; i < steps; i++)
-                        {
-                            Vector2 p = Vector2.Lerp(playerPos, targetPos, i / (float)steps);
-                            if (Mobile.MobileHudMetrics.ContainsEllipse(p, circleCenter, radX, radY))
-                            {
-                                spriteBatch.Draw(pixel, new Rectangle((int)p.X - 1, (int)p.Y - 1, 2, 2), new Color(80, 238, 255, 195));
-                            }
-                        }
-                    }
-                }
-
-                if (hasTarget)
-                {
-                    float pulse = 0.5f + 0.5f * MathF.Sin(_targetPulseTime * 6.5f);
-                    int outerSz = (int)MathF.Round(10f + pulse * 8f);
-                    Color ringCol = Color.Lerp(new Color(40, 225, 255), new Color(255, 224, 96), pulse);
-
-                    if (_cachedCircleRingTexture != null)
+                    if (!TryGetPlayer(out PlayerObject player))
                     {
                         spriteBatch.Draw(
-                            _cachedCircleRingTexture,
-                            new Rectangle((int)MathF.Round(targetPos.X - outerSz * 0.5f), (int)MathF.Round(targetPos.Y - outerSz * 0.5f), outerSz, outerSz),
-                            ringCol * (0.95f - pulse * 0.25f));
-                    }
-                    int core = 5;
-                    spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(targetPos.X - core * 0.5f), (int)MathF.Round(targetPos.Y - core * 0.5f), core, core), new Color(255, 235, 95));
-                    spriteBatch.Draw(pixel, new Rectangle((int)MathF.Round(targetPos.X - 1.5f), (int)MathF.Round(targetPos.Y - 1.5f), 3, 3), new Color(255, 80, 80));
-                }
-            }
-        }
-
-        private void DrawMobileFallbackMap(SpriteBatch spriteBatch, Rectangle destRect)
-        {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null)
-                return;
-
-            spriteBatch.Draw(pixel, destRect, MobileTheme.MapBg);
-
-            // Subtle radar grid lines only while terrain data is still loading.
-            const int divisions = 4;
-            for (int i = 1; i < divisions; i++)
-            {
-                int gx = destRect.X + (destRect.Width * i) / divisions;
-                int gy = destRect.Y + (destRect.Height * i) / divisions;
-                spriteBatch.Draw(pixel, new Rectangle(gx, destRect.Y, 1, destRect.Height), MobileTheme.MapGridLine);
-                spriteBatch.Draw(pixel, new Rectangle(destRect.X, gy, destRect.Width, 1), MobileTheme.MapGridLine);
-            }
-        }
-
-        private void DrawMap(SpriteBatch spriteBatch, Rectangle destRect)
-        {
-            // Safely get the Walker
-            if (_texMap == null || _texMap.Width <= 0 || _texMap.Height <= 0 || !(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
-            {
-                _hasLastMapSourceRect = false;
-                if (_mobileDockedMode)
-                {
-                    DrawMobileFallbackMap(spriteBatch, destRect);
-                }
-                else
-                {
-                    spriteBatch.Draw(GraphicsManager.Instance.Pixel, destRect, Color.DarkSlateGray);
-                }
-                return;
-            }
-
-            var player = walkableWorld.Walker;
-            Vector2 playerWorldPos = new Vector2(player.Position.X, player.Position.Y);
-
-            // 1. Calculate the player's relative position in the world (0.0 to 1.0)
-            float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-            float playerRelX_World = Math.Clamp(playerWorldPos.X / mapWorldSize, 0f, 1f);
-            float playerRelY_World = Math.Clamp(playerWorldPos.Y / mapWorldSize, 0f, 1f);
-
-            // 2. Calculate the center of the source rectangle on the map texture
-            //    Map WORLD Y axis to TEXTURE U axis (horizontal)
-            //    Map WORLD X axis to TEXTURE V axis (vertical)
-            float sourceCenterX = playerRelY_World * _mapTextureSize.X;
-            float sourceCenterY = playerRelX_World * _mapTextureSize.Y;
-
-            // 3. Calculate the size of the source rectangle based on zoom
-            int sourceWidth = Math.Clamp((int)MathF.Round((_currentZoom / mapWorldSize) * _mapTextureSize.X), 1, _texMap.Width);
-            int sourceHeight = Math.Clamp((int)MathF.Round((_currentZoom / mapWorldSize) * _mapTextureSize.Y), 1, _texMap.Height);
-            if (_mobileDockedMode && destRect.Width > 0 && destRect.Height > 0)
-            {
-                float y2x = MathF.Max(0.25f, Mobile.MobileHudMetrics.HeightToWidthAspectFactor);
-                float physicalAspect = (destRect.Width / y2x) / destRect.Height;
-                if (physicalAspect > 0.01f)
-                {
-                    int targetW = (int)MathF.Round(sourceHeight * physicalAspect);
-                    if (targetW > _texMap.Width)
-                    {
-                        sourceWidth = _texMap.Width;
-                        sourceHeight = Math.Clamp((int)MathF.Round(sourceWidth / physicalAspect), 1, _texMap.Height);
+                            _terrainMapTexture,
+                            new Rectangle(0, 0, MapSize, MapSize),
+                            OverlayTheme.MapTint * 0.55f);
                     }
                     else
                     {
-                        sourceWidth = Math.Clamp(targetW, 1, _texMap.Width);
+                        Rectangle source = GetMapSourceRectangle(player);
+                    _renderedSource = source;
+                        Vector2 drawScale = new(
+                            MapSize * MapCoverageScale / source.Width,
+                            MapSize * MapCoverageScale / source.Height);
+                        Vector2 center = new(MapSize / 2f, MapSize / 2f);
+
+                        DrawIsometricMapLayer(spriteBatch, source, drawScale, center);
+
+                        DrawStaticMarkers(spriteBatch, source, drawScale, center);
+                        DrawWorldMarkers(spriteBatch, player, source, drawScale, center);
+                        DrawCastleSiegeMarkers(spriteBatch, source, drawScale, center);
+                        TryGetLocalMapPosition(GetPlayerTilePosition(player), source, drawScale, center, out Vector2 playerMapPosition);
+                        playerMapPosition.X = MathHelper.Clamp(playerMapPosition.X, 8f, MapSize - 8f);
+                        playerMapPosition.Y = MathHelper.Clamp(playerMapPosition.Y, 8f, MapSize - 8f);
+                        float pulse = 0.5f + MathF.Sin((float)gameTime.TotalGameTime.TotalSeconds * 4f) * 0.5f;
+                        DrawLocalPlayerMarker(spriteBatch, playerMapPosition, pulse);
                     }
                 }
+
+                if (_edgeMaskTexture != null && !_edgeMaskTexture.IsDisposed)
+                {
+                    using var maskScope = new SpriteBatchScope(
+                        spriteBatch,
+                        SpriteSortMode.Deferred,
+                        _edgeMaskBlendState,
+                        SamplerState.LinearClamp);
+                    spriteBatch.Draw(
+                        _edgeMaskTexture,
+                        new Rectangle(0, 0, MapSize, MapSize),
+                        Color.White);
+                }
             }
-
-            // 4. Clamp origin so the full viewport stays inside the texture whenever zoomed in.
-            int srcX = Math.Clamp((int)MathF.Round(sourceCenterX - sourceWidth * 0.5f), 0, Math.Max(0, _texMap.Width - sourceWidth));
-            int srcY = Math.Clamp((int)MathF.Round(sourceCenterY - sourceHeight * 0.5f), 0, Math.Max(0, _texMap.Height - sourceHeight));
-
-            Rectangle sourceRect = new Rectangle(srcX, srcY, sourceWidth, sourceHeight);
-            _lastMapSourceRect = sourceRect;
-            _hasLastMapSourceRect = true;
-
-            // 5. Calculate rotation (leaving at 0 for simplicity)
-            float rotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);
-
-            // 6. Draw the map texture
-            spriteBatch.Draw(
-                _texMap,
-                destRect,
-                sourceRect,
-                Color.White);
-
-            // 7. Draw Markers (NPCs, Portals)
-            DrawMarkers(spriteBatch, playerWorldPos, sourceRect, destRect, rotationRadians);
+            finally
+            {
+                graphicsDevice.SetRenderTargets(previousTargets);
+                graphicsDevice.Viewport = previousViewport;
+            }
         }
 
-        private void DrawMarkers(SpriteBatch spriteBatch, Vector2 playerWorldPos, Rectangle mapSourceRect, Rectangle screenDestRect, float mapRotationRadians)
+        private void DrawMapSurface(SpriteBatch spriteBatch)
         {
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-            if (_markers.Count == 0 || (_texNpcIcon == null && _texPortalIcon == null && pixel == null))
-                return;
-
-            _markerScreenPositions.Clear();
-
-            float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-            float scaleX = (float)screenDestRect.Width / mapSourceRect.Width;
-            float scaleY = (float)screenDestRect.Height / mapSourceRect.Height;
-            Vector2 sourceCenterTexPos = new Vector2(mapSourceRect.X + mapSourceRect.Width / 2f, mapSourceRect.Y + mapSourceRect.Height / 2f);
-            Matrix rotationMatrix = Matrix.CreateRotationZ(-mapRotationRadians);
-
-            foreach (var marker in _markers)
+            Rectangle destination = GetMapScreenRectangle();
+            if (_mapSurface != null && !_mapSurface.IsDisposed && _terrainMapTexture != null)
             {
-                Vector2 markerWorldPos = marker.Location * Constants.TERRAIN_SCALE;
+                spriteBatch.Draw(_mapSurface, destination, Color.White * (Alpha * 0.86f));
+                return;
+            }
 
-                // World Y -> Texture U, World X -> Texture V
-                Vector2 markerTexPos = new Vector2(
-                    (markerWorldPos.Y / mapWorldSize) * _mapTextureSize.X,
-                    (markerWorldPos.X / mapWorldSize) * _mapTextureSize.Y);
+            DrawCenteredText(spriteBatch, "Map unavailable", destination, OverlayTheme.Caption * 0.55f, 0.35f);
+        }
 
-                Vector2 relativeTexPos = markerTexPos - sourceCenterTexPos;
-                Vector2 relativeScreenPos = new Vector2(relativeTexPos.X * scaleX, relativeTexPos.Y * scaleY);
-                Vector2 rotatedRelativeScreenPos = Vector2.Transform(relativeScreenPos, rotationMatrix);
-                Vector2 finalScreenPos = new Vector2(screenDestRect.Center.X, screenDestRect.Center.Y) + rotatedRelativeScreenPos;
+        private void DrawIsometricMapLayer(
+            SpriteBatch spriteBatch,
+            Rectangle source,
+            Vector2 drawScale,
+            Vector2 center)
+        {
+            Vector2 origin = new(source.Width / 2f, source.Height / 2f);
 
-                if (!screenDestRect.Contains(finalScreenPos))
-                    continue;
-
-                Texture2D iconTexture = marker.Kind == MiniMapMarkerKind.NPC ? _texNpcIcon : _texPortalIcon;
-                if (iconTexture != null)
+            if (_terrainReliefTexture != null && !_terrainReliefTexture.IsDisposed)
+            {
+                for (int layer = ReliefLayerCount; layer >= 1; layer--)
                 {
-                    float markerRotation = MathHelper.ToRadians(marker.Rotation) - mapRotationRadians + MathHelper.PiOver2;
-                    Vector2 iconOrigin = new Vector2(iconTexture.Width / 2f, iconTexture.Height / 2f);
-                    float iconScale = _mobileDockedMode ? 0.5f : 0.6f;
-
                     spriteBatch.Draw(
-                        iconTexture,
-                        finalScreenPos,
-                        null,
-                        Color.White,
-                        markerRotation,
-                        iconOrigin,
-                        iconScale,
+                        _terrainReliefTexture,
+                        center + new Vector2(0f, layer * ReliefLayerOffset),
+                        source,
+                        Color.White * 0.3f,
+                        MapRotation,
+                        origin,
+                        drawScale,
                         SpriteEffects.None,
                         0f);
                 }
-                else if (pixel != null)
-                {
-                    Color dotColor = marker.Kind == MiniMapMarkerKind.Portal ? MobileTheme.PortalDot : MobileTheme.NpcDot;
-                    int px = (int)MathF.Round(finalScreenPos.X);
-                    int py = (int)MathF.Round(finalScreenPos.Y);
-                    spriteBatch.Draw(pixel, new Rectangle(px - 2, py - 2, 5, 5), MobileTheme.PlayerDotRing);
-                    spriteBatch.Draw(pixel, new Rectangle(px - 1, py - 1, 3, 3), dotColor);
-                }
-
-                _markerScreenPositions[marker.ID] = finalScreenPos;
-            }
-        }
-
-        private void DrawPlayerMarker(SpriteBatch spriteBatch, Rectangle destRect)
-        {
-            if (!(_gameScene?.World is WalkableWorldControl walkableWorld) || walkableWorld.Walker == null)
-                return;
-
-            var player = walkableWorld.Walker;
-            Vector2 markerPos = new Vector2(destRect.Center.X, destRect.Center.Y);
-
-            // Project exact player position inside the viewport (accurate during smooth pinch-zoom & pan).
-            if ((_hasMapViewRect || _hasLastMapSourceRect) && _texMap != null && _mapTextureSize.X > 0f && _mapTextureSize.Y > 0f)
-            {
-                float vx = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.X : _lastMapSourceRect.X;
-                float vy = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.Y : _lastMapSourceRect.Y;
-                float vw = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.Z : _lastMapSourceRect.Width;
-                float vh = (_mobileDockedMode && _hasMapViewRect) ? _mapViewRectF.W : _lastMapSourceRect.Height;
-                if (vw > 0f && vh > 0f)
-                {
-                    float mapWorldSize = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE;
-                    float u = Math.Clamp(player.Position.Y / mapWorldSize, 0f, 1f) * _mapTextureSize.X;
-                    float v = Math.Clamp(player.Position.X / mapWorldSize, 0f, 1f) * _mapTextureSize.Y;
-                    float rx = (u - vx) / vw;
-                    float ry = (v - vy) / vh;
-                    markerPos = new Vector2(
-                        destRect.X + rx * destRect.Width,
-                        destRect.Y + ry * destRect.Height);
-
-                    if (_mobileDockedMode)
-                    {
-                        Vector2 circleCenter = new(destRect.X + destRect.Width * 0.5f, destRect.Y + destRect.Height * 0.5f);
-                        if (!Mobile.MobileHudMetrics.ContainsEllipse(markerPos, circleCenter, destRect.Width * 0.46f, destRect.Height * 0.46f))
-                            return;
-                    }
-                    else
-                    {
-                        markerPos = new Vector2(
-                            destRect.X + Math.Clamp(rx, 0f, 1f) * destRect.Width,
-                            destRect.Y + Math.Clamp(ry, 0f, 1f) * destRect.Height);
-                    }
-                }
-            }
-
-            float mapRotationRadians = MathHelper.ToRadians(MAP_ROTATION_DEGREES);
-            float finalPlayerRotationOnMap = player.Angle.Z + MathHelper.PiOver2 - mapRotationRadians + MathHelper.ToRadians(PLAYER_ICON_ROTATION_OFFSET_DEGREES);
-
-            Texture2D pixel = GraphicsManager.Instance.Pixel;
-
-            if (_mobileDockedMode || _playerMarker?.Texture == null)
-            {
-                if (_mobileDockedMode && _cachedPlayerDotTexture != null)
-                {
-                    Vector2 radii = Mobile.MobileHudMetrics.RefCircleRadii(UiScaler.VirtualSize.ToVector2(), 34f);
-                    int dotW = Math.Max(6, (int)MathF.Round(radii.X * 2f));
-                    int dotH = Math.Max(6, (int)MathF.Round(radii.Y * 2f));
-                    var dotRect = new Rectangle(
-                        (int)MathF.Round(markerPos.X - dotW * 0.5f),
-                        (int)MathF.Round(markerPos.Y - dotH * 0.5f),
-                        dotW,
-                        dotH);
-                    spriteBatch.Draw(_cachedPlayerDotTexture, dotRect, Color.White);
-                    return;
-                }
-
-                if (pixel != null)
-                {
-                    int px = (int)MathF.Round(markerPos.X);
-                    int py = (int)MathF.Round(markerPos.Y);
-
-                    // High-contrast green position dot
-                    spriteBatch.Draw(pixel, new Rectangle(px - 4, py - 4, 8, 8), MobileTheme.PlayerDotRing);
-                    spriteBatch.Draw(pixel, new Rectangle(px - 3, py - 3, 6, 6), MobileTheme.PlayerDot);
-                }
-                return;
             }
 
             spriteBatch.Draw(
-                _playerMarker.Texture,
-                markerPos,
-                null,
-                Color.White,
-                finalPlayerRotationOnMap,
-                new Vector2(_playerMarker.Texture.Width / 2f, _playerMarker.Texture.Height / 2f),
-                1.0f,
+                _terrainMapTexture,
+                center,
+                source,
+                OverlayTheme.MapTint * 0.98f,
+                MapRotation,
+                origin,
+                drawScale,
                 SpriteEffects.None,
                 0f);
         }
 
-        private void DrawFrame(SpriteBatch spriteBatch)
+        private void DrawOverlayCaption(SpriteBatch spriteBatch)
         {
-            if (_texFrameCorner == null || _texFrameLine == null) return;
+            if (_font == null || string.IsNullOrWhiteSpace(_worldName))
+            {
+                return;
+            }
 
-            int cornerSize = 35; // Example size, adjust based on texture
-            int lineThickness = 6; // Example size
-
-            Rectangle outerRect = DisplayRectangle; // The whole control area
-
-            int top = outerRect.Y;
-            int left = outerRect.X;
-            int right = outerRect.Right;
-            int bottom = outerRect.Bottom;
-            int width = outerRect.Width;
-            int height = outerRect.Height;
-
-            // Corners (Assuming texture is 35x35)
-            spriteBatch.Draw(_texFrameCorner, new Rectangle(left, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White); // TL
-            spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, top, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally, 0f); // TR
-            spriteBatch.Draw(_texFrameCorner, new Rectangle(left, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f); // BL
-            spriteBatch.Draw(_texFrameCorner, new Rectangle(right - cornerSize, bottom - cornerSize, cornerSize, cornerSize), new Rectangle(0, 0, _texFrameCorner.Width, _texFrameCorner.Height), Color.White, 0f, Vector2.Zero, SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically, 0f); // BR
-
-            // Lines (Assuming line texture is tileable horizontally)
-            // Top Line
-            spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, top, width - cornerSize * 2, lineThickness), Color.White);
-            // Bottom Line
-            spriteBatch.Draw(_texFrameLine, new Rectangle(left + cornerSize, bottom - lineThickness, width - cornerSize * 2, lineThickness), null, Color.White, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
-            // Left Line (Requires rotation or a vertical texture) - Using horizontal texture rotated
-            spriteBatch.Draw(_texFrameLine, new Rectangle(left + lineThickness, top + cornerSize, height - cornerSize * 2, lineThickness), null, Color.White, MathHelper.PiOver2, new Vector2(0, 0), SpriteEffects.None, 0f);
-            // Right Line
-            spriteBatch.Draw(_texFrameLine,
-                new Rectangle(right, top + cornerSize, height - cornerSize * 2, lineThickness), // Position and size on screen
-                null, // Use the entire source texture
-                Color.White,
-                MathHelper.PiOver2, // Rotation angle
-                new Vector2(0, _texFrameLine.Height), // Origin: Bottom-left corner of the source texture
-                SpriteEffects.FlipVertically, // Flip vertically
-                0f); // Layer depth
+            const float scale = 0.36f;
+            string caption = _worldName.ToUpperInvariant();
+            Vector2 size = _font.MeasureString(caption) * scale;
+            Rectangle mapRectangle = GetMapScreenRectangle();
+            Vector2 position = new(
+                mapRectangle.Center.X - size.X * 0.5f,
+                mapRectangle.Y + 8f * Scale);
+            DrawTextWithShadow(spriteBatch, caption, position, OverlayTheme.Caption * 0.78f, scale);
         }
 
+        private Rectangle GetMapSourceRectangle(PlayerObject player)
+        {
+            Vector2 tilePosition = GetPlayerTilePosition(player);
+            float centerX = TerrainTexturePadding + tilePosition.Y;
+            float centerY = TerrainTexturePadding + tilePosition.X;
+            float width = Math.Clamp(MapSize * MapCoverageScale / _zoom * TerrainSize, 1f, TerrainSize);
+            float height = Math.Clamp(MapSize * MapCoverageScale / _zoom * TerrainSize, 1f, TerrainSize);
+
+            centerX = MathHelper.Clamp(centerX, width / 2f, _terrainMapTexture.Width - width / 2f);
+            centerY = MathHelper.Clamp(centerY, height / 2f, _terrainMapTexture.Height - height / 2f);
+
+            return new Rectangle(
+                (int)MathF.Round(centerX - width / 2f),
+                (int)MathF.Round(centerY - height / 2f),
+                Math.Max(1, (int)MathF.Round(width)),
+                Math.Max(1, (int)MathF.Round(height)));
+        }
+
+        private void DrawStaticMarkers(SpriteBatch spriteBatch, Rectangle source, Vector2 drawScale, Vector2 center)
+        {
+            foreach (MiniMapMarker marker in _markers)
+            {
+                if (!TryGetLocalMapPosition(marker.Location, source, drawScale, center, out Vector2 localPosition))
+                {
+                    continue;
+                }
+
+                ProceduralMarkerKind kind = marker.Kind == MiniMapMarkerKind.NPC
+                    ? ProceduralMarkerKind.Npc
+                    : ProceduralMarkerKind.Portal;
+                DrawProceduralMarker(spriteBatch, localPosition, kind);
+                AddHoverTarget(localPosition, string.IsNullOrWhiteSpace(marker.Name) ? kind.ToString() : marker.Name);
+            }
+        }
+
+        private void DrawWorldMarkers(
+            SpriteBatch spriteBatch,
+            PlayerObject localPlayer,
+            Rectangle source,
+            Vector2 drawScale,
+            Vector2 center)
+        {
+            WorldControl world = _gameScene.World;
+            if (world == null)
+            {
+                return;
+            }
+
+            foreach (WalkerObject walker in world.Walkers)
+            {
+                if (ReferenceEquals(walker, localPlayer) || walker.IsMainWalker || !walker.Visible)
+                {
+                    continue;
+                }
+
+                ProceduralMarkerKind kind;
+                string category;
+                if (walker is NPCObject)
+                {
+                    kind = ProceduralMarkerKind.Npc;
+                    category = "NPC";
+                }
+                else if (walker is MonsterObject)
+                {
+                    kind = ProceduralMarkerKind.Monster;
+                    category = "Monster";
+                }
+                else if (walker is PlayerObject)
+                {
+                    kind = ProceduralMarkerKind.Player;
+                    category = "Player";
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (!TryGetLocalMapPosition(walker.Location, source, drawScale, center, out Vector2 localPosition))
+                {
+                    continue;
+                }
+
+                DrawProceduralMarker(spriteBatch, localPosition, kind);
+                string name = string.IsNullOrWhiteSpace(walker.DisplayName) ? category : walker.DisplayName;
+                AddHoverTarget(localPosition, $"{category}: {name}");
+            }
+        }
+
+        /// <summary>Castle Siege commander snapshots (0xB6 / 0xBB, pushed every 3 s): own side players, gates, statues.</summary>
+        private void DrawCastleSiegeMarkers(SpriteBatch spriteBatch, Rectangle source, Vector2 drawScale, Vector2 center)
+        {
+            var network = MuGame.Network;
+            var siege = network?.GetCastleSiegeManager();
+            if (siege == null || network.GetCharacterState().MapId != CastleSiegeManager.SiegeMapId)
+                return;
+
+            // Orders reach everyone on the side, not just masters receiving the position snapshots.
+            long now = Environment.TickCount64;
+            for (int i = 0; i < siege.Orders.Count; i++)
+            {
+                var order = siege.Orders[i];
+                if (order.ExpiresAt <= now ||
+                    !TryGetLocalMapPosition(new Vector2(order.X, order.Y), source, drawScale, center, out var point))
+                    continue;
+
+                var color = order.Order switch { 0 => Color.OrangeRed, 1 => Color.Cyan, _ => Color.Gold };
+                DrawProceduralMarker(spriteBatch, point, ProceduralMarkerKind.Portal, color);
+                if (_font != null)
+                    DrawTextWithShadow(spriteBatch, $"G{i + 1} {Orders[order.Order]}", point + new Vector2(8, -14), color, 0.32f);
+            }
+            if (DateTime.UtcNow - siege.MiniMapUpdated > TimeSpan.FromSeconds(10)) return;
+
+            foreach (var (x, y) in siege.MiniMapPlayers)
+            {
+                if (TryGetLocalMapPosition(new Vector2(x, y), source, drawScale, center, out Vector2 position))
+                    DrawProceduralMarker(spriteBatch, position, ProceduralMarkerKind.Player);
+            }
+
+            foreach (var (isGate, x, y) in siege.MiniMapNpcs)
+            {
+                if (!TryGetLocalMapPosition(new Vector2(x, y), source, drawScale, center, out Vector2 position))
+                    continue;
+                DrawProceduralMarker(spriteBatch, position, ProceduralMarkerKind.Npc);
+                AddHoverTarget(position, isGate ? "Castle Gate" : "Guardian Statue");
+            }
+        }
+
+        private bool TryGetLocalMapPosition(
+            Vector2 tilePosition,
+            Rectangle source,
+            Vector2 drawScale,
+            Vector2 center,
+            out Vector2 localPosition)
+        {
+            Vector2 texturePosition = new(
+                TerrainTexturePadding + tilePosition.Y,
+                TerrainTexturePadding + tilePosition.X);
+            Vector2 sourceCenter = new(
+                source.X + source.Width * 0.5f,
+                source.Y + source.Height * 0.5f);
+            Vector2 relative = (texturePosition - sourceCenter) * drawScale;
+            localPosition = center + Vector2.Transform(relative, MapRotationMatrix);
+            float markerRadius = MapSize * 0.48f;
+            return new Rectangle(0, 0, MapSize, MapSize).Contains(localPosition.ToPoint()) &&
+                   Vector2.DistanceSquared(localPosition, center) <= markerRadius * markerRadius;
+        }
+
+        private void AddHoverTarget(Vector2 localPosition, string text)
+        {
+            Rectangle destination = GetMapScreenRectangle();
+            _hoverTargets.Add((
+                new Vector2(
+                    destination.X + localPosition.X / MapSize * destination.Width,
+                    destination.Y + localPosition.Y / MapSize * destination.Height),
+                text));
+        }
+
+        // Bake the pixel-art shapes once. Every marker now uses one sprite and
+        // all markers share a texture, including the tintable pulse under the hero.
+        private static Texture2D CreateMarkerAtlas(GraphicsDevice device)
+        {
+            const int width = ((int)ProceduralMarkerKind.HeroPulse + 1) * MarkerSize;
+            const int half = MarkerSize / 2;
+            var pixels = new Color[width * MarkerSize];
+            Color outline = Color.Black * 0.8f;
+            for (int y = -half; y <= half; y++)
+            {
+                for (int x = -half; x <= half; x++)
+                {
+                    int offset = (y + half) * width + x + half;
+                    int square = Math.Max(Math.Abs(x), Math.Abs(y));
+                    int diamond = Math.Abs(x) + Math.Abs(y);
+                    pixels[offset + (int)ProceduralMarkerKind.Npc * MarkerSize] = square switch
+                    {
+                        4 => outline,
+                        3 or <= 1 => OverlayTheme.Npc,
+                        _ => Color.Transparent
+                    };
+                    if (diamond <= 6)
+                    {
+                        pixels[offset + (int)ProceduralMarkerKind.Monster * MarkerSize] =
+                            diamond <= 4 ? OverlayTheme.Monster : outline;
+                        pixels[offset + (int)ProceduralMarkerKind.Player * MarkerSize] =
+                            x is -1 or 0 && y is -1 or 0 ? OverlayTheme.Text :
+                            diamond <= 4 ? OverlayTheme.Player : outline;
+                    }
+                    if (diamond <= 7)
+                        pixels[offset + (int)ProceduralMarkerKind.Portal * MarkerSize] =
+                            diamond <= 2 ? OverlayTheme.Dark : diamond <= 5 ? PortalMarkerColor : outline;
+                    if (diamond <= 11)
+                        pixels[offset + (int)ProceduralMarkerKind.HeroPulse * MarkerSize] = Color.White;
+                }
+            }
+
+            var texture = new Texture2D(device, width, MarkerSize);
+            texture.SetData(pixels);
+            return texture;
+        }
+
+        private void DrawProceduralMarker(SpriteBatch spriteBatch, Vector2 position, ProceduralMarkerKind kind, Color? tint = null)
+        {
+            var source = new Rectangle((int)kind * MarkerSize, 0, MarkerSize, MarkerSize);
+            var topLeft = new Vector2(MathF.Round(position.X) - MarkerSize / 2, MathF.Round(position.Y) - MarkerSize / 2);
+            spriteBatch.Draw(_markerAtlas, topLeft, source, tint ?? Color.White);
+        }
+
+        private void DrawLocalPlayerMarker(SpriteBatch spriteBatch, Vector2 position, float pulse)
+        {
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null)
+            {
+                return;
+            }
+
+            Vector2 tip = position + new Vector2(0f, -8f);
+            Vector2 left = position + new Vector2(-6f, 6f);
+            Vector2 right = position + new Vector2(6f, 6f);
+            DrawProceduralMarker(spriteBatch, position, ProceduralMarkerKind.HeroPulse, OverlayTheme.Hero * (0.06f + pulse * 0.09f));
+            DrawLine(spriteBatch, pixel, tip, left, Color.Black * 0.9f, 4f);
+            DrawLine(spriteBatch, pixel, tip, right, Color.Black * 0.9f, 4f);
+            DrawLine(spriteBatch, pixel, left, right, Color.Black * 0.9f, 4f);
+            DrawLine(spriteBatch, pixel, tip, left, OverlayTheme.Hero, 2f);
+            DrawLine(spriteBatch, pixel, tip, right, OverlayTheme.Hero, 2f);
+            DrawLine(spriteBatch, pixel, left, right, OverlayTheme.Hero, 2f);
+        }
+
+        private static void DrawLine(
+            SpriteBatch spriteBatch,
+            Texture2D pixel,
+            Vector2 start,
+            Vector2 end,
+            Color color,
+            float thickness)
+        {
+            Vector2 direction = end - start;
+            float length = direction.Length();
+            if (length <= 0f)
+            {
+                return;
+            }
+
+            spriteBatch.Draw(
+                pixel,
+                start,
+                null,
+                color,
+                MathF.Atan2(direction.Y, direction.X),
+                new Vector2(0f, 0.5f),
+                new Vector2(length, thickness),
+                SpriteEffects.None,
+                0f);
+        }
+
+        private void DrawTooltip(SpriteBatch spriteBatch)
+        {
+            if (string.IsNullOrWhiteSpace(_tooltipText) || _font == null)
+            {
+                return;
+            }
+
+            const float scale = 0.38f;
+            Vector2 textSize = _font.MeasureString(_tooltipText) * scale;
+            Rectangle rectangle = new(
+                (int)_tooltipPosition.X,
+                (int)_tooltipPosition.Y,
+                (int)MathF.Ceiling(textSize.X),
+                (int)MathF.Ceiling(textSize.Y));
+
+            rectangle.X = Math.Clamp(rectangle.X, 4, UiScaler.VirtualSize.X - rectangle.Width - 4);
+            rectangle.Y = Math.Clamp(rectangle.Y, 4, UiScaler.VirtualSize.Y - rectangle.Height - 4);
+            DrawTextWithShadow(
+                spriteBatch,
+                _tooltipText,
+                new Vector2(rectangle.X, rectangle.Y),
+                OverlayTheme.Text,
+                scale);
+        }
+
+        private Rectangle GetMapScreenRectangle()
+        {
+            Rectangle control = DisplayRectangle;
+            return new Rectangle(
+                control.X + (int)MathF.Round(MapLeft * Scale),
+                control.Y + (int)MathF.Round(MapTop * Scale),
+                Math.Max(1, (int)MathF.Round(MapSize * Scale)),
+                Math.Max(1, (int)MathF.Round(MapDisplayHeight * Scale)));
+        }
+
+        private bool TryGetPlayer(out PlayerObject player)
+        {
+            player = null;
+            if (_gameScene.World is not WalkableWorldControl walkableWorld || walkableWorld.Walker is not PlayerObject worldPlayer)
+            {
+                return false;
+            }
+
+            player = worldPlayer;
+            return true;
+        }
+
+        private static Vector2 GetPlayerTilePosition(PlayerObject player)
+        {
+            return new Vector2(
+                player.Position.X / Constants.TERRAIN_SCALE,
+                player.Position.Y / Constants.TERRAIN_SCALE);
+        }
+
+        private void DrawCenteredText(SpriteBatch spriteBatch, string text, Rectangle rectangle, Color color, float scale)
+        {
+            if (_font == null)
+            {
+                return;
+            }
+
+            Vector2 size = _font.MeasureString(text) * scale;
+            Vector2 position = new(
+                rectangle.X + (rectangle.Width - size.X) / 2f,
+                rectangle.Y + (rectangle.Height - size.Y) / 2f);
+            DrawTextWithShadow(spriteBatch, text, position, color, scale);
+        }
+
+        private void DrawTextWithShadow(SpriteBatch spriteBatch, string text, Vector2 position, Color color, float scale)
+        {
+            spriteBatch.DrawString(_font, text, position + Vector2.One, Color.Black * 0.65f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_font, text, position, color * Alpha, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
 
         public override void Dispose()
         {
-            _circleMapEffect?.Dispose();
-            _circleMapEffect = null;
-            DisposeOwnedMapTexture();
             base.Dispose();
+            _terrainMapTexture?.Dispose();
+            _terrainMapTexture = null;
+            _terrainReliefTexture?.Dispose();
+            _terrainReliefTexture = null;
+            _edgeMaskTexture?.Dispose();
+            _edgeMaskTexture = null;
+            _markerAtlas?.Dispose();
+            _markerAtlas = null;
+            _edgeMaskBlendState.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_mapSurface);
+            _mapSurface = null;
         }
     }
 }

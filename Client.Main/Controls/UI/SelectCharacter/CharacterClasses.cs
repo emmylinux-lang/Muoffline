@@ -1,80 +1,58 @@
 using System.Collections.Generic;
-using System.Text;
 using MUnique.OpenMU.Network.Packets;
+using MUnique.OpenMU.Network.Packets.ServerToClient;
 
 namespace Client.Main.Controls.UI.SelectCharacter
 {
-    /// <summary>Playable Season 6 base classes and validation rules for character selection/creation.</summary>
+    /// <summary>Playable base classes as presented by the character screens (roster, creation).</summary>
     public static class CharacterClasses
     {
-        public sealed record Info(
-            CharacterClassNumber Class,
-            string Name,
-            string Description,
-            int SpiderPortraitIndex)
+        /// <param name="PreviewModel">Creation preview bust in <c>Data/Logo</c>. NewFace01..07 follow the base class
+        /// order Wizard, Knight, Elf, Gladiator, Lord, Summoner, Rage Fighter (MODEL_FACE + class in the original client).</param>
+        public sealed record Info(CharacterClassNumber Class, string Name, string Description, string Emblem, string PreviewModel);
+
+        internal static bool IsUnlocked(CharacterClassNumber characterClass)
         {
-            public string Emblem => EmblemFor(Class);
+            var required = characterClass switch
+            {
+                CharacterClassNumber.Summoner => CharacterCreationUnlockFlags.Summoner,
+                CharacterClassNumber.DarkLord => CharacterCreationUnlockFlags.DarkLord,
+                CharacterClassNumber.MagicGladiator => CharacterCreationUnlockFlags.MagicGladiator,
+                CharacterClassNumber.RageFighter => CharacterCreationUnlockFlags.RageFighter,
+                _ => CharacterCreationUnlockFlags.None
+            };
+            var network = MuGame.Network;
+            return network == null || (network.CreationUnlocks & required) == required;
         }
 
-        public static bool IsUnlocked(CharacterClassNumber value, byte unlockedFlags = 0xFF) => true;
-
-        public const int MinNameLength = 3;
-        public const int MaxNameLength = 10;
-
-        /// <summary>All 7 Season 6 base classes offered in character creation.</summary>
+        /// <summary>Classes offered by character creation, in display order.</summary>
         public static IReadOnlyList<Info> Creatable { get; } = new[]
         {
             new Info(CharacterClassNumber.DarkWizard, "Dark Wizard",
-                "Masters of destructive magic.\nHigh magic damage, ranged AoE spells,\nlower physical defense.", 1),
+                "Masters of destructive magic.\nHigh magic damage, low defense.", "class_wizard", "NewFace01"),
             new Info(CharacterClassNumber.DarkKnight, "Dark Knight",
-                "Warriors of strength and honor.\nHigh vitality, strong melee combos,\nversatile close-range fighter.", 0),
+                "Warriors of strength and honor.\nHigh health and physical damage.", "class_knight", "NewFace02"),
             new Info(CharacterClassNumber.FairyElf, "Fairy Elf",
-                "Agile archers and healers.\nHigh agility, deadly bows/crossbows,\nparty heal and buff support.", 2),
+                "Agile archers and healers.\nHigh agility, support abilities.", "class_elf", "NewFace03"),
             new Info(CharacterClassNumber.MagicGladiator, "Magic Gladiator",
-                "Hybrid warriors with arcane power.\nCombines melee weapons and spells.\nNo helm required for armor sets.", 3),
+                "Hybrid warriors with magic.\nBalanced melee and magic skills.", "class_gladiator", "NewFace04"),
             new Info(CharacterClassNumber.DarkLord, "Dark Lord",
-                "Royal commanders of dark powers.\nScepters, capes, and command aura.\nBoosts leadership and critical damage.", 4),
+                "Commanders with dark powers.\nSummons pets and commands armies.", "class_lord", "NewFace05"),
             new Info(CharacterClassNumber.Summoner, "Summoner",
-                "Mystics wielding curse and lightning.\nDrains life, reflects damage,\nand casts dark curses from afar.", 5),
+                "Mystics with curse powers.\nCurses enemies and summons allies.", "class_summoner", "NewFace06"),
             new Info(CharacterClassNumber.RageFighter, "Rage Fighter",
-                "Fierce hand-to-hand combat masters.\nHighest vitality and burst combos.\nNo gloves required for armor sets.", -1),
+                "Hand-to-hand combat masters.\nHighest HP, powerful combos.", "class_fighter", "NewFace07"),
         };
 
-        public static string GetBaseClassDisplayName(CharacterClassNumber value) => value switch
+        public static string PreviewModelFor(CharacterClassNumber value)
         {
-            CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => "Dark Wizard",
-            CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster => "Dark Knight",
-            CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf => "Fairy Elf",
-            CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster => "Magic Gladiator",
-            CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor => "Dark Lord",
-            CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster => "Summoner",
-            CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster => "Rage Fighter",
-            _ => value.ToString()
-        };
+            foreach (Info info in Creatable)
+                if (info.Class == value)
+                    return info.PreviewModel;
+            return null;
+        }
 
-        public static string GetEvolutionDisplayName(CharacterClassNumber value) => value switch
-        {
-            CharacterClassNumber.DarkWizard => "Dark Wizard",
-            CharacterClassNumber.SoulMaster => "Soul Master",
-            CharacterClassNumber.GrandMaster => "Grand Master",
-            CharacterClassNumber.DarkKnight => "Dark Knight",
-            CharacterClassNumber.BladeKnight => "Blade Knight",
-            CharacterClassNumber.BladeMaster => "Blade Master",
-            CharacterClassNumber.FairyElf => "Fairy Elf",
-            CharacterClassNumber.MuseElf => "Muse Elf",
-            CharacterClassNumber.HighElf => "High Elf",
-            CharacterClassNumber.MagicGladiator => "Magic Gladiator",
-            CharacterClassNumber.DuelMaster => "Duel Master",
-            CharacterClassNumber.DarkLord => "Dark Lord",
-            CharacterClassNumber.LordEmperor => "Lord Emperor",
-            CharacterClassNumber.Summoner => "Summoner",
-            CharacterClassNumber.BloodySummoner => "Bloody Summoner",
-            CharacterClassNumber.DimensionMaster => "Dimension Master",
-            CharacterClassNumber.RageFighter => "Rage Fighter",
-            CharacterClassNumber.FistMaster => "Fist Master",
-            _ => value.ToString()
-        };
-
+        /// <summary>Emblem key (<c>Icons/</c>, <c>Emblems/</c>) of a class or any of its evolutions.</summary>
         public static string EmblemFor(CharacterClassNumber value) => value switch
         {
             CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => "class_wizard",
@@ -87,33 +65,33 @@ namespace Client.Main.Controls.UI.SelectCharacter
             _ => "class_knight"
         };
 
+        /// <summary>Name rules of character creation: 3-10 letters or digits.</summary>
+        public const int MinNameLength = 3;
+        public const int MaxNameLength = 10;
+
+        /// <summary>Keeps only letters and digits, cut to <see cref="MaxNameLength"/>.</summary>
         public static string SanitizeName(string value)
         {
-            var result = new StringBuilder(MaxNameLength);
-            if (!string.IsNullOrEmpty(value))
+            var result = new System.Text.StringBuilder(MaxNameLength);
+            foreach (char c in value ?? string.Empty)
             {
-                for (int i = 0; i < value.Length && result.Length < MaxNameLength; i++)
-                {
-                    if (char.IsLetterOrDigit(value[i]))
-                        result.Append(value[i]);
-                }
+                if (result.Length >= MaxNameLength)
+                    break;
+                if (char.IsLetterOrDigit(c))
+                    result.Append(c);
             }
             return result.ToString();
         }
 
+        /// <summary>Returns an error message, or null when the name can be submitted.</summary>
         public static string ValidateName(string name)
         {
             if (string.IsNullOrWhiteSpace(name))
-                return "Please enter a character name.";
+                return "Enter a character name.";
             if (name.Length < MinNameLength)
-                return $"Character name must be at least {MinNameLength} characters.";
+                return $"The name needs at least {MinNameLength} characters.";
             if (name.Length > MaxNameLength)
-                return $"Character name must be {MaxNameLength} characters or less.";
-            for (int i = 0; i < name.Length; i++)
-            {
-                if (!char.IsLetterOrDigit(name[i]))
-                    return "Character name may only contain letters and digits.";
-            }
+                return $"The name can have at most {MaxNameLength} characters.";
             return null;
         }
     }

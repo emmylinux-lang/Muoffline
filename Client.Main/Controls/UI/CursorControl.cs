@@ -1,4 +1,4 @@
-using Client.Main.Controls.UI;
+﻿using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Game;
 using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Graphics;
@@ -25,8 +25,6 @@ public class CursorControl : SpriteControl
     private string currentTexturePath = "";
     private Vector2[] currentAnimationState;
 
-    private static readonly bool IsMobile = OperatingSystem.IsIOS() || OperatingSystem.IsAndroid();
-
     // BringToFront throttling - no need to call every frame
     private double _bringToFrontTimer = 0;
     private const double BRING_TO_FRONT_INTERVAL = 0.5; // seconds
@@ -43,10 +41,6 @@ public class CursorControl : SpriteControl
         CurrentAnimation = DefaultAnimation;
         currentTexturePath = TexturePath;
         currentAnimationState = DefaultAnimation;
-        if (IsMobile)
-        {
-            Visible = false;
-        }
         restPlaceTypes =
         new Type[]
         {
@@ -111,12 +105,6 @@ public class CursorControl : SpriteControl
 
     public override void Update(GameTime gameTime)
     {
-        if (IsMobile)
-        {
-            Visible = false;
-            return;
-        }
-
         if (Scene == null)
         {
             base.Update(gameTime);
@@ -172,7 +160,7 @@ public class CursorControl : SpriteControl
             {
                 SetCursorState("Interface/CursorPush.ozt", DefaultAnimation);
             }
-            else if ((hoveredObject is MonsterObject monster && !monster.IsDead) || IsDuelAttackTarget(hoveredObject))
+            else if ((hoveredObject is MonsterObject monster && !monster.IsDead && !monster.IsSummoned) || IsDuelAttackTarget(hoveredObject))
             {
                 SetCursorState("Interface/CursorAttack.ozt", DefaultAnimation);
             }
@@ -232,7 +220,7 @@ public class CursorControl : SpriteControl
                     npc.OnClick();
                 }
             }
-            else if ((hoveredObject is MonsterObject monster && !monster.IsDead) || IsDuelAttackTarget(hoveredObject))
+            else if ((hoveredObject is MonsterObject monster && !monster.IsDead && !monster.IsSummoned) || IsDuelAttackTarget(hoveredObject))
             {
                 SetCursorState("Interface/CursorAttack.ozt", DefaultAnimation);
             }
@@ -277,16 +265,5 @@ public class CursorControl : SpriteControl
         }
 
         base.Update(gameTime);
-    }
-
-    public override void Draw(GameTime gameTime)
-    {
-        if (IsMobile)
-        {
-            Visible = false;
-            return;
-        }
-
-        base.Draw(gameTime);
     }
 }

@@ -65,7 +65,7 @@ namespace Client.Main.Objects.Effects
 
         protected override void OnStart()
         {
-            ClearCasterBuffs(MuGame.Network?.GetCharacterState(), Caster.NetworkId);
+            ClearCasterBuffs(MuGame.Network?.GetCharacterState(), MuGame.Network?.GetBuffManager(), Caster.NetworkId);
             Vector3 start = CasterPosition + Vector3.UnitZ * 100f;
             Spawn(0, start, 45f, 5);
             start.Z -= 10f;
@@ -209,13 +209,13 @@ namespace Client.Main.Objects.Effects
             }
         }
 
-        internal static void ClearTargetBuffs(CharacterState? state, ushort targetId) =>
-            ClearBuffs(state, targetId, TargetBuffs);
+        internal static void ClearTargetBuffs(CharacterState? state, BuffManager? manager, ushort targetId) =>
+            ClearBuffs(state, manager, targetId, TargetBuffs);
 
-        private static void ClearCasterBuffs(CharacterState? state, ushort casterId) =>
-            ClearBuffs(state, casterId, CasterBuffs);
+        private static void ClearCasterBuffs(CharacterState? state, BuffManager? manager, ushort casterId) =>
+            ClearBuffs(state, manager, casterId, CasterBuffs);
 
-        private static void ClearBuffs(CharacterState? state, ushort id, byte[] effects)
+        private static void ClearBuffs(CharacterState? state, BuffManager? manager, ushort id, byte[] effects)
         {
             id = (ushort)(id & 0x7FFF);
             if (id == 0)
@@ -224,6 +224,7 @@ namespace Client.Main.Objects.Effects
             {
                 if (state?.HasActiveBuff(effect, id) == true)
                     state.DeactivateBuff(effect, id);
+                manager?.ProcessMagicEffectStatus(id, effect, false);
             }
         }
     }

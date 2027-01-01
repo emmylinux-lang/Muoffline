@@ -436,7 +436,6 @@ internal sealed class TelemetrySnapshotBuilder : IDisposable
 
     private void InitializeProcessMetrics()
     {
-#if !IOS
         try
         {
             using var process = Process.GetCurrentProcess();
@@ -450,7 +449,6 @@ internal sealed class TelemetrySnapshotBuilder : IDisposable
             Volatile.Write(ref _lastThreadCount, process.Threads.Count);
         }
         catch
-#endif
         {
             _lastCpuTimestamp = Stopwatch.GetTimestamp();
             _nextProcessMetricTimestamp = _lastCpuTimestamp + GetProcessMetricIntervalTicks();
@@ -475,9 +473,6 @@ internal sealed class TelemetrySnapshotBuilder : IDisposable
 
     private void RefreshProcessMetricsWorker()
     {
-#if IOS
-        return;
-#else
         try
         {
             if (Volatile.Read(ref _disposed) != 0)
@@ -518,7 +513,6 @@ internal sealed class TelemetrySnapshotBuilder : IDisposable
         {
             Interlocked.Exchange(ref _processMetricRefreshScheduled, 0);
         }
-#endif
     }
 
     private static long GetProcessMetricIntervalTicks() =>

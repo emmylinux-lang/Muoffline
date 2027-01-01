@@ -11,12 +11,8 @@ namespace Client.Main.Objects.Monsters
     [NpcInfo(440, "Dark Elf")]
     internal class DarkElfDS7 : DarkElf
     {
+        protected override string ModelPath => "Monster/Monster93.bmd";
         public DarkElfDS7() => Scale = 1.5f;
-        public override async System.Threading.Tasks.Task Load()
-        {
-            Model = await Client.Main.Content.BMDLoader.Instance.Prepare("Monster/Monster93.bmd");
-            await base.Load();
-        }
     }
 
     [NpcInfo(409, "Balram (Trainee Soldier)")] internal class BalramTraineeSoldier : Balram { public BalramTraineeSoldier() => Scale = 1.25f; }
@@ -27,12 +23,8 @@ namespace Client.Main.Objects.Monsters
     [NpcInfo(314, "Scout (Hero)")]
     internal class ScoutHero : LanceScout
     {
+        protected override string ModelPath => "Monster/Monster99.bmd";
         public ScoutHero() => Scale = 1.6f;
-        public override async System.Threading.Tasks.Task Load()
-        {
-            Model = await Client.Main.Content.BMDLoader.Instance.Prepare("Monster/Monster99.bmd");
-            await base.Load();
-        }
     }
 
     [NpcInfo(315, "Werewolf (Hero)")] internal class WerewolfHero : Werewolf { public WerewolfHero() => Scale = 1.65f; }

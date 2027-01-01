@@ -1,4 +1,8 @@
 using Client.Main.Controllers;
+using Client.Main.Controls.UI.Common;
+using Client.Main.Controls.UI.Game.Common;
+using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Controls.UI.Ornate;
 using Client.Main.Core.Client;
 using Client.Main.Models;
 using Microsoft.Extensions.Logging;
@@ -7,7 +11,6 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Threading.Tasks;
 
 namespace Client.Main.Controls.UI
@@ -15,23 +18,8 @@ namespace Client.Main.Controls.UI
     public class ChatInputBoxControl : UIControl, IUiTexturePreloadable
     {
         // Fields
-        public const int CHATBOX_WIDTH = 281;
+        private const int CHATBOX_WIDTH = 281;
         public const int CHATBOX_HEIGHT = 47;
-        public const int MaxChatMessageChars = 60;
-        public const int MaxChatMessageUtf8Bytes = 180; // Safely fits inside C1 255-byte packet with header + prefix for Vietnamese UTF-8.
-        public const int MaxWhisperNameLength = 10;     // MU Season 6 fixed 10-byte character name field.
-
-        /// <summary>
-        /// Platform handler (e.g., iOS UIKit full chat overlay) invoked when opening chat on mobile.
-        /// When null, falls back to the docked ChatInputBoxControl + single-line TextFieldControl keyboard prompt.
-        /// </summary>
-        public static Action<MobileChatOverlaySession> PlatformChatOverlayHandler { get; set; }
-
-        /// <summary>
-        /// Optional platform hook to dismiss any active native full chat overlay (e.g. on scene dispose/logout).
-        /// </summary>
-        public static Action ClosePlatformChatOverlayHandler { get; set; }
-
         private const int BUTTON_WIDTH = 27;
         private const int BUTTON_HEIGHT = 26;
         private const int GROUP_SEPARATING_WIDTH = 6;
@@ -86,10 +74,6 @@ namespace Client.Main.Controls.UI
 
         // State
         private InputMessageType _currentInputType = InputMessageType.Chat;
-        private MessageType _mobileActiveChannel = MessageType.All;
-        private string _mobileDraftText = string.Empty;
-        private bool _isChatOverlayOpen;
-        private bool _isWhisperLocked = false; // Corresponds to m_bBlockWhisper
         private bool _isWhisperSendMode = true; // Corresponds to m_bWhisperSend (true = show ID box)
         private bool _suppressNextEnter;
         private readonly ChatLogWindow _chatLogWindowRef; // Reference to the chat log
@@ -107,15 +91,14 @@ namespace Client.Main.Controls.UI
 
         private readonly ILogger<ChatInputBoxControl> _logger;
 
+        private bool IsSeason6 => !ChatUiTheme.UseModernLayout;
+
         // Properties
         public InputMessageType CurrentInputType => _currentInputType;
-        public bool IsWhisperLocked => _isWhisperLocked;
-        public bool IsChatOverlayOpen => _isChatOverlayOpen;
-        public MessageType MobileActiveChannel => _mobileActiveChannel;
+        public bool IsWhisperLocked => _chatLogWindowRef.IsWhisperLocked;
 
         // Event for sending messages
         public event EventHandler<ChatMessageEventArgs> MessageSendRequested;
-        public event Action ChatOverlayStateChanged;
 
         // Constructors
         public ChatInputBoxControl(ChatLogWindow chatLogWindow, ILoggerFactory loggerFactory)
@@ -129,6 +112,12 @@ namespace Client.Main.Controls.UI
             ControlSize = ViewSize;
             Visible = false; // Start hidden.
             Interactive = true; // Needs mouse interaction.
+        }
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            ApplyThemeLayout();
         }
 
         // Methods
@@ -152,6 +141,7 @@ namespace Client.Main.Controls.UI
 
         public override async Task Load()
         {
+            ApplyThemeLayout();
             // 1. Background
             _background = new TextureControl
             {
@@ -170,17 +160,6 @@ namespace Client.Main.Controls.UI
             _chatInput.FontSize = 10f;
             _chatInput.BackgroundColor = Color.Black * 0.1f;
             _chatInput.TextColor = new Color(230, 210, 255);
-            _chatInput.Label = "Chat";
-            _chatInput.Placeholder = "Enter message";
-            _chatInput.MaxLength = MaxChatMessageChars;
-            _chatInput.SubmitOnKeyboardConfirm = true;
-            _chatInput.MobileKeyboardDismissed += (_, _) =>
-            {
-                if (Visible && Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
-                {
-                    Hide();
-                }
-            };
 
             _whisperIdInput = TextFieldControl.Create();
             _whisperIdInput.X = 5;
@@ -189,9 +168,6 @@ namespace Client.Main.Controls.UI
             _whisperIdInput.FontSize = 10f;
             _whisperIdInput.BackgroundColor = Color.Black * 0.1f;
             _whisperIdInput.TextColor = new Color(200, 200, 200, 255);
-            _whisperIdInput.Label = "Whisper";
-            _whisperIdInput.Placeholder = "Character name";
-            _whisperIdInput.MaxLength = MaxWhisperNameLength;
             _whisperIdInput.Visible = false;
 
             Controls.Add(_chatInput);
@@ -302,6 +278,85 @@ namespace Client.Main.Controls.UI
 
             // Initial visual state update.
             UpdateVisualStates();
+            ApplyThemeLayout();
+        }
+
+        private void ApplyThemeLayout()
+        {
+            Point size = IsSeason6
+                ? UiThemeManager.Current.Metrics.ChatInputSize
+                : new Point(CHATBOX_WIDTH, CHATBOX_HEIGHT);
+            ViewSize = size;
+            ControlSize = size;
+
+            if (_background == null || _chatInput == null)
+                return;
+
+            _background.ViewSize = size;
+            _background.Visible = !IsSeason6;
+
+            if (!IsSeason6)
+            {
+                _chatInput.X = 72;
+                _chatInput.Y = 30;
+                _chatInput.ViewSize = new Point(176, 14);
+                _chatInput.FontSize = 10f;
+                _whisperIdInput.X = 5;
+                _whisperIdInput.Y = 30;
+                _whisperIdInput.ViewSize = new Point(60, 14);
+                for (int i = 0; i < _typeButtons.Length; i++)
+                {
+                    _typeButtons[i].X = INPUT_TYPE_START_X + i * BUTTON_WIDTH;
+                    _typeButtons[i].Y = 0;
+                    _typeButtons[i].ViewSize = new Point(BUTTON_WIDTH, BUTTON_HEIGHT);
+                }
+                _whisperToggleButton.X = BLOCK_WHISPER_START_X;
+                _systemToggleButton.X = SYSTEM_ON_START_X;
+                _chatLogToggleButton.X = CHATLOG_ON_START_X;
+                _frameToggleButton.X = FRAME_ON_START_X;
+                _sizeButton.X = FRAME_RESIZE_START_X;
+                _transparencyButton.X = TRANSPARENCY_START_X;
+                return;
+            }
+
+            _chatInput.X = _isWhisperSendMode ? 122 : 10;
+            _chatInput.Y = 34;
+            _chatInput.ViewSize = new Point(size.X - _chatInput.X - 10, 18);
+            _chatInput.FontSize = 11f;
+            _chatInput.BackgroundColor = Color.Transparent;
+            _chatInput.TextColor = ModernHudTheme.TextWhite;
+            _whisperIdInput.X = 10;
+            _whisperIdInput.Y = 34;
+            _whisperIdInput.ViewSize = new Point(105, 18);
+            _whisperIdInput.FontSize = 11f;
+            _whisperIdInput.BackgroundColor = Color.Transparent;
+            _whisperIdInput.TextColor = ModernHudTheme.TextGray;
+
+            int buttonWidth = 39;
+            int buttonHeight = 24;
+            int buttonGap = 2;
+            for (int i = 0; i < _typeButtons.Length; i++)
+            {
+                _typeButtons[i].X = 6 + i * (buttonWidth + buttonGap);
+                _typeButtons[i].Y = 5;
+                _typeButtons[i].ViewSize = new Point(buttonWidth, buttonHeight);
+                _typeButtons[i].TileWidth = buttonWidth;
+                _typeButtons[i].TileHeight = buttonHeight;
+            }
+
+            SpriteControl[] buttons =
+            {
+                _whisperToggleButton, _systemToggleButton, _chatLogToggleButton,
+                _frameToggleButton, _sizeButton, _transparencyButton
+            };
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                buttons[i].X = 6 + (_typeButtons.Length + i) * (buttonWidth + buttonGap);
+                buttons[i].Y = 5;
+                buttons[i].ViewSize = new Point(buttonWidth, buttonHeight);
+                buttons[i].TileWidth = buttonWidth;
+                buttons[i].TileHeight = buttonHeight;
+            }
         }
 
         private SpriteControl CreateButton(int x, int y, string texturePath, string name)
@@ -324,16 +379,16 @@ namespace Client.Main.Controls.UI
         public void Show()
         {
             Visible = true;
+            BringToFront();
             _chatInput.Visible = true;
             _whisperIdInput.Visible = _isWhisperSendMode;
 
-            _suppressNextEnter = !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid();
+            _suppressNextEnter = MuGame.Instance.Keyboard.IsKeyDown(Keys.Enter);
             foreach (var btn in GetAllButtons()) btn.Visible = true;
 
             _chatInput.Value = string.Empty; // Clear text on show.
             _chatInput.Focus();
-            if (Scene != null)
-                Scene.FocusControl = _chatInput;
+            Scene.FocusControl = _chatInput;
             _chatInput.MoveCursorToEnd();
 
             // Reset history navigation.
@@ -343,162 +398,18 @@ namespace Client.Main.Controls.UI
             UpdateVisualStates();
 
             // Play sound on opening.
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
         }
 
-        public void OpenChatKeyboard()
+        internal void EditCommand(string command)
         {
-            if (TryOpenMobileChatOverlay())
-                return;
-
-#if DEBUG
-            MuGame.DiagnosticLog?.Invoke(
-                $"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: " +
-                $"chatInputNull={_chatInput == null}, visible={_chatInput?.Visible}, " +
-                $"sceneNull={Scene == null}, handlerSet={TextFieldControl.PlatformKeyboardHandler != null}");
-#endif
-
-#if DEBUG
-            bool opened = _chatInput?.OpenMobileKeyboard() == true;
-            MuGame.DiagnosticLog?.Invoke($"[ChatFlow] ChatInputBoxControl.OpenChatKeyboard: OpenMobileKeyboard returned {opened}");
-#else
-            _ = _chatInput?.OpenMobileKeyboard();
-#endif
-        }
-
-        /// <summary>
-        /// Opens the platform-native full chat overlay (when registered, e.g. iOS UIKit).
-        /// Reuses the single ChatLogWindow instance and preserves channel, draft text, and whisper target.
-        /// </summary>
-        public bool TryOpenMobileChatOverlay(
-            MessageType? overrideChannel = null,
-            string whisperTarget = null,
-            bool focusWhisperTarget = false)
-        {
-            var handler = PlatformChatOverlayHandler;
-            if (handler == null || _chatLogWindowRef == null)
-                return false;
-
-            if (overrideChannel.HasValue)
-            {
-                _mobileActiveChannel = NormalizeOverlayChannel(overrideChannel.Value);
-            }
-
-            if (!string.IsNullOrWhiteSpace(whisperTarget))
-            {
-                string trimmedTarget = whisperTarget.Trim();
-                if (trimmedTarget.Length > MaxWhisperNameLength)
-                    trimmedTarget = trimmedTarget.Substring(0, MaxWhisperNameLength);
-                _whisperIdInput.Value = trimmedTarget;
-                _isWhisperSendMode = true;
-            }
-
-            // Avoid duplicating visuals on the underlying docked MonoGame controls.
-            Visible = false;
-            _chatInput.Visible = false;
-            _whisperIdInput.Visible = false;
-            foreach (var btn in GetAllButtons()) btn.Visible = false;
-
-            if (!_isChatOverlayOpen)
-            {
-                _isChatOverlayOpen = true;
-                _chatLogWindowRef.SuppressVisualsForOverlay = true;
-                TextFieldControl.SetExternalMobileKeyboardOpen(true);
-                ChatOverlayStateChanged?.Invoke();
-            }
-
-            string selfName = MuGame.Network?.GetCharacterState()?.Name ?? string.Empty;
-            var session = new MobileChatOverlaySession(
-                chatLog: _chatLogWindowRef,
-                initialChannel: _mobileActiveChannel,
-                initialDraftText: _mobileDraftText,
-                initialWhisperTarget: _whisperIdInput?.Value ?? string.Empty,
-                selfCharacterName: selfName,
-                focusWhisperTargetOnOpen: focusWhisperTarget,
-                maxMessageChars: MaxChatMessageChars,
-                maxMessageUtf8Bytes: MaxChatMessageUtf8Bytes,
-                maxWhisperNameLength: MaxWhisperNameLength,
-                sendRequested: SendFromOverlay,
-                channelChanged: HandleOverlayChannelChanged,
-                draftChanged: draft => _mobileDraftText = draft ?? string.Empty,
-                whisperTargetChanged: target =>
-                {
-                    if (_whisperIdInput != null)
-                        _whisperIdInput.Value = (target ?? string.Empty).Normalize(NormalizationForm.FormC);
-                },
-                closed: HandleOverlayClosed);
-
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
-            handler(session);
-            return true;
-        }
-
-        public void CloseMobileChatOverlay()
-        {
-            if (!_isChatOverlayOpen)
-                return;
-
-            ClosePlatformChatOverlayHandler?.Invoke();
-            HandleOverlayClosed();
-        }
-
-        private void HandleOverlayChannelChanged(MessageType channel)
-        {
-            MessageType normalized = NormalizeOverlayChannel(channel);
-            _mobileActiveChannel = normalized;
-            _chatLogWindowRef?.ChangeViewType(normalized);
-
-            switch (normalized)
-            {
-                case MessageType.Party:
-                    _currentInputType = InputMessageType.Party;
-                    break;
-                case MessageType.Guild:
-                    _currentInputType = InputMessageType.Guild;
-                    break;
-                case MessageType.Union:
-                    _currentInputType = InputMessageType.Union;
-                    break;
-                case MessageType.Gens:
-                    _currentInputType = InputMessageType.Gens;
-                    break;
-                case MessageType.GlobalPost:
-                    _currentInputType = InputMessageType.GlobalPost;
-                    break;
-                case MessageType.Chat:
-                    _currentInputType = InputMessageType.Chat;
-                    break;
-            }
-        }
-
-        private void HandleOverlayClosed()
-        {
-            if (!_isChatOverlayOpen)
-                return;
-
-            _isChatOverlayOpen = false;
-            if (_chatLogWindowRef != null)
-            {
-                _chatLogWindowRef.SuppressVisualsForOverlay = false;
-            }
-            TextFieldControl.SetExternalMobileKeyboardOpen(false);
-            ChatOverlayStateChanged?.Invoke();
-        }
-
-        private static MessageType NormalizeOverlayChannel(MessageType channel)
-        {
-            return channel switch
-            {
-                MessageType.All => MessageType.All,
-                MessageType.Chat => MessageType.Chat,
-                MessageType.GlobalPost => MessageType.GlobalPost,
-                MessageType.Party => MessageType.Party,
-                MessageType.Guild => MessageType.Guild,
-                MessageType.Union => MessageType.Union,
-                MessageType.System or MessageType.Error or MessageType.Info or MessageType.GM => MessageType.System,
-                MessageType.Whisper => MessageType.Whisper,
-                _ => MessageType.All
-            };
+            // A previous whisper recipient or guild channel must never receive a command.
+            _whisperIdInput.Value = string.Empty;
+            SetInputType(InputMessageType.Chat);
+            Show();
+            _suppressNextEnter = false;
+            _chatInput.Value = command;
+            _chatInput.MoveCursorToEnd();
         }
 
         public void StartWhisperTo(string targetName)
@@ -508,27 +419,15 @@ namespace Client.Main.Controls.UI
                 return;
             }
 
-            string trimmedTarget = targetName.Trim();
-            if (trimmedTarget.Length > MaxWhisperNameLength)
-                trimmedTarget = trimmedTarget.Substring(0, MaxWhisperNameLength);
-
-            if (PlatformChatOverlayHandler != null)
-            {
-                TryOpenMobileChatOverlay(
-                    overrideChannel: MessageType.Whisper,
-                    whisperTarget: trimmedTarget,
-                    focusWhisperTarget: false);
-                return;
-            }
-
             if (!Visible)
             {
                 Show();
             }
 
             _isWhisperSendMode = true;
+            if (IsSeason6) ApplyThemeLayout();
             _whisperIdInput.Visible = true;
-            _whisperIdInput.Value = trimmedTarget;
+            _whisperIdInput.Value = targetName;
             UpdateVisualStates();
 
             _whisperIdInput.Blur();
@@ -542,30 +441,42 @@ namespace Client.Main.Controls.UI
 
         public void Hide()
         {
-            if (_isChatOverlayOpen)
-            {
-                CloseMobileChatOverlay();
-            }
-
             Visible = false;
             _chatInput.Visible = false;
             _whisperIdInput.Visible = false;
             foreach (var btn in GetAllButtons()) btn.Visible = false;
 
-            if (Scene?.FocusControl == _chatInput || Scene?.FocusControl == _whisperIdInput)
+            if (Scene.FocusControl == _chatInput || Scene.FocusControl == _whisperIdInput)
             {
                 Scene.FocusControl = null; // Remove focus.
             }
 
             // Play sound on closing.
-            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
         }
+
+        private readonly ClickTracker _actions = new();
+        private Rectangle SendBounds => new(DisplayRectangle.Right + 6, DisplayRectangle.Center.Y - 21, 76, 42);
+        private Rectangle CloseBounds => new(DisplayRectangle.Right + 88, DisplayRectangle.Center.Y - 21, 42, 42);
+
+        internal override bool ContainsUiPoint(Point point) =>
+            base.ContainsUiPoint(point) || SendBounds.Contains(point) || CloseBounds.Contains(point);
 
         public override void Update(GameTime gameTime)
         {
-            if (!Visible) return;
+            if (!Visible || Scene is Scenes.GameScene { PauseMenu.Visible: true }) return;
 
             base.Update(gameTime); // Update children (buttons, text fields).
+            if (!Visible) return;
+            var pointer = OrnatePointer.Capture();
+            Point p = PointerForHitTest(pointer.Position);
+            int clicked = _actions.Update(SendBounds.Contains(p) ? 1 : CloseBounds.Contains(p) ? 2 : 0, pointer);
+            if (clicked != 0)
+            {
+                if (clicked == 1) ProcessEnterKey();
+                else Hide();
+                return;
+            }
             HandleKeyboardInput();
             UpdateVisualStates(); // Keep visual state consistent.
         }
@@ -596,7 +507,7 @@ namespace Client.Main.Controls.UI
             }
 
             // --- Handle Escape key to hide the chat box ---
-            if (keyboard.IsKeyDown(Keys.Escape) && prevKeyboard.IsKeyUp(Keys.Escape))
+            if (TryConsumeEscape())
             {
                 Hide();
                 return;
@@ -662,216 +573,13 @@ namespace Client.Main.Controls.UI
             }
         }
 
-        private static MessageType MapInputTypeToMessageType(InputMessageType inputType)
-        {
-            return inputType switch
-            {
-                InputMessageType.Party => MessageType.Party,
-                InputMessageType.Guild => MessageType.Guild,
-                InputMessageType.Union => MessageType.Union,
-                InputMessageType.Gens => MessageType.Gens,
-                InputMessageType.GlobalPost => MessageType.GlobalPost,
-                _ => MessageType.Chat
-            };
-        }
-
-        private static bool ResolveOutgoingMessage(
-            string rawMessage,
-            MessageType baseChannel,
-            out MessageType resolvedType,
-            out string wireMessage,
-            out string errorMessage)
-        {
-            resolvedType = MessageType.Chat;
-            wireMessage = string.Empty;
-            errorMessage = null;
-
-            string trimmed = (rawMessage ?? string.Empty).Normalize(NormalizationForm.FormC).Trim();
-            if (string.IsNullOrEmpty(trimmed))
-            {
-                return false;
-            }
-
-            // Explicit MU protocol prefixes take priority in any channel tab.
-            if (trimmed.StartsWith("@@", StringComparison.Ordinal))
-            {
-                string body = trimmed[2..].Trim();
-                if (string.IsNullOrEmpty(body))
-                {
-                    errorMessage = "Vui lòng nhập nội dung Liên minh.";
-                    return false;
-                }
-                resolvedType = MessageType.Union;
-                wireMessage = "@@" + body;
-            }
-            else if (trimmed.StartsWith("~", StringComparison.Ordinal))
-            {
-                string body = trimmed[1..].Trim();
-                if (string.IsNullOrEmpty(body))
-                {
-                    errorMessage = "Vui lòng nhập nội dung Nhóm.";
-                    return false;
-                }
-                resolvedType = MessageType.Party;
-                wireMessage = "~" + body;
-            }
-            else if (trimmed.StartsWith("@", StringComparison.Ordinal))
-            {
-                string body = trimmed[1..].Trim();
-                if (string.IsNullOrEmpty(body))
-                {
-                    errorMessage = "Vui lòng nhập nội dung Guild.";
-                    return false;
-                }
-                resolvedType = MessageType.Guild;
-                wireMessage = "@" + body;
-            }
-            else if (trimmed.StartsWith("$", StringComparison.Ordinal))
-            {
-                string body = trimmed[1..].Trim();
-                if (string.IsNullOrEmpty(body))
-                {
-                    errorMessage = "Vui lòng nhập nội dung Gens.";
-                    return false;
-                }
-                resolvedType = MessageType.Gens;
-                wireMessage = "$" + body;
-            }
-            else if (trimmed.StartsWith("/post ", StringComparison.OrdinalIgnoreCase))
-            {
-                string body = trimmed[6..].Trim();
-                if (string.IsNullOrEmpty(body))
-                {
-                    errorMessage = "Vui lòng nhập nội dung Global Post.";
-                    return false;
-                }
-                resolvedType = MessageType.GlobalPost;
-                wireMessage = "/post " + body;
-            }
-            else
-            {
-                switch (baseChannel)
-                {
-                    case MessageType.Party:
-                        resolvedType = MessageType.Party;
-                        wireMessage = "~" + trimmed;
-                        break;
-                    case MessageType.Guild:
-                        resolvedType = MessageType.Guild;
-                        wireMessage = "@" + trimmed;
-                        break;
-                    case MessageType.Union:
-                        resolvedType = MessageType.Union;
-                        wireMessage = "@@" + trimmed;
-                        break;
-                    case MessageType.Gens:
-                        resolvedType = MessageType.Gens;
-                        wireMessage = "$" + trimmed;
-                        break;
-                    case MessageType.GlobalPost:
-                        resolvedType = MessageType.GlobalPost;
-                        wireMessage = "/post " + trimmed;
-                        break;
-                    default:
-                        resolvedType = MessageType.Chat;
-                        wireMessage = trimmed;
-                        break;
-                }
-            }
-
-            if (wireMessage.Length > MaxChatMessageChars + 6 || Encoding.UTF8.GetByteCount(wireMessage) > MaxChatMessageUtf8Bytes)
-            {
-                errorMessage = $"Tin nhắn quá dài (tối đa {MaxChatMessageChars} ký tự).";
-                return false;
-            }
-
-            return true;
-        }
-
-        private ChatSendResult SendFromOverlay(MessageType activeChannel, string rawMessage, string rawWhisperTarget)
-        {
-            string messageText = (rawMessage ?? string.Empty).Normalize(NormalizationForm.FormC).Trim();
-            if (string.IsNullOrEmpty(messageText))
-            {
-                return ChatSendResult.Fail(null);
-            }
-
-            long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (currentTime - _lastChatTime < ChatCooldownMs)
-            {
-                return ChatSendResult.Fail("Gửi quá nhanh, vui lòng chờ một chút.");
-            }
-
-            if (messageText.Length > MaxChatMessageChars)
-            {
-                messageText = messageText.Substring(0, MaxChatMessageChars);
-            }
-
-            if (activeChannel == MessageType.Whisper)
-            {
-                string whisperTarget = (rawWhisperTarget ?? string.Empty).Normalize(NormalizationForm.FormC).Trim();
-                if (string.IsNullOrEmpty(whisperTarget))
-                {
-                    return ChatSendResult.Fail("Vui lòng nhập tên người nhận.", focusWhisperTarget: true);
-                }
-
-                if (whisperTarget.Length > MaxWhisperNameLength)
-                {
-                    whisperTarget = whisperTarget.Substring(0, MaxWhisperNameLength);
-                }
-
-                if (Encoding.UTF8.GetByteCount(whisperTarget) > MaxWhisperNameLength)
-                {
-                    return ChatSendResult.Fail("Tên nhân vật tối đa 10 ký tự.", focusWhisperTarget: true);
-                }
-
-                if (Encoding.UTF8.GetByteCount(messageText) > MaxChatMessageUtf8Bytes)
-                {
-                    return ChatSendResult.Fail($"Tin nhắn quá dài (tối đa {MaxChatMessageChars} ký tự).");
-                }
-
-                finalType = MessageType.Whisper;
-                if (_whisperIdInput != null)
-                    _whisperIdInput.Value = whisperTarget;
-                _isWhisperSendMode = true;
-                AddWhisperIdHistory(whisperTarget);
-                AddChatHistory(messageText);
-                _mobileDraftText = string.Empty;
-                _lastChatTime = currentTime;
-
-                MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(messageText, MessageType.Whisper, whisperTarget));
-                return ChatSendResult.Ok();
-            }
-
-            MessageType baseChannel = activeChannel switch
-            {
-                MessageType.Party => MessageType.Party,
-                MessageType.Guild => MessageType.Guild,
-                MessageType.Union => MessageType.Union,
-                MessageType.Gens => MessageType.Gens,
-                MessageType.GlobalPost => MessageType.GlobalPost,
-                _ => MessageType.Chat
-            };
-
-            if (!ResolveOutgoingMessage(messageText, baseChannel, out MessageType resolvedType, out string wireMessage, out string error))
-            {
-                return ChatSendResult.Fail(error);
-            }
-
-            finalType = resolvedType;
-            AddChatHistory(messageText);
-            _mobileDraftText = string.Empty;
-            _lastChatTime = currentTime;
-
-            MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(wireMessage, resolvedType));
-            return ChatSendResult.Ok();
-        }
-
         private void ProcessEnterKey()
         {
             long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (currentTime - _lastChatTime < ChatCooldownMs)
             {
+                // Optional: Show a message "Please wait before sending another message."
+                // For now, just prevent sending and potentially re-show the input if hidden.
                 if (!Visible)
                 {
                     Show();
@@ -880,8 +588,8 @@ namespace Client.Main.Controls.UI
                 return;
             }
 
-            string messageText = (_chatInput.Value ?? string.Empty).Normalize(NormalizationForm.FormC).Trim();
-            string whisperTarget = (_whisperIdInput.Value ?? string.Empty).Normalize(NormalizationForm.FormC).Trim();
+            string messageText = _chatInput.Value.Trim();
+            string whisperTarget = _whisperIdInput.Value.Trim();
 
             // If both inputs are empty, just hide/show the box.
             if (string.IsNullOrEmpty(messageText) && (string.IsNullOrEmpty(whisperTarget) || !_isWhisperSendMode))
@@ -898,9 +606,8 @@ namespace Client.Main.Controls.UI
                 return;
             }
 
-            // Only send whisper when on Normal Chat input type and whisper send mode has a target;
-            // never hijack Party/Guild/Alliance/Gens/GlobalPost messages!
-            if (_currentInputType == InputMessageType.Chat && _isWhisperSendMode && !string.IsNullOrEmpty(whisperTarget))
+            // --- Remove direct NetworkManager usage, use event instead ---
+            if (_isWhisperSendMode && !string.IsNullOrEmpty(whisperTarget))
             {
                 if (string.IsNullOrEmpty(messageText))
                 {
@@ -908,8 +615,6 @@ namespace Client.Main.Controls.UI
                     if (Scene != null) Scene.ConsumeKeyboardEnter();
                     return;
                 }
-                if (whisperTarget.Length > MaxWhisperNameLength)
-                    whisperTarget = whisperTarget.Substring(0, MaxWhisperNameLength);
                 finalType = MessageType.Whisper;
                 AddWhisperIdHistory(whisperTarget);
                 MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(messageText, finalType, whisperTarget));
@@ -922,21 +627,35 @@ namespace Client.Main.Controls.UI
                     if (Scene != null) Scene.ConsumeKeyboardEnter();
                     return;
                 }
-
-                MessageType baseChannel = MapInputTypeToMessageType(_currentInputType);
-                if (!ResolveOutgoingMessage(messageText, baseChannel, out MessageType resolvedType, out string wireMessage, out string error))
+                string messageToSend = messageText;
+                // Check for explicit prefixes FIRST.
+                if (messageText.StartsWith("~"))
                 {
-                    if (!string.IsNullOrEmpty(error))
-                        _chatLogWindowRef?.AddMessage("System", error, MessageType.Error);
-                    return;
+                    finalType = MessageType.Chat;
+                    messageToSend = messageText.Substring(1);
                 }
-
-                finalType = resolvedType;
-                MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(wireMessage, resolvedType));
+                else if (messageText.StartsWith("@"))
+                {
+                    finalType = MessageType.Guild;
+                    messageToSend = messageText.Substring(1);
+                }
+                else if (messageText.StartsWith("$"))
+                {
+                    finalType = MessageType.Gens;
+                    messageToSend = messageText.Substring(1);
+                }
+                else
+                {
+                    finalType = (MessageType)_currentInputType;
+                    if (finalType == MessageType.Party) messageToSend = "~" + messageText;
+                    else if (finalType == MessageType.Guild) messageToSend = "@" + messageText;
+                    else if (finalType == MessageType.Gens) messageToSend = "$" + messageText;
+                }
+                MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(messageToSend, finalType));
             }
 
             // Add to chat history (only the message text, not the prefix).
-            AddChatHistory(messageText);
+            AddChatHistory(messageText); // Add original text without prefix.
 
             // Clear input and hide AFTER ensuring the send task is initiated.
             _chatInput.Value = "";
@@ -945,6 +664,8 @@ namespace Client.Main.Controls.UI
 
             // Update cooldown timer AFTER successful send attempt initiation.
             _lastChatTime = currentTime;
+
+            // Optional: Await the send task if you need confirmation, but usually UI shouldn't block.
         }
 
         private void NavigateHistory(int direction)
@@ -996,20 +717,19 @@ namespace Client.Main.Controls.UI
             {
                 _currentInputType = type;
                 UpdateVisualStates();
-                Console.WriteLine($"[Chat] Input type set to: {type}");
             }
         }
 
         private void ToggleWhisperLock()
         {
-            _isWhisperLocked = !_isWhisperLocked;
+            _chatLogWindowRef.IsWhisperLocked = !IsWhisperLocked;
             UpdateVisualStates();
-            Console.WriteLine($"[Chat] Whisper Lock: {_isWhisperLocked}");
         }
 
         private void ToggleWhisperSendMode()
         {
             _isWhisperSendMode = !_isWhisperSendMode;
+            if (IsSeason6) ApplyThemeLayout();
             _whisperIdInput.Visible = _isWhisperSendMode;
 
             if (_isWhisperSendMode && Visible)
@@ -1026,7 +746,6 @@ namespace Client.Main.Controls.UI
                 Scene.FocusControl = _chatInput;
                 _chatInput.MoveCursorToEnd();
             }
-            Console.WriteLine($"[Chat] Whisper Send Mode: {_isWhisperSendMode}");
         }
 
         private void ToggleSystemMessages()
@@ -1035,7 +754,6 @@ namespace Client.Main.Controls.UI
             bool newState = !_chatLogWindowRef.IsSysMsgVisible;
             _chatLogWindowRef.ShowSystemMessages(newState);
             UpdateVisualStates();
-            Console.WriteLine($"[Chat] System Messages Visible: {newState}");
         }
 
         private void ToggleChatLogVisibility()
@@ -1044,7 +762,6 @@ namespace Client.Main.Controls.UI
             bool newState = !_chatLogWindowRef.IsChatLogVisible;
             _chatLogWindowRef.ShowChatLogMessages(newState);
             UpdateVisualStates();
-            Console.WriteLine($"[Chat] Chat Log Visible: {newState}");
         }
 
         private void UpdateVisualStates()
@@ -1078,124 +795,10 @@ namespace Client.Main.Controls.UI
             yield return _transparencyButton;
         }
 
-        private static Texture2D _mobilePanelTex;
-        private static Texture2D _mobileBtnTex;
-        private static GraphicsDevice _mobileTexDevice;
-        private static readonly string[] s_mobileBtnGlyphs = { "Chung", "Nhóm", "Guild", "Gens", "Mật", "HT", "Chat", "Khung", "Cỡ", "Mờ" };
-
-        private static void EnsureMobileTextures(GraphicsDevice gd)
-        {
-            if (gd == null || gd.IsDisposed)
-                return;
-
-            if (_mobileTexDevice == gd &&
-                _mobilePanelTex != null && !_mobilePanelTex.IsDisposed &&
-                _mobileBtnTex != null && !_mobileBtnTex.IsDisposed)
-            {
-                return;
-            }
-
-            _mobilePanelTex?.Dispose();
-            _mobileBtnTex?.Dispose();
-            _mobilePanelTex = Client.Main.Controls.UI.Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 128, 48, 8f);
-            _mobileBtnTex = Client.Main.Controls.UI.Mobile.MobileHudTheme.CreateRoundedRectTexture(gd, 32, 32, 6f);
-            _mobileTexDevice = gd;
-        }
-
         private static void DrawDisabledOverlay(SpriteControl btn)
         {
             var sb = GraphicsManager.Instance.Sprite;
             sb.Draw(GraphicsManager.Instance.Pixel, btn.DisplayRectangle, Color.Black * 0.55f);
-        }
-
-        private void DrawMobileToolbar(GameTime gameTime, SpriteBatch sb, Texture2D pixel, SpriteFont font)
-        {
-            Rectangle frame = DisplayRectangle;
-            if (_mobilePanelTex != null)
-                sb.Draw(_mobilePanelTex, frame, Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBg);
-            else
-                sb.Draw(pixel, frame, Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBg);
-
-            // Draw rounded flat toolbar buttons with gold highlight for active states.
-            int idx = 0;
-            foreach (var btn in GetAllButtons())
-            {
-                if (btn == null || !btn.Visible)
-                {
-                    idx++;
-                    continue;
-                }
-
-                bool active = idx switch
-                {
-                    0 => _currentInputType == InputMessageType.Chat,
-                    1 => _currentInputType == InputMessageType.Party,
-                    2 => _currentInputType == InputMessageType.Guild,
-                    3 => _currentInputType == InputMessageType.Gens,
-                    4 => _isWhisperLocked,
-                    5 => _chatLogWindowRef.IsSysMsgVisible,
-                    6 => _chatLogWindowRef.IsChatLogVisible,
-                    7 => _chatLogWindowRef.IsFrameVisible,
-                    _ => false
-                };
-
-                Rectangle r = btn.DisplayRectangle;
-                var inset = new Rectangle(r.X + 1, r.Y + 1, Math.Max(4, r.Width - 2), Math.Max(4, r.Height - 2));
-                Color bg = active
-                    ? Client.Main.Controls.UI.Mobile.MobileHudTheme.PanelBgActive
-                    : Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg;
-                Color fg = active
-                    ? Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText
-                    : Client.Main.Controls.UI.Mobile.MobileHudTheme.MutedGray;
-
-                if (_mobileBtnTex != null)
-                    sb.Draw(_mobileBtnTex, inset, bg);
-                else
-                    sb.Draw(pixel, inset, bg);
-
-                if (font != null && (uint)idx < (uint)s_mobileBtnGlyphs.Length)
-                {
-                    string glyph = s_mobileBtnGlyphs[idx];
-                    Vector2 raw = font.MeasureString(glyph);
-                    float maxW = MathF.Max(6f, inset.Width - 4f);
-                    float maxH = MathF.Max(6f, inset.Height - 4f);
-                    float scale = 0.36f;
-                    if (raw.X * scale > maxW && raw.X > 0f)
-                        scale *= maxW / (raw.X * scale);
-                    if (raw.Y * scale > maxH && raw.Y > 0f)
-                        scale *= maxH / (raw.Y * scale);
-                    Vector2 sz = raw * scale;
-                    Vector2 pos = new(inset.X + (inset.Width - sz.X) * 0.5f, inset.Y + (inset.Height - sz.Y) * 0.5f);
-                    sb.DrawString(font, glyph, pos, fg, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-                }
-
-                idx++;
-            }
-
-            // Rounded input field backdrops + subtle gold bottom line when focused.
-            if (_chatInput != null && _chatInput.Visible)
-            {
-                Rectangle ci = _chatInput.DisplayRectangle;
-                if (_mobileBtnTex != null)
-                    sb.Draw(_mobileBtnTex, ci, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
-                else
-                    sb.Draw(pixel, ci, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
-                if (Scene?.FocusControl == _chatInput)
-                    sb.Draw(pixel, new Rectangle(ci.X + 2, ci.Bottom - 1, Math.Max(1, ci.Width - 4), 1), Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText);
-                _chatInput.Draw(gameTime);
-            }
-
-            if (_whisperIdInput != null && _whisperIdInput.Visible)
-            {
-                Rectangle wi = _whisperIdInput.DisplayRectangle;
-                if (_mobileBtnTex != null)
-                    sb.Draw(_mobileBtnTex, wi, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
-                else
-                    sb.Draw(pixel, wi, Client.Main.Controls.UI.Mobile.MobileHudTheme.ChatInputFieldBg);
-                if (Scene?.FocusControl == _whisperIdInput)
-                    sb.Draw(pixel, new Rectangle(wi.X + 2, wi.Bottom - 1, Math.Max(1, wi.Width - 4), 1), Client.Main.Controls.UI.Mobile.MobileHudTheme.GoldText);
-                _whisperIdInput.Draw(gameTime);
-            }
         }
 
         public override void Draw(GameTime gameTime)
@@ -1203,16 +806,19 @@ namespace Client.Main.Controls.UI
             if (!Visible)
                 return;
 
-            var sb = GraphicsManager.Instance.Sprite;
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform)
+            var batch = GraphicsManager.Instance.Sprite;
+            PlayerShopUi.DrawButton(batch, SendBounds, "Send", _actions.IsHover(1), true, ModernHudTheme.Success, Alpha, 15f);
+            PlayerShopUi.DrawButton(batch, CloseBounds, "X", _actions.IsHover(2), true, ModernHudTheme.Danger, Alpha, 16f);
+
+            if (IsSeason6)
             {
-                EnsureMobileTextures(GraphicsManager.Instance.GraphicsDevice);
-                DrawMobileToolbar(gameTime, sb, pixel, GraphicsManager.Instance.Font);
+                DrawSeason6();
                 return;
             }
 
             base.Draw(gameTime);
+
+            var sb = GraphicsManager.Instance.Sprite;
 
             for (int i = 0; i < _typeButtons.Length; i++)
             {
@@ -1220,7 +826,7 @@ namespace Client.Main.Controls.UI
                     DrawDisabledOverlay(_typeButtons[i]);
             }
 
-            if (!_isWhisperLocked) DrawDisabledOverlay(_whisperToggleButton);
+            if (!IsWhisperLocked) DrawDisabledOverlay(_whisperToggleButton);
             if (!_chatLogWindowRef.IsSysMsgVisible) DrawDisabledOverlay(_systemToggleButton);
             if (!_chatLogWindowRef.IsChatLogVisible) DrawDisabledOverlay(_chatLogToggleButton);
             if (!_chatLogWindowRef.IsFrameVisible) DrawDisabledOverlay(_frameToggleButton);
@@ -1228,17 +834,82 @@ namespace Client.Main.Controls.UI
             if (!_isWhisperSendMode && _whisperIdInput != null)
             {
                 sb.Draw(
-                    pixel,
+                    GraphicsManager.Instance.Pixel,
                     _whisperIdInput.DisplayRectangle,
                     Color.Black * 0.5f);
             }
+        }
+
+        private void DrawSeason6()
+        {
+            SpriteBatch spriteBatch = GraphicsManager.Instance.Sprite;
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            SpriteFont font = GraphicsManager.Instance.Font;
+            if (spriteBatch == null || pixel == null || font == null)
+                return;
+
+            Rectangle panel = DisplayRectangle;
+            spriteBatch.Draw(pixel, panel, ModernHudTheme.BorderOuter * Alpha);
+            Rectangle inner = new(panel.X + 1, panel.Y + 1,
+                Math.Max(1, panel.Width - 2), Math.Max(1, panel.Height - 2));
+            UiDrawHelper.DrawVerticalGradient(spriteBatch, inner,
+                ModernHudTheme.BgDark * Alpha, ModernHudTheme.BgDarkest * Alpha);
+            spriteBatch.Draw(pixel, new Rectangle(inner.X + 2, inner.Y + 2,
+                Math.Max(1, inner.Width - 4), 1), ModernHudTheme.Accent * 0.8f * Alpha);
+
+            SpriteControl[] buttons =
+            {
+                _typeButtons[0], _typeButtons[1], _typeButtons[2], _typeButtons[3],
+                _whisperToggleButton, _systemToggleButton, _chatLogToggleButton,
+                _frameToggleButton, _sizeButton, _transparencyButton
+            };
+            string[] labels = { "ALL", "PT", "G", "GEN", "W", "SYS", "LOG", "FR", "SZ", "A" };
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                if (!buttons[i].Visible)
+                    continue;
+                Rectangle rect = buttons[i].DisplayRectangle;
+                bool selected = i == 4 ? IsWhisperLocked : i < 4 && i == (int)_currentInputType;
+                Color fill = selected ? ModernHudTheme.AccentDim : ModernHudTheme.SlotBg;
+                UiDrawHelper.DrawPanel(spriteBatch, rect, fill,
+                    selected ? ModernHudTheme.Accent : ModernHudTheme.BorderInner,
+                    ModernHudTheme.BorderOuter);
+                Vector2 labelSize = font.MeasureString(labels[i]) * 0.34f;
+                spriteBatch.DrawString(font, labels[i],
+                    new Vector2(rect.Center.X - labelSize.X / 2f, rect.Center.Y - labelSize.Y / 2f),
+                    ModernHudTheme.TextWhite * Alpha, 0f, Vector2.Zero, 0.34f,
+                    SpriteEffects.None, 0f);
+            }
+
+            DrawSeason6Field(spriteBatch, font, _whisperIdInput, _whisperIdInput.Value,
+                !_isWhisperSendMode, ModernHudTheme.TextGray);
+            DrawSeason6Field(spriteBatch, font, _chatInput, _chatInput.Value,
+                false, ModernHudTheme.TextWhite);
+        }
+
+        private static void DrawSeason6Field(SpriteBatch spriteBatch, SpriteFont font,
+            TextFieldControl field, string text, bool hidden, Color color)
+        {
+            if (hidden || field == null || !field.Visible)
+                return;
+            Rectangle rect = field.DisplayRectangle;
+            spriteBatch.Draw(GraphicsManager.Instance.Pixel, rect, ModernHudTheme.SlotBg * 0.9f);
+            spriteBatch.Draw(GraphicsManager.Instance.Pixel,
+                new Rectangle(rect.X, rect.Y, rect.Width, 1), ModernHudTheme.BorderInner);
+            string value = string.IsNullOrEmpty(text) ? "" : text;
+            if (field.MaskValue)
+                value = new string('•', value.Length);
+            spriteBatch.DrawString(font, value, new Vector2(rect.X + 5, rect.Y + 2),
+                color, 0f, Vector2.Zero, 0.42f, SpriteEffects.None, 0f);
         }
 
         public override bool OnClick()
         {
             // If the main chat input box area is clicked (not a button within it),
             // and it's visible, set focus to the chat input field.
-            if (Visible && _chatInput != null && _chatInput.Visible)
+            if (Visible && _chatInput != null && _chatInput.Visible &&
+                DisplayRectangle.Contains(MuGame.Instance.UiMouseState.Position) &&
+                !(_whisperIdInput.Visible && _whisperIdInput.DisplayRectangle.Contains(MuGame.Instance.UiMouseState.Position)))
             {
                 _chatInput.Focus(); // this will also set Scene.FocusControl
             }

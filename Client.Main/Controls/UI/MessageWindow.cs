@@ -1,6 +1,9 @@
 ﻿using Client.Main.Models;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
+using Client.Main.Controls.UI.Common;
+using Client.Main.Controls.UI.Game.Common;
+using Client.Main.Controls.UI.Ornate;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Extensions.Logging;
@@ -59,6 +62,7 @@ namespace Client.Main.Controls.UI
             Controls.Add(_okButton);
 
             AdjustSizeAndLayout();
+            ApplyThemeLayout();
         }
 
         private void AdjustSizeAndLayout()
@@ -66,8 +70,9 @@ namespace Client.Main.Controls.UI
             if (_label == null || _okButton == null)
                 return;
 
-            int minWidth = 200;
-            int minHeight = 120;
+            bool modern = UiThemeManager.CurrentId == UiThemeId.Modern;
+            int minWidth = modern ? 340 : 200;
+            int minHeight = modern ? 150 : 120;
 
             int textWidth = _label.ControlSize.X;
             int textHeight = _label.ControlSize.Y;
@@ -84,10 +89,26 @@ namespace Client.Main.Controls.UI
             ViewSize = ControlSize;
 
             _label.X = (finalWidth - textWidth) / 2;
-            _label.Y = 25;
+            _label.Y = modern ? 32 : 25;
 
             _okButton.X = (finalWidth - buttonWidth) / 2;
-            _okButton.Y = finalHeight - buttonHeight - 20;
+            _okButton.Y = finalHeight - buttonHeight - (modern ? 26 : 20);
+        }
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            ApplyThemeLayout();
+        }
+
+        private void ApplyThemeLayout()
+        {
+            bool season6 = UiThemeManager.CurrentId == UiThemeId.Season6;
+            _background.Visible = !season6;
+            _label.TextColor = season6 ? ModernHudTheme.TextWhite : OrnateStyle.TextLight;
+            _okButton.ViewSize = season6 ? new Point(100, 34) : new Point(130, 38);
+            _okButton.ControlSize = _okButton.ViewSize;
+            AdjustSizeAndLayout();
         }
 
         public static MessageWindow Show(string text)
@@ -115,17 +136,67 @@ namespace Client.Main.Controls.UI
             if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
+            if (UiThemeManager.CurrentId == UiThemeId.Season6)
+            {
+                using (new SpriteBatchScope(
+                    GraphicsManager.Instance.Sprite,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    transform: UiScaler.SpriteTransform))
+                {
+                    var sprite = GraphicsManager.Instance.Sprite;
+                    var rect = DisplayRectangle;
+                    UiDrawHelper.DrawPanel(sprite, rect, ModernHudTheme.BgDark * 0.98f,
+                        ModernHudTheme.BorderInner, ModernHudTheme.BorderOuter,
+                        ModernHudTheme.BorderHighlight, withGlow: true,
+                        glowColor: ModernHudTheme.AccentGlow * 0.4f);
+                    sprite.Draw(GraphicsManager.Instance.Pixel,
+                        new Rectangle(rect.X + 18, rect.Y + 16, rect.Width - 36, 2),
+                        ModernHudTheme.Accent * 0.75f);
+
+                    _label?.Draw(gameTime);
+
+                    Rectangle button = _okButton.DisplayRectangle;
+                    Color buttonColor = _okButton.IsMouseOver
+                        ? ModernHudTheme.Accent
+                        : ModernHudTheme.BgLight;
+                    UiDrawHelper.DrawPanel(sprite, button, buttonColor,
+                        ModernHudTheme.BorderInner, ModernHudTheme.BorderOuter,
+                        ModernHudTheme.BorderHighlight);
+                    SpriteFont font = GraphicsManager.GetUiFont(12f, out float scale) ?? GraphicsManager.Instance.Font;
+                    if (font != null)
+                    {
+                        const string text = "OK";
+                        Vector2 size = font.MeasureString(text) * scale;
+                        Vector2 position = new(button.X + (button.Width - size.X) * 0.5f,
+                            button.Y + (button.Height - size.Y) * 0.5f);
+                        sprite.DrawString(font, text, position + Vector2.One,
+                            Color.Black * 0.7f, 0f, Vector2.Zero, scale,
+                            SpriteEffects.None, 0f);
+                        sprite.DrawString(font, text, position,
+                            ModernHudTheme.TextWhite, 0f, Vector2.Zero, scale,
+                            SpriteEffects.None, 0f);
+                    }
+                }
+
+                return;
+            }
+
+            // Modern: ornate window; the OK button keeps its control for input and is drawn as an ornate plate.
             using (new SpriteBatchScope(
                 GraphicsManager.Instance.Sprite,
                 SpriteSortMode.Deferred,
                 BlendState.AlphaBlend,
                 transform: UiScaler.SpriteTransform))
             {
-                DrawBackground();
-                DrawBorder();
-
+                var sprite = GraphicsManager.Instance.Sprite;
+                OrnateDraw.Window(sprite, DisplayRectangle, 1f);
                 _label?.Draw(gameTime);
-                _okButton?.Draw(gameTime);
+                if (_okButton != null)
+                {
+                    var state = new WidgetState(_okButton.IsMouseOver, _okButton.IsMouseOver && _okButton.IsMousePressed);
+                    OrnateWidgets.Button(sprite, _okButton.DisplayRectangle, "OK", state, 1f);
+                }
             }
         }
     }

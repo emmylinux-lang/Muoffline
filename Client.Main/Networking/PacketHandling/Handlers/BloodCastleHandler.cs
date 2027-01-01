@@ -7,6 +7,10 @@ using Client.Main.Networking;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Game;
 using Client.Main.Core.Utilities;
+using Client.Main.Controls;
+using Client.Main.Controllers;
+using Client.Main.Objects.Worlds.BloodCastle;
+using Client.Main.Worlds;
 
 namespace Client.Main.Networking.PacketHandling.Handlers
 {
@@ -15,11 +19,11 @@ namespace Client.Main.Networking.PacketHandling.Handlers
     /// </summary>
     public class BloodCastleHandler : IGamePacketHandler
     {
-        internal static void ShowResult(bool success, uint experience, int zen, int score)
-            => BloodCastleResultControl.Instance?.ShowResult(success, experience, zen, score);
         private readonly ILogger<BloodCastleHandler> _logger;
         private readonly CharacterState _characterState;
         private readonly NetworkManager _networkManager;
+        private ChaosCastleEventWorldBase _chaosAudioWorld;
+        private byte _chaosAudioState = byte.MaxValue;
 
         public BloodCastleHandler(
             ILoggerFactory loggerFactory,
@@ -59,43 +63,91 @@ namespace Client.Main.Networking.PacketHandling.Handlers
 
                 MuGame.ScheduleOnMainThread(() =>
                 {
+                    // OpenMU uses 0x00FF for no owner and level + 1 for the weapon.
+                    // SourceMain also accepts the 0xFFFF no-owner sentinel.
+                    bool hasWeapon = questItemType is >= 1 and <= 3;
+                    bool hasCarrier = hasWeapon && questItemCarrierIndex is not (0x00FF or 0xFFFF);
+                    if ((playState is 0 or 1 or 2 or 4) &&
+                        MuGame.Instance?.ActiveScene?.World is WalkableWorldControl { WorldIndex: 12 or 52 } castle)
+                    {
+                        castle.BloodCastleCarrier = playState != 2 && hasCarrier
+                            ? ((ushort)(questItemCarrierIndex & 0x7FFF), questItemType)
+                            : null;
+                    }
+
                     switch (playState)
                     {
                         case 0: // Event start
                             _logger.LogInformation("Blood Castle event started!");
-                            // Play sound, set animations, etc.
+                            SoundController.Instance.PlayAmbientSound("Sound/iBloodCastle.wav");
                             break;
 
                         case 1: // Playing - phase 1
                         case 4: // Playing - phase 2
-                            var timeControl = BloodCastleTimeControl.Instance;
-                            if (timeControl != null)
+                            string objective = playState switch
                             {
-                                if (!timeControl.Visible)
-                                {
-                                    timeControl.ShowWindow();
-                                }
-                                timeControl.SetTime(remainSec);
-                                timeControl.SetKillMonsterStatus(curKillMonster, maxKillMonster);
-                            }
-
-                            // Handle quest item carrier display
-                            if (questItemCarrierIndex != 0xFFFF && questItemType != 0xFF)
-                            {
-                                ushort maskedIndex = (ushort)(questItemCarrierIndex & 0x7FFF);
-                                _logger.LogDebug("Quest item carrier: Index={Index}, Type={Type}", maskedIndex, questItemType);
-                                // TODO: Display quest item on character model (EtcPart)
-                            }
+                                1 when maxKillMonster > 1 => $"Kill monsters: {curKillMonster}/{maxKillMonster}",
+                                1 => "Destroy the castle gate",
+                                _ when maxKillMonster > 0 => $"Kill sorcerers: {curKillMonster}/{maxKillMonster}",
+                                _ when hasCarrier => "Bring weapon to the Archangel",
+                                _ when hasWeapon => "Pick up the weapon",
+                                _ => "Destroy the statue",
+                            };
+                            BloodCastleTimeControl.Instance.ShowWindow(objective, remainSec);
                             break;
 
                         case 2: // Event end
                             _logger.LogInformation("Blood Castle event ended.");
                             BloodCastleTimeControl.Instance?.HideWindow();
-                            // Stop background music, etc.
+                            SoundController.Instance.StopAmbientSound();
                             break;
 
                         case 3: // Special state (bridge activation?)
                             _logger.LogInformation("Blood Castle special state (bridge activation?).");
+                            if (MuGame.Instance?.ActiveScene?.World is WorldControl world)
+                                BloodCastleObject.BeginBridgeOpening(world);
+                            break;
+
+                        // Chaos Castle states (ChaosCastleStateViewPlugIn): CurMonster carries the remaining
+                        // monsters and players, RemainSecond the time.
+                        case 5: // ChaosCastleStarted
+                        case 6: // ChaosCastleRunning
+                        case 8: // ChaosCastleStageOne
+                        case 9: // ChaosCastleStageTwo
+                        case 10: // ChaosCastleStageThree
+                            BloodCastleTimeControl.Instance?.ShowChaosCastle(remainSec, curKillMonster);
+                            if (playState == 5 && MuGame.Instance?.ActiveScene?.World is ChaosCastleEventWorldBase startWorld)
+                            {
+                                if (!ReferenceEquals(_chaosAudioWorld, startWorld) || _chaosAudioState != 5)
+                                {
+                                    _chaosAudioWorld = startWorld;
+                                    _chaosAudioState = 5;
+                                    SoundController.Instance.PlayAmbientSound("Sound/iChaosCastle.wav");
+                                }
+                            }
+                            if (playState == 5 || playState >= 8)
+                            {
+                                string text = playState switch
+                                {
+                                    5 => "Chaos Castle has started! Defeat every monster and player.",
+                                    8 => "The castle starts to collapse!",
+                                    9 => "The castle collapses further!",
+                                    _ => "Only the centre of the castle remains!",
+                                };
+                                (MuGame.Instance?.ActiveScene as Client.Main.Scenes.GameScene)?.ChatLog?.AddMessage("System", text, Models.MessageType.System);
+                            }
+                            break;
+
+                        case 7: // ChaosCastleEnded
+                            BloodCastleTimeControl.Instance?.HideWindow();
+                            if (MuGame.Instance?.ActiveScene?.World is ChaosCastleEventWorldBase endWorld &&
+                                (!ReferenceEquals(_chaosAudioWorld, endWorld) || _chaosAudioState != 7))
+                            {
+                                _chaosAudioWorld = endWorld;
+                                _chaosAudioState = 7;
+                                SoundController.Instance.PlayAmbientSound("Sound/aChaos.wav");
+                                SoundController.Instance.PlayBuffer("Sound/aChaosEnd.wav");
+                            }
                             break;
 
                         default:
@@ -175,10 +227,14 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             _logger.LogInformation("Blood Castle Result: Success={Success}, Exp={Exp}, Zen={Zen}, Score={Score}",
                 success, experience, zen, score);
 
-            MuGame.ScheduleOnMainThread(() =>
-            {
-                BloodCastleResultControl.Instance?.ShowResult(success, experience, zen, score);
-            });
+            MuGame.ScheduleOnMainThread(() => ShowResult(success, experience, zen, score));
+        }
+
+        internal static void ShowResult(bool success, ulong experience, int zen, int score)
+        {
+            if (MuGame.Instance?.ActiveScene?.World is WalkableWorldControl castle)
+                castle.BloodCastleCarrier = null;
+            BloodCastleResultControl.Instance?.ShowResult(success, experience, zen, score);
         }
     }
 }

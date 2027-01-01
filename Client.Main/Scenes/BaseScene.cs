@@ -18,8 +18,30 @@ namespace Client.Main.Scenes
 {
     public abstract class BaseScene : GameControl
     {
-        public bool IsTextInputActive => FocusControl is Client.Main.Controls.UI.TextFieldControl;
         public new WorldControl World { get; protected set; }
+
+        /// <summary>
+        /// Indicates that the scene owns a complete loading presentation and can be made active
+        /// before its full initialization finishes. Scenes which return false stay off-screen
+        /// until they are ready, so the previous scene remains visible during the transition.
+        /// </summary>
+        public virtual bool CanRenderWhileInitializing => false;
+
+        /// <summary>
+        /// Prepares the minimum resources required for the first frame shown during initialization.
+        /// The default implementation has no special presentation requirements.
+        /// </summary>
+        public virtual Task PrepareForFirstPresentedFrameAsync() => Task.CompletedTask;
+
+        /// <summary>
+        /// Called immediately after this scene becomes the globally active scene and before the
+        /// previous scene is disposed. Menu worlds use it to atomically publish their deferred
+        /// camera, preventing camera settings from leaking into the scene still being displayed.
+        /// </summary>
+        public virtual void OnActivated()
+        {
+            World?.ActivateDeferredCamera();
+        }
 
         public CursorControl Cursor { get; }
         public GameControl MouseControl { get; set; }
@@ -34,6 +56,9 @@ namespace Client.Main.Scenes
         public bool IsKeyboardEscapeConsumedThisFrame { get; private set; }
 
         private ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger<BaseScene>();
+        private bool _progressiveInitializationReserved;
+        private bool _leftMouseCapturedByUi;
+        private bool _rightMouseCapturedByUi;
 
         public BaseScene()
         {
@@ -69,30 +94,48 @@ namespace Client.Main.Scenes
             DebugPanel.Dispose();
         }
 
+
+        internal void ReserveProgressiveInitialization()
+        {
+            // If already fully initialized (e.g., pre-initialized by a loading scene
+            // with its own progress UI), there is nothing to reserve — GameControl.Update
+            // will not auto-init a Ready scene, and the subsequent
+            // InitializeWithProgressReporting call will see it is already done.
+            if (Status == GameControlStatus.Ready)
+                return;
+
+            if (Status != GameControlStatus.NonInitialized)
+                throw new InvalidOperationException($"Cannot reserve initialization for {GetType().Name} in state {Status}.");
+
+            _progressiveInitializationReserved = true;
+            Status = GameControlStatus.Initializing;
+        }
+
         public virtual async Task InitializeWithProgressReporting(Action<string, float> progressCallback)
         {
-            if (Status != GameControlStatus.NonInitialized)
+            bool usesReservedInitialization =
+                _progressiveInitializationReserved && Status == GameControlStatus.Initializing;
+            if (!usesReservedInitialization && Status != GameControlStatus.NonInitialized)
                 return;
+
+            _progressiveInitializationReserved = false;
 
             void Report(string message, float progress) => progressCallback?.Invoke(message, progress);
 
             try
             {
-                Status = GameControlStatus.Initializing;
+                if (!usesReservedInitialization)
+                    Status = GameControlStatus.Initializing;
+
                 Report($"Initializing {GetType().Name}...", 0.05f);
 
-                var controlsToInitialize = Controls.Where(c => c.Status == GameControlStatus.NonInitialized).ToArray();
-                if (controlsToInitialize.Any())
+                var controlsToInitialize = Controls
+                    .Where(control => control.Status == GameControlStatus.NonInitialized)
+                    .ToArray();
+                if (controlsToInitialize.Length > 0)
                 {
-                    // This part is usually very fast, so one report is fine.
-                    // If individual controls become heavy, this might need more detail.
                     Report($"Initializing UI Controls for {GetType().Name}...", 0.10f);
-                    var controlTasks = new List<Task>(controlsToInitialize.Length);
-                    foreach (var control in controlsToInitialize)
-                    {
-                        controlTasks.Add(control.Initialize());
-                    }
-                    await Task.WhenAll(controlTasks);
+                    await InitializeControlsInBatchesAsync(controlsToInitialize, Report);
                     Report($"UI Controls Initialized for {GetType().Name}.", 0.15f);
                 }
                 else
@@ -100,13 +143,28 @@ namespace Client.Main.Scenes
                     Report($"No new UI Controls to initialize for {GetType().Name}.", 0.15f);
                 }
 
+                await MuGame.YieldToNextFrameAsync(
+                    $"SceneInit.{GetType().Name}.Content",
+                    MainThreadDispatcher.WorkPriority.Critical);
                 await LoadSceneContentWithProgress(progressCallback);
+
+                // A completed child Task can resume parent async methods inline inside the
+                // dispatcher action which finished the child phase. Break that continuation
+                // chain before scheduling the final scene work back on the game thread.
+                await Task.Yield();
+                await MuGame.YieldToNextFrameAsync(
+                    $"SceneInit.{GetType().Name}.Finalize",
+                    MainThreadDispatcher.WorkPriority.Critical);
 
                 Report($"Finalizing {GetType().Name}...", 0.95f);
                 AfterLoad();
 
                 Status = GameControlStatus.Ready;
                 Report($"{GetType().Name} Ready.", 1.0f);
+
+                // Complete this workflow outside the current dispatcher action so the parent
+                // scene-change state machine cannot inherit the complete finalization cost.
+                await Task.Yield();
             }
             catch (Exception e)
             {
@@ -114,6 +172,36 @@ namespace Client.Main.Scenes
                 Status = GameControlStatus.Error;
                 Report($"Error initializing {GetType().Name}: {e.Message}", 1.0f);
                 throw;
+            }
+        }
+
+
+        private async Task InitializeControlsInBatchesAsync(
+            GameControl[] controls,
+            Action<string, float> report)
+        {
+            int initialized = 0;
+            for (int i = 0; i < controls.Length; i++)
+            {
+                var control = controls[i];
+                if (control == null || control.Status != GameControlStatus.NonInitialized)
+                    continue;
+
+                // Initialize only one root control per frame. Many controls perform a sizeable
+                // synchronous prefix before their first await, so Task.WhenAll over a batch still
+                // produced 20-60 ms scene-transition actions.
+                await control.Initialize();
+                initialized++;
+
+                // Initialize() may complete on a worker thread. Resume through the dispatcher
+                // before touching scene progress state or starting the next GPU/UI control.
+                await MuGame.YieldToNextFrameAsync(
+                    $"SceneInit.{GetType().Name}.Control.{control.GetType().Name}[{initialized}/{controls.Length}]",
+                    MainThreadDispatcher.WorkPriority.High);
+
+                report?.Invoke(
+                    $"Initializing UI Controls for {GetType().Name} ({initialized}/{controls.Length})...",
+                    0.10f + 0.05f * initialized / Math.Max(1, controls.Length));
             }
         }
 
@@ -127,6 +215,15 @@ namespace Client.Main.Scenes
 
         public override void Update(GameTime gameTime)
         {
+            if (Status != GameControlStatus.Ready)
+            {
+                long initializingControlTreeStarted = UpdatePassProfiler.Start();
+                base.Update(gameTime);
+                UpdatePassProfiler.AddSceneControlTree(initializingControlTreeStarted);
+                return;
+            }
+
+            long sceneInputStarted = UpdatePassProfiler.Start();
             var currentFocusControl = FocusControl;
             var currentMouseControl = MouseControl;
 
@@ -136,29 +233,16 @@ namespace Client.Main.Scenes
             IsKeyboardEnterConsumedThisFrame = false;
             IsKeyboardEscapeConsumedThisFrame = false;
 
-            // Determine MouseHoverControl and MouseControl for the scene
-            // Iterate UI controls (children of BaseScene) in reverse order (topmost first)
-            GameControl topmostHoverForTooltip = null;
-            GameControl topmostInteractiveForScroll = null;
-
             // Simulate mouse click by touch input
-            bool blockTouch = TextFieldControl.ShouldBlockGameTouch || Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed;
-            if (blockTouch)
-            {
-                IsMouseInputConsumedThisFrame = true;
-            }
-
             var touchState = MuGame.Instance.Touch;
-            if (!blockTouch && touchState.Count > 0)
+            if (touchState.Count > 0)
             {
                 var touch = touchState[0];
                 int x = (int)touch.Position.X;
                 int y = (int)touch.Position.Y;
-                bool isTouchDown = (touch.State == TouchLocationState.Pressed || touch.State == TouchLocationState.Moved)
-                    && !Client.Main.Controls.UI.Mobile.MobileInputGuard.IsTouchBlocked(touch.Id);
+                bool isTouchDown = touch.State == TouchLocationState.Pressed || touch.State == TouchLocationState.Moved;
 
-                if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
-                    Mouse.SetPosition(x, y);
+                Mouse.SetPosition(x, y);
 
                 MuGame.Instance.Mouse = new MouseState(
                     x,
@@ -172,25 +256,17 @@ namespace Client.Main.Scenes
                 );
             }
 
-            for (int i = Controls.Count - 1; i >= 0; i--)
-            {
-                var uiCtrl = Controls[i];
-                if (uiCtrl.Visible && uiCtrl.IsMouseOver) // IsMouseOver is updated in control's own Update
-                {
-                    if (topmostHoverForTooltip == null)
-                    {
-                        topmostHoverForTooltip = uiCtrl;
-                    }
-                    if (topmostInteractiveForScroll == null && uiCtrl.Interactive)
-                    {
-                        topmostInteractiveForScroll = uiCtrl;
-                        // for scroll, we take the first topmost interactive one.
-                        // clicks are handled by controls themselves now.
-                    }
-                }
-            }
-            MouseHoverControl = topmostHoverForTooltip; // this is for general hover (tooltips, visual effects)
-            MouseControl = topmostInteractiveForScroll; // this is specifically for scroll dispatch
+            var uiMouse = MuGame.Instance.UiMouseState;
+            var prevUiMouse = MuGame.Instance.PrevUiMouseState;
+            Point uiMousePosition = uiMouse.Position;
+
+            FindTopmostUiControlsAtPoint(
+                uiMousePosition,
+                out GameControl topmostUiControl,
+                out GameControl topmostInteractiveForScroll);
+
+            MouseHoverControl = topmostUiControl; // general hover (tooltips, visual effects)
+            MouseControl = topmostInteractiveForScroll; // target for scroll dispatch
 
 
             // no UI control captured the mouse for scroll interaction, check the World itself
@@ -203,6 +279,33 @@ namespace Client.Main.Scenes
                 }
             }
 
+            bool isPointerOverUi = topmostUiControl != null;
+            bool leftPressed = uiMouse.LeftButton == ButtonState.Pressed;
+            bool rightPressed = uiMouse.RightButton == ButtonState.Pressed;
+            bool leftJustPressed = leftPressed && prevUiMouse.LeftButton == ButtonState.Released;
+            bool rightJustPressed = rightPressed && prevUiMouse.RightButton == ButtonState.Released;
+            bool leftJustReleased = !leftPressed && prevUiMouse.LeftButton == ButtonState.Pressed;
+            bool rightJustReleased = !rightPressed && prevUiMouse.RightButton == ButtonState.Pressed;
+
+            if (leftJustPressed && isPointerOverUi)
+                _leftMouseCapturedByUi = true;
+
+            if (rightJustPressed && isPointerOverUi)
+                _rightMouseCapturedByUi = true;
+
+            if ((isPointerOverUi && (leftPressed || rightPressed || leftJustReleased || rightJustReleased))
+                || _leftMouseCapturedByUi
+                || _rightMouseCapturedByUi)
+            {
+                IsMouseInputConsumedThisFrame = true;
+            }
+
+            if (leftJustReleased)
+                _leftMouseCapturedByUi = false;
+
+            if (rightJustReleased)
+                _rightMouseCapturedByUi = false;
+
             // Consume scroll for UI before the world processes input
             int preScrollChange = MuGame.Instance.UiMouseState.ScrollWheelValue - MuGame.Instance.PrevUiMouseState.ScrollWheelValue;
             if (preScrollChange != 0 && MouseControl != null && MouseControl.Interactive && MouseControl != World)
@@ -210,17 +313,22 @@ namespace Client.Main.Scenes
                 IsMouseInputConsumedThisFrame = true;
             }
 
-            if (World is WalkableWorldControl walkableWorld)
+            if (World is WalkableWorldControl { Walker: not null } walkableWorld)
             {
-                walkableWorld.Walker.MouseScroolToZoom = World == MouseHoverControl;
+                walkableWorld.Walker.MouseScrollToZoom = World == MouseHoverControl;
             }
 
+            UpdatePassProfiler.AddSceneInput(sceneInputStarted);
+            long controlTreeStarted = UpdatePassProfiler.Start();
             base.Update(gameTime);
+            UpdatePassProfiler.AddSceneControlTree(controlTreeStarted);
+            long scenePostStarted = UpdatePassProfiler.Start();
 
             if (Status != GameControlStatus.Ready)
+            {
+                UpdatePassProfiler.AddScenePost(scenePostStarted);
                 return;
-
-            if (World == null) return;
+            }
 
             // Clear MouseHoverObject if no object is currently being hovered
             if (MouseHoverObject != null && !MouseHoverObject.IsMouseHover)
@@ -231,6 +339,12 @@ namespace Client.Main.Scenes
             // Update cursor after world objects have been updated
             Cursor.Update(gameTime);
 
+            if (World == null)
+            {
+                UpdatePassProfiler.AddScenePost(scenePostStarted);
+                return;
+            }
+
             // focus management (driven by GameControl.OnClick via FocusControlIfInteractive)
             if (FocusControl != currentFocusControl)
             {
@@ -238,10 +352,8 @@ namespace Client.Main.Scenes
                 FocusControl?.OnFocus();
             }
 
-            bool guardBlocked = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed || Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
-
             // scroll handling - using the MouseControl determined above
-            if (!guardBlocked && MouseControl != null && MouseControl.Interactive) // MouseControl here is the target for scroll
+            if (MouseControl != null && MouseControl.Interactive) // MouseControl here is the target for scroll
             {
                 int scrollWheelChange = MuGame.Instance.UiMouseState.ScrollWheelValue - MuGame.Instance.PrevUiMouseState.ScrollWheelValue;
                 if (scrollWheelChange != 0)
@@ -275,18 +387,25 @@ namespace Client.Main.Scenes
                     currentMouseControl.IsMousePressed = false;
                 }
             }
-            else if (guardBlocked && currentMouseControl != null && currentMouseControl.IsMousePressed)
-            {
-                currentMouseControl.IsMousePressed = false;
-            }
 
             // handle 3D world object clicks if UI didn't consume input
-            if (!guardBlocked && !IsMouseInputConsumedThisFrame && MouseHoverObject != null &&
+            if (!IsMouseInputConsumedThisFrame && MouseHoverObject != null &&
                 MuGame.Instance.PrevMouseState.LeftButton == ButtonState.Pressed &&
                 MuGame.Instance.UiMouseState.LeftButton == ButtonState.Released)
             {
                 MouseHoverObject.OnClick();
             }
+
+            EnsureOverlayOrder();
+            UpdatePassProfiler.AddScenePost(scenePostStarted);
+        }
+
+        protected void EnsureOverlayOrder()
+        {
+            var controls = Controls.GetSnapshotArray();
+            if (controls.Length > 0 && ReferenceEquals(controls[^1], Cursor) &&
+                (DebugPanel.Parent != this || (controls.Length >= 2 && ReferenceEquals(controls[^2], DebugPanel))))
+                return;
 
             DebugPanel.BringToFront();
             Cursor.BringToFront();
@@ -298,6 +417,29 @@ namespace Client.Main.Scenes
             {
                 FocusControl = control;
                 // Focus/OnBlur will be called in the main update loop check
+            }
+        }
+
+        /// <summary>
+        /// True while the player types: a focused text field, or a visible window capturing keys for its own input
+        /// (<see cref="IKeyboardCapture"/>). Hotkeys, hotbar keys (Q/W/E, 1-0) and other key shortcuts must ignore the
+        /// keyboard then.
+        /// </summary>
+        public bool IsTextInputActive
+        {
+            get
+            {
+                if (FocusControl is TextFieldControl { Visible: true, IsFocused: true } ||
+                    FocusControl is Controls.UI.Common.TextBoxControl { Visible: true })
+                    return true;
+
+                var controls = Controls.GetSnapshotArray();
+                for (int i = 0; i < controls.Length; i++)
+                {
+                    if (controls[i] is IKeyboardCapture { IsCapturingKeyboard: true } capture && controls[i].Visible)
+                        return true;
+                }
+                return false;
             }
         }
 
@@ -316,12 +458,75 @@ namespace Client.Main.Scenes
             IsKeyboardEscapeConsumedThisFrame = true;
         }
 
-        /// <summary>
-        /// Renders offscreen UI/preview render targets before the scene's DiscardContents
-        /// main render target is bound. Override in subclasses that maintain live previews.
-        /// </summary>
-        public virtual void PrepareFrameRenderTargets(GameTime gameTime)
+        private void FindTopmostUiControlsAtPoint(
+            Point mousePosition,
+            out GameControl topmostControl,
+            out GameControl topmostInteractiveControl)
         {
+            topmostControl = null;
+            topmostInteractiveControl = null;
+
+            var controls = Controls.GetSnapshotArray();
+            for (int i = controls.Length - 1; i >= 0; i--)
+            {
+                FindTopmostUiControlsAtPointRecursive(
+                    controls[i],
+                    mousePosition,
+                    ref topmostControl,
+                    ref topmostInteractiveControl);
+
+                if (topmostControl != null && topmostInteractiveControl != null)
+                    return;
+            }
+        }
+
+        private void FindTopmostUiControlsAtPointRecursive(
+            GameControl control,
+            Point mousePosition,
+            ref GameControl topmostControl,
+            ref GameControl topmostInteractiveControl)
+        {
+            if (control == null || !control.Visible || ReferenceEquals(control, World) || ReferenceEquals(control, Cursor))
+                return;
+
+            var children = control.Controls.GetSnapshotArray();
+            for (int i = children.Length - 1; i >= 0; i--)
+            {
+                FindTopmostUiControlsAtPointRecursive(
+                    children[i],
+                    mousePosition,
+                    ref topmostControl,
+                    ref topmostInteractiveControl);
+
+                if (topmostControl != null && topmostInteractiveControl != null)
+                    return;
+            }
+
+            if (control is not UIControl || !control.ContainsUiPoint(mousePosition))
+                return;
+
+            if (topmostControl == null && ShouldUiControlCapturePointer(control, interactiveOnly: false))
+                topmostControl = control;
+
+            if (topmostInteractiveControl == null && control.Interactive)
+                topmostInteractiveControl = control;
+        }
+
+        private static bool ShouldUiControlCapturePointer(GameControl control, bool interactiveOnly)
+        {
+            if (interactiveOnly)
+            {
+                return control.Interactive;
+            }
+
+            if (control.Interactive)
+            {
+                return true;
+            }
+
+            // Non-interactive controls are click-through by default.
+            // Controls which must still block pointer (rare overlays) can opt-in explicitly.
+            return control.CapturePointerWhenNonInteractive;
         }
 
         public override void Draw(GameTime gameTime)
@@ -333,10 +538,10 @@ namespace Client.Main.Scenes
             // This pass populates the depth buffer.
             World.Draw(gameTime);
             World.DrawAfter(gameTime);
-            DrawWorldOverlay(gameTime);
 
-#if !ANDROID
-            var worldObjects = World.Objects.GetSnapshot();
+            // Iterate only the post-cull visible set for overlay UI (nameplates / bboxes).
+            // Avoids touching every WorldObject on the map for off-screen entities.
+            var worldObjects = World.VisibleObjects;
             var droppedItems = World.DroppedItems;
 
             // --- Pass 2a: Render batched dropped-item shine sprites ---
@@ -355,18 +560,16 @@ namespace Client.Main.Scenes
                     item.DrawShineEffect(gameTime);
                 }
             }
-#endif
 
             // --- Pass 2: Render 3D-aware UI (Nameplates, 2D BBoxes) ---
             // This batch respects the depth buffer populated by the 3D world.
             using (new SpriteBatchScope(
                        GraphicsManager.Instance.Sprite,
                        SpriteSortMode.BackToFront,       // Sort sprites by depth
-                       BlendState.NonPremultiplied,      // Correct for text/UI textures
-                       SamplerState.PointClamp,
+                       BlendState.AlphaBlend,
+                       SamplerState.LinearClamp,
                        DepthStencilState.DepthRead))     // Read depth buffer but don't write to it
             {
-#if !ANDROID
                 for (int i = 0; i < worldObjects.Count; i++)
                 {
                     var worldObject = worldObjects[i];
@@ -383,16 +586,14 @@ namespace Client.Main.Scenes
 
                     worldObject.DrawHoverName();
                 }
-#endif
             }
 
-#if !ANDROID
             // --- Pass 2b: Render batched dropped-item labels (always visible) ---
             using (new SpriteBatchScope(
                        GraphicsManager.Instance.Sprite,
                        SpriteSortMode.Deferred,
-                       BlendState.NonPremultiplied,
-                       SamplerState.PointClamp,
+                       BlendState.AlphaBlend,
+                       SamplerState.LinearClamp,
                        DepthStencilState.None))
             {
                 for (int i = 0; i < droppedItems.Count; i++)
@@ -402,15 +603,65 @@ namespace Client.Main.Scenes
                     item.DrawHoverName();
                 }
             }
-#endif
 
+            // --- Pass 2c: Personal shop titles above the players' heads (always visible) ---
+            if (MuGame.Network?.GetCharacterState()?.PlayerShopTitles.HasAny == true)
+            {
+                using (new SpriteBatchScope(
+                           GraphicsManager.Instance.Sprite,
+                           SpriteSortMode.Deferred,
+                           BlendState.NonPremultiplied,
+                           SamplerState.LinearClamp,
+                           DepthStencilState.None,
+                           RasterizerState.CullNone))
+                {
+                    for (int i = 0; i < worldObjects.Count; i++)
+                    {
+                        if (worldObjects[i] is Client.Main.Objects.Player.PlayerObject player)
+                            player.DrawShopTitle();
+                    }
+                }
+            }
+
+            // The interface is drawn now, or - when the scene goes through post-processing - after it, straight to
+            // the window at full resolution (render scale and FXAA would blur and stair-step text).
+            if (DeferInterface)
+            {
+                _interfacePending = true;
+                return;
+            }
+
+            // Hover names queued by pass 2 (the world already flushed its nameplates).
+            Client.Main.Helpers.OverheadNameplateRenderer.FlushQueuedNameplates(GraphicsManager.Instance.Sprite);
+            DrawInterface(gameTime);
+        }
+
+        /// <summary>Set by the game while scenes render into the post-processed scene target.</summary>
+        public static bool DeferInterface { get; set; }
+
+        private bool _interfacePending;
+        private Client.Main.Controls.UI.Loading.LoadingScreenView _deferredLoadingView;
+
+        protected void DrawLoadingView(Client.Main.Controls.UI.Loading.LoadingScreenView view, GameTime gameTime)
+        {
+            if (view == null)
+                return;
+            if (DeferInterface)
+                _deferredLoadingView = view;
+            else
+                view.Draw(gameTime);
+        }
+
+        /// <summary>The 2D interface over the world; scenes add their top-most layers (cursor, drag previews).</summary>
+        protected virtual void DrawInterface(GameTime gameTime)
+        {
             // --- Pass 3: Render standard 2D UI (HUD overlays) ---
             // This batch ignores the depth buffer and draws on top of everything.
             using (new SpriteBatchScope(
                        GraphicsManager.Instance.Sprite,
                        SpriteSortMode.Deferred,
                        BlendState.AlphaBlend,
-                       SamplerState.PointClamp,
+                       SamplerState.LinearClamp,
                        DepthStencilState.None,
                        null,
                        null,
@@ -430,8 +681,48 @@ namespace Client.Main.Scenes
             }
         }
 
-        protected virtual void DrawWorldOverlay(GameTime gameTime)
+        /// <summary>Draws the interface held back by <see cref="DeferInterface"/>, then the controls' after-pass.</summary>
+        public void DrawDeferredInterface(GameTime gameTime)
         {
+            if (_deferredLoadingView != null)
+            {
+                var view = _deferredLoadingView;
+                _deferredLoadingView = null;
+                bool visible = view.Visible;
+                view.Visible = true;
+                try { view.Draw(gameTime); }
+                finally { view.Visible = visible; }
+                return;
+            }
+            if (!_interfacePending)
+                return;
+            _interfacePending = false;
+
+            // Monster nameplates were projected in the render-scaled scene target.
+            Client.Main.Helpers.OverheadNameplateRenderer.FlushQueuedNameplates(
+                GraphicsManager.Instance.Sprite, 1f / MathF.Max(0.05f, Constants.RENDER_SCALE));
+            DrawInterface(gameTime);
+
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+            {
+                var child = controls[i];
+                if (child != World && ReferenceEquals(child.Parent, this))
+                    child.DrawAfter(gameTime);
+            }
+        }
+
+        public override void DrawAfter(GameTime gameTime)
+        {
+            if (!DeferInterface)
+            {
+                base.DrawAfter(gameTime);
+                return;
+            }
+
+            // Only the world's after-pass belongs to the scene target; the controls' runs with the interface.
+            if (Status == GameControlStatus.Ready && Visible && World != null && ReferenceEquals(World.Parent, this))
+                World.DrawAfter(gameTime);
         }
     }
 }

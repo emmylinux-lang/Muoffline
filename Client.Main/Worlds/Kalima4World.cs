@@ -3,20 +3,8 @@ using Client.Main.Core.Utilities;
 namespace Client.Main.Worlds
 {
     [WorldInfo(27, "Kalima 4")]
-    public class Kalima4World : S6EventWorldBase
+    public class Kalima4World : KalimaEventWorldBase
     {
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
-        {
-            glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 1.000f, 0.950f);
-            glow.Saturation = 0.95f;
-            glow.Contrast = 1.06f;
-            glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.010f, 0.010f);
-            glow.Vignette = 0.30f;
-        }
-
-        public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
-            new(new Microsoft.Xna.Framework.Vector3(0.120f, 0.180f, 0.180f), 0.45f);
-
         public Kalima4World() : base(worldIndex: 25, name: "Kalima 4")
         {
         }

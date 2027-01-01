@@ -3,10 +3,6 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace Client.Main.Graphics
 {
-    /// <summary>
-    /// Per-instance vertex payload for static map model instancing (Step 3.5 foundation;
-    /// gated off via <see cref="Constants.ENABLE_MAP_OBJECT_INSTANCING"/> until SM5+ shaders are ready).
-    /// </summary>
     public struct StaticModelInstanceData : IVertexType
     {
         public Matrix World;

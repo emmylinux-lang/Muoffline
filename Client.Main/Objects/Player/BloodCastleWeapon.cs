@@ -10,7 +10,7 @@ namespace Client.Main.Objects.Player
         private readonly string _modelPath;
         public byte Weapon { get; }
 
-        public BloodCastleWeapon(byte weapon) : base()
+        public BloodCastleWeapon(byte weapon) : base(monsterBlur: false)
         {
             Weapon = weapon;
             (int group, int index, string path) = weapon switch

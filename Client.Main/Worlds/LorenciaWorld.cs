@@ -1,4 +1,4 @@
-using Client.Main.Configuration;
+﻿using Client.Main.Configuration;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
@@ -12,17 +12,8 @@ namespace Client.Main.Worlds
     [WorldInfo(0, "Lorencia")]
     public class LorenciaWorld : WalkableWorldControl
     {
-        internal sealed class BirdDiagnosticsStub
-        {
-            public void LandNear(Microsoft.Xna.Framework.Vector3 pos, int count) { }
-            public void SampleForDiagnostics() { }
-            public string DescribeForDiagnostics() => string.Empty;
-            public string DescribeSamplesForDiagnostics() => string.Empty;
-            public string DescribeInsideForDiagnostics() => string.Empty;
-            public string DescribeObstacleTypesForDiagnostics() => string.Empty;
-        }
-        internal BirdDiagnosticsStub BirdsForDiagnostics { get; } = new();
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        // Gameplay colour grade / atmosphere (World Glow, height fog).
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(1.000f, 0.900f, 0.750f);
             glow.Saturation = 1.08f;
@@ -32,10 +23,12 @@ namespace Client.Main.Worlds
         }
 
         public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
-            new(new Microsoft.Xna.Framework.Vector3(0.550f, 0.500f, 0.420f), 0.30f);
+            new(new Microsoft.Xna.Framework.Vector3(0.550f, 0.500f, 0.420f), 0.3f);
 
         private BirdManager _birdManager;
         private LorenciaLeafAmbientEffect _leafEffect;
+        private const string RainSoundPath = "Sound/aRain.wav";
+        public bool IsRaining { get; set; }
 
         // Flag to track if the player is already in the pub area
         private bool isInPubArea = false;
@@ -43,10 +36,11 @@ namespace Client.Main.Worlds
 
         public LorenciaWorld() : base(worldIndex: 1)
         {
-            Terrain.AmbientLight = 0f;
-            BackgroundMusicPath = "Music/MuTheme.mp3";
+            BackgroundMusicPath = "Music/main_theme.mp3";
             AmbientSoundPath = "Sound/aWind.wav"; // Wind ambient for open spaces
             Name = "Lorencia";
+            // SourceMain5.2 lights the map with the terrain light map only (no extra ambient): darker, like the original.
+            Terrain.AmbientLight = 0f;
         }
 
         public override void AfterLoad()
@@ -79,8 +73,7 @@ namespace Client.Main.Worlds
             Terrain.DistortionAmplitude = 0.2f;
             Terrain.DistortionFrequency = 1.0f;
 
-            // Configure grass settings for Lorencia - normal brightness
-            Terrain.ConfigureGrass(brightness: 1.0f, textureIndices: new byte[] { 0 });
+            Terrain.ConfigureGrass();
 
             SoundController.Instance.PreloadBackgroundMusic(pubMusicPath);
 
@@ -191,6 +184,9 @@ namespace Client.Main.Worlds
                 MapTileObjects[151 + i] = typeof(BeerObject);
         }
 
+        /// <summary>Diagnostics (StressHarness).</summary>
+        internal BirdManager BirdsForDiagnostics => _birdManager;
+
         public override void Update(GameTime time)
         {
             if (World is not WalkableWorldControl walkableWorld)
@@ -201,15 +197,25 @@ namespace Client.Main.Worlds
             // Update bird system
             _birdManager?.Update(time);
 
+            // A world being replaced (map change) leaves the audio to the new one.
+            if (AudioSuppressed)
+                return;
+
+            if (IsRaining && walkableWorld.HeroTile != 4 && Walker != null)
+                SoundController.Instance.PlayBufferWithAttenuation(RainSoundPath, Walker.Position, Walker.Position, loop: true);
+            else
+                SoundController.Instance.StopManagedLoop(RainSoundPath);
+
             if (walkableWorld.HeroTile == 4)
             {
                 // If player enters the pub area and wasn't there before
                 if (!isInPubArea)
                 {
                     isInPubArea = true;
+                    SoundController.Instance.StopAmbientSound();
                     // Stop the current background music and play the pub music
-                    SoundController.Instance?.StopBackgroundMusic();
-                    SoundController.Instance?.PlayBackgroundMusic(pubMusicPath);
+                    SoundController.Instance.StopBackgroundMusic();
+                    SoundController.Instance.PlayBackgroundMusic(pubMusicPath);
                 }
             }
             else
@@ -218,9 +224,10 @@ namespace Client.Main.Worlds
                 if (isInPubArea)
                 {
                     isInPubArea = false;
+                    SoundController.Instance.PlayAmbientSound(AmbientSoundPath);
                     // Stop the pub music and resume the default background music
-                    SoundController.Instance?.StopBackgroundMusic();
-                    SoundController.Instance?.PlayBackgroundMusic(BackgroundMusicPath);
+                    SoundController.Instance.StopBackgroundMusic();
+                    SoundController.Instance.PlayBackgroundMusic(BackgroundMusicPath);
                 }
             }
         }
@@ -251,6 +258,7 @@ namespace Client.Main.Worlds
 
         public override void Dispose()
         {
+            SoundController.Instance.StopManagedLoop(RainSoundPath);
             // Clean up birds before disposing world
             _birdManager?.Clear();
             _birdManager = null;

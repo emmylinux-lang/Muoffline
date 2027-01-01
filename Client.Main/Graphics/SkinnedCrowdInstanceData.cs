@@ -4,8 +4,7 @@ using Microsoft.Xna.Framework.Graphics;
 namespace Client.Main.Graphics
 {
     /// <summary>
-    /// Per-instance data for multi-pose GPU-skinned crowd rendering (Step 3.5 foundation;
-    /// gated off via <see cref="Constants.ENABLE_WALKER_CROWD_INSTANCING"/> until SM5+ shaders are ready).
+    /// Per-instance data for multi-pose GPU-skinned crowd rendering.
     /// PaletteData.X stores the row in the frame-local bone-palette texture.
     /// </summary>
     public struct SkinnedCrowdInstanceData : IVertexType
@@ -35,6 +34,7 @@ namespace Client.Main.Graphics
     internal struct SkinnedEquipmentInstanceData
     {
         public Matrix World;
+        // The prepared bone-palette base, item level/options, Excellent and Ancient flags.
         public Vector4 PaletteAndOptions;
 
         public static readonly VertexDeclaration VertexDeclaration = new(

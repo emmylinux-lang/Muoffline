@@ -1,7 +1,7 @@
 using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls;
-using Client.Main.Models;
+using Client.Main.Core.Utilities;
 using Client.Main.Objects.Effects;
 using Microsoft.Xna.Framework;
 using System;
@@ -12,12 +12,13 @@ namespace Client.Main.Objects.NPCS
     [NpcInfo(251, "Hanzo The Blacksmith")]
     public class Hanzo : NPCObject
     {
+        private const int HammerBoneIndex = 17;
+        private const double ForgeTriggerFrame = 5.0;
+        private static readonly Vector3 ForgeLocalOffset = new(0f, -70f, 90f);
+
         public override bool CanRepair => true;
 
         private static readonly ushort[] Sequence = { 0, 1, 2 };
-        private static readonly Vector3 ForgeLocalOffset = new(0f, -70f, 90f);
-        private const int HammerBoneIndex = 20;
-        private const double ForgeTriggerFrame = 4.0;
 
         private readonly BlacksmithForgeEffect _forgeEffect;
         private int _loopsTarget;
@@ -45,9 +46,9 @@ namespace Client.Main.Objects.NPCS
 
         protected override void HandleClick()
         {
-            var svc = MuGame.Network?.GetCharacterService();
-            if (svc != null)
-                _ = svc.SendTalkToNpcRequestAsync(NetworkId);
+            var service = MuGame.Network?.GetCharacterService();
+            if (service != null)
+                _ = service.SendTalkToNpcRequestAsync(NetworkId);
         }
 
         public override void Update(GameTime gameTime)
@@ -79,15 +80,20 @@ namespace Client.Main.Objects.NPCS
                 return;
             }
 
-            double currentFrame = CurrentFrame;
+            double currentFrame = GetLoopedAnimationTime();
             bool firstObservedFrame = _lastIdleAnimationFrame < 0.0;
             bool wrapped = !firstObservedFrame && currentFrame < _lastIdleAnimationFrame;
             if (wrapped)
                 _forgeTriggeredThisCycle = false;
 
+            // Do not rely on observing one exact animation frame. A busy loading/update
+            // frame can advance directly from before 5.0 to after it, or the first sampled
+            // frame can already be inside the impact window.
             bool crossedTrigger = firstObservedFrame
                 ? currentFrame >= ForgeTriggerFrame
-                : !wrapped && _lastIdleAnimationFrame < ForgeTriggerFrame && currentFrame >= ForgeTriggerFrame;
+                : !wrapped &&
+                  _lastIdleAnimationFrame < ForgeTriggerFrame &&
+                  currentFrame >= ForgeTriggerFrame;
 
             if (!_forgeTriggeredThisCycle && crossedTrigger)
             {
@@ -112,6 +118,10 @@ namespace Client.Main.Objects.NPCS
 
         private Vector3 GetForgeWorldPosition()
         {
+            // The original effect used (0, -70, 90) as a child-local position. Transform that
+            // point by Hanzo's complete world matrix so the smoke remains over the forge for
+            // every NPC rotation and map placement instead of using an arbitrary world-axis
+            // offset.
             Vector3 position = Vector3.Transform(ForgeLocalOffset, WorldPosition);
             return IsFinite(position) ? position : WorldPosition.Translation;
         }
@@ -147,8 +157,8 @@ namespace Client.Main.Objects.NPCS
         {
             _loopsTarget = MuGame.Random.Next(4, 7);
 
-            if (!_animationController.TryGetActionDurationSeconds(Sequence[0], out var secondsPerLoop))
-                secondsPerLoop = 1.0f;
+            if (!_animationController.TryGetActionDurationSeconds(Sequence[0], out float secondsPerLoop))
+                secondsPerLoop = 1f;
 
             _idleSecondsRemaining = secondsPerLoop * _loopsTarget;
             PlayAction(Sequence[0]);

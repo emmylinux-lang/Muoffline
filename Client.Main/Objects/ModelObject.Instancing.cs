@@ -1,4 +1,4 @@
-using Client.Data.BMD;
+﻿using Client.Data.BMD;
 using Client.Main.Content;
 using Client.Main.Controls;
 using Client.Main.Controllers;
@@ -1587,7 +1587,7 @@ namespace Client.Main.Objects
                 ParentBoneLink >= 0 ||
                 HasAnimatedCurrentAction() ||
                 _bufferShaderConfig != CurrentShaderConfig ||
-                _invalidatedBufferFlags != (uint)MeshDirtyFlags.None)
+                _invalidatedBufferFlags != MeshDirtyFlags.None)
             {
                 return false;
             }

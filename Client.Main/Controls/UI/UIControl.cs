@@ -1,4 +1,4 @@
-using Client.Main;
+﻿using Client.Main;
 using Client.Main.Models;
 using Microsoft.Xna.Framework.Input;
 
@@ -9,20 +9,20 @@ namespace Client.Main.Controls.UI
         protected override MouseState CurrentMouseState => MuGame.Instance.UiMouseState;
         protected override MouseState PreviousMouseState => MuGame.Instance.PrevUiMouseState;
 
-        public UIControl()
-        {
-            UiThemeManager.ThemeChanged += HandleThemeChanged;
-        }
-
+        // Controls update front to back. Only the first window handling Escape should close.
         protected bool TryConsumeEscape()
         {
             if (Scene?.IsKeyboardEscapeConsumedThisFrame == true ||
-                MuGame.Instance.Keyboard.IsKeyUp(Keys.Escape) ||
-                MuGame.Instance.PrevKeyboard.IsKeyDown(Keys.Escape))
+                MuGame.Instance.Keyboard.IsKeyUp(Keys.Escape) || MuGame.Instance.PrevKeyboard.IsKeyDown(Keys.Escape))
                 return false;
 
             Scene?.ConsumeKeyboardEscape();
             return true;
+        }
+
+        public UIControl()
+        {
+            UiThemeManager.ThemeChanged += HandleThemeChanged;
         }
 
         private void HandleThemeChanged(object sender, UiThemeChangedEventArgs e)
@@ -30,6 +30,7 @@ namespace Client.Main.Controls.UI
             if (Status == GameControlStatus.Disposed)
                 return;
 
+            MarkLayoutDirty();
             OnThemeChanged(e);
         }
 

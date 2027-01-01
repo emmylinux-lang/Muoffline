@@ -1,4 +1,4 @@
-using Client.Main.Content;
+﻿using Client.Main.Content;
 using Client.Main.Models;
 using Microsoft.Extensions.Logging;
 using System.Threading.Tasks;
@@ -7,7 +7,6 @@ namespace Client.Main.Objects.Player
 {
     public class PlayerArmorObject : ModelObject
     {
-        public override int MaterialItemGroup { get; set; } = -1;
         private PlayerClass _playerClass;
         public PlayerClass PlayerClass
         {
@@ -24,6 +23,13 @@ namespace Client.Main.Objects.Player
                 _playerClass = playerClass;
                 await OnChangePlayerClass();
             }
+        }
+
+        public override void Draw(Microsoft.Xna.Framework.GameTime gameTime)
+        {
+            DrawArmorSetChromeUnderlay();
+            base.Draw(gameTime);
+            DrawPcRoomPasses();
         }
 
         public PlayerArmorObject()

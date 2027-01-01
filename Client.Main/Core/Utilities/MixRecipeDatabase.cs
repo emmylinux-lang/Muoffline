@@ -6,6 +6,7 @@ using System.Reflection;
 using Client.Data;
 using Client.Main;
 using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Data;
 using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Core.Utilities
@@ -137,8 +138,10 @@ namespace Client.Main.Core.Utilities
         }
 
         public static ChaosMixEvaluation EvaluateChaosMachine(IReadOnlyList<InventoryItem> items)
+            => Evaluate(items, GetChaosMachineRecipes());
+
+        public static ChaosMixEvaluation Evaluate(IReadOnlyList<InventoryItem> items, IReadOnlyList<MixRecipe> recipes)
         {
-            var recipes = GetChaosMachineRecipes();
             if (recipes.Count == 0)
             {
                 return new ChaosMixEvaluation();
@@ -178,12 +181,6 @@ namespace Client.Main.Core.Utilities
 
         // ─────────────────────────── Parsing ───────────────────────────
 
-        private static Stream OpenEmbeddedMixFallback(string attemptedPath)
-        {
-            s_logger?.LogWarning("External mix.bmd not found at {Path}; falling back to embedded S6 data.", attemptedPath);
-            return global::Client.Main.Data.EmbeddedS6Data.Open("mix.bmd");
-        }
-
         private static MixDatabaseState LoadInternal()
         {
             var recipesByType = new IReadOnlyList<MixRecipe>[MaxMixTypes];
@@ -195,10 +192,7 @@ namespace Client.Main.Core.Utilities
 
             try
             {
-                var mixPath = Utils.GetActualPath(Path.Combine(Constants.DataPath, "Local", "mix.bmd"));
-                using var stream = !string.IsNullOrEmpty(mixPath) && File.Exists(mixPath)
-                    ? File.OpenRead(mixPath)
-                    : OpenEmbeddedMixFallback(mixPath);
+                using var stream = EmbeddedS6Data.Open("mix.bmd");
 
                 using var br = new BinaryReader(stream);
 

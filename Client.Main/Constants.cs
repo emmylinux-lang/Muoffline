@@ -31,28 +31,8 @@ namespace Client.Main
         public static readonly float MAX_PITCH = MathHelper.ToRadians(160);
         public static readonly float MIN_PITCH = MathHelper.ToRadians(110);
 
-        // Player movement (delegated to MovementSpeedConfig: 3.00 tiles/s walk in safe zone, 3.75 tiles/s run in field at 1.00x)
-        public const float MOVE_SPEED = MovementSpeedConfig.WalkSpeedWorldPerSecond;
-        public const float MOVE_SPEED_MULTIPLIER_DEFAULT = MovementSpeedConfig.DefaultSpeedMultiplier;
-        public const float MOVE_SPEED_MULTIPLIER_MIN = MovementSpeedConfig.MinSpeedMultiplier;
-        public const float MOVE_SPEED_MULTIPLIER_MAX = MovementSpeedConfig.MaxSpeedMultiplier;
-        public const float MOVE_SPEED_MULTIPLIER_STEP = MovementSpeedConfig.SpeedMultiplierStep;
-        public static float MOVE_SPEED_MULTIPLIER = MOVE_SPEED_MULTIPLIER_DEFAULT;
-
-        // Path-mode movement & camera smoothing (joystick movement remains strictly decoupled)
-        public static bool CONTINUOUS_PATH_WALK = true;
-        public static bool SMOOTH_PATH_CORNERS = true;
-        public static bool SMOOTH_CAMERA_HEIGHT = true;
-
-        public static float ClampMoveSpeedMultiplier(float value)
-        {
-            if (!float.IsFinite(value))
-                return MOVE_SPEED_MULTIPLIER_DEFAULT;
-
-            float clamped = Math.Clamp(value, MOVE_SPEED_MULTIPLIER_MIN, MOVE_SPEED_MULTIPLIER_MAX);
-            float steps = MathF.Round((clamped - MOVE_SPEED_MULTIPLIER_MIN) / MOVE_SPEED_MULTIPLIER_STEP);
-            return Math.Clamp(MOVE_SPEED_MULTIPLIER_MIN + steps * MOVE_SPEED_MULTIPLIER_STEP, MOVE_SPEED_MULTIPLIER_MIN, MOVE_SPEED_MULTIPLIER_MAX);
-        }
+        // Player movement
+        public const float MOVE_SPEED = 300f; // 12 * 25 FPS
 
         // UI base
         public const float BASE_FONT_SIZE = 25f;
@@ -76,23 +56,17 @@ namespace Client.Main
         public static bool DRAW_BOUNDING_BOXES_INTERACTIVES;
         public static bool ENABLE_LOW_QUALITY_SWITCH;
         public static bool ENABLE_LOW_QUALITY_IN_LOGIN_SCENE;
-        public static bool ENABLE_CINEMATIC;
-        public static float CINEMATIC_STRENGTH = 1f;
-        public static int MSAA_SAMPLES = 4;
-        public static bool INVENTORY_CAMERA_SHOWCASE;
-        public static int ANIMATION_UPDATE_FPS = 60;
-        public const int MIN_PERFORMANCE_FPS_CAP = 15;
-        public const int MAX_PERFORMANCE_FPS_CAP = 120;
-        public static bool ENABLE_DISTANCE_VERTEX_LIGHTING;
-        public static int ClampPerformanceFps(int fps) => Math.Clamp(fps, MIN_PERFORMANCE_FPS_CAP, MAX_PERFORMANCE_FPS_CAP);
 
         // World visuals
         public static bool DRAW_GRASS;
 
         // Rendering
-        public static bool MSAA_ENABLED;
+        /// <summary>Multisample count of the scene render target: 0 (off), 2, 4 or 8 (clamped to what the GPU supports).</summary>
+        public static int MSAA_SAMPLES;
+        public static bool MSAA_ENABLED => MSAA_SAMPLES > 0;
         public static bool ENABLE_DYNAMIC_LIGHTS;
         public static bool ENABLE_DYNAMIC_LIGHTING_SHADER;
+        public static bool ENABLE_GPU_SKINNING;
         public static bool ENABLE_TERRAIN_GPU_LIGHTING;
         public static bool OPTIMIZE_FOR_INTEGRATED_GPU;
         public static bool DEBUG_LIGHTING_AREAS;
@@ -100,60 +74,113 @@ namespace Client.Main
         public static bool ENABLE_MONSTER_MATERIAL_SHADER;
         public static bool ENABLE_WEAPON_TRAIL;
         public static bool ENABLE_BATCH_OPTIMIZED_SORTING;
-        public static bool ENABLE_STATIC_CHUNK_CACHING;
-        public static bool ENABLE_ITEM_MATERIAL_ANIMATION;
+        public static bool ENABLE_MAP_OBJECT_INSTANCING;
         public static bool ENABLE_STATIC_MAP_RENDER_QUEUE;
         public static bool ENABLE_STATIC_MAP_UPDATE_SKIP;
         public static bool ENABLE_STATIC_MAP_INSTANCE_UPLOAD_CACHE;
+        public static bool ENABLE_STATIC_MAP_SHADOW_INSTANCING;
         public static bool ENABLE_STATIC_MAP_VERTEX_LIGHTING;
+        public static bool ENABLE_DISTANCE_VERTEX_LIGHTING;
         public static bool ENABLE_CROWD_VERTEX_LIGHTING;
+        public static float DYNAMIC_LIGHT_VERTEX_DISTANCE;
+        public static bool ENABLE_FAST_MATERIAL_SHADERS;
+        public static bool ENABLE_PARTICLE_BATCHING;
+        public static bool ENABLE_WALKER_CROWD_INSTANCING;
+        /// <summary>
+        /// Monsters with child objects (weapons, eye glows, bone effects) are crowd-instanced too; the children are
+        /// drawn by the crowd side pass (DrawQueuedCrowdInstancingSidePasses → DrawChildrenOnly).
+        /// </summary>
         public static bool ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = true;
+
+        /// <summary>
+        /// Adds plain weapons of crowd-instanced walkers to the same instanced batch as their body.
+        /// </summary>
         public static bool ENABLE_WALKER_CROWD_CHILD_INSTANCING = true;
+
+        /// <summary>
+        /// Merges the ItemMaterial meshes of a player's body parts into one mesh (texture atlas) drawn in one or
+        /// two calls instead of one per part mesh.
+        /// </summary>
         public static bool ENABLE_PLAYER_COMPOSITE = true;
+        public static bool ENABLE_PLAYER_EQUIPMENT_INSTANCING = true;
+        public static bool ENABLE_MERGED_PLAYER_AO = true;
+        public static bool ENABLE_SSAO_FRAME_REUSE = true;
+        public static bool ENABLE_CROWD_RENDER_LOD = true;
+        public static bool ENABLE_COVERED_ARMOR_CHROME_SKIP = true;
+        public static bool ENABLE_FUSED_BLOOM_EXTRACT = true;
+        public static bool ENABLE_DIRECT_BACKBUFFER_UI = true;
+        public static bool ENABLE_GRASS_SHADOW_CULLING = true;
+        public static bool ENABLE_REMOTE_PLAYER_SHADOW_LOD = true;
+        public static bool ENABLE_REMOTE_WING_OVERLAY_LOD = true;
+
+        /// <summary>
+        /// Draws the RGBA cutout meshes of crowd-instanced walkers as instanced batches after the DrawAfter pass.
+        /// </summary>
         public static bool ENABLE_WALKER_CROWD_TRANSPARENT_INSTANCING = true;
+
+        /// <summary>
+        /// Draws the RGBA cutout meshes of static map objects (grass, leaves, fences) as instanced batches
+        /// at the end of each DrawAfter pass instead of one draw per mesh and object.
+        /// </summary>
         public static bool ENABLE_STATIC_MAP_TRANSPARENT_INSTANCING = true;
         public static bool ENABLE_STATIC_MAP_TRANSPARENT_UPLOAD_CACHE = true;
+
+        /// <summary>
+        /// Draws animated map placements (swaying plants, flags) through the multi-pose crowd batches.
+        /// </summary>
         public static bool ENABLE_ANIMATED_MAP_CROWD_INSTANCING = true;
+        public static bool ENABLE_CROWD_SPATIAL_CULLING;
+        public static bool ENABLE_ANIMATION_THROTTLING;
+        public static bool ENABLE_SHARED_ANIMATION_PALETTES;
+        public static bool ENABLE_BMD_MESH_BATCHING;
+        public static bool ENABLE_EFFECT_POOLING;
+        public static bool ENABLE_STATIC_CHUNK_CACHING;
+        public static bool ENABLE_ITEM_MATERIAL_ANIMATION;
+        /// <summary>Login and character selection extras: glow and grading, animated water, spray and mist, fireflies, sparkles, stars.</summary>
+        public static bool ENABLE_MENU_SCENE_EFFECTS = true;
+        /// <summary>Gameplay worlds: soft glow around bright light (fire, spells, lamps) plus a light colour grade and vignette.</summary>
+        public static bool ENABLE_WORLD_BLOOM = true;
+        /// <summary>Gameplay only: depth-aware sharpening, local contrast and colour enhancement.</summary>
+        public static bool ENABLE_CINEMATIC;
+        public static float CINEMATIC_STRENGTH = 1f;
+        /// <summary>Per-map colour grade (tint, saturation, contrast, vignette) on top of the world glow.</summary>
+        public static bool ENABLE_MAP_COLOR_GRADE = true;
+        /// <summary>Ground-hugging height fog on worlds that define one.</summary>
+        public static bool ENABLE_HEIGHT_FOG = true;
+        /// <summary>Screen-space ambient occlusion (half resolution, needs World Glow or Cinematic).</summary>
+        public static bool ENABLE_SSAO;
+        /// <summary>SSAO amount, 1 = default (0..2).</summary>
+        public static float SSAO_STRENGTH = 1f;
+        /// <summary>Rim light on characters and monsters (0 = off).</summary>
+        public static float RIM_LIGHT_STRENGTH = 0.5f;
+        /// <summary>Use remastered world textures bundled with the client (Assets/Remaster) instead of the Data files.</summary>
+        public static bool REMASTERED_TEXTURES = true;
+        /// <summary>Terrain textures are sampled twice (rotated, through a noise mask) to hide their repeating grid.</summary>
+        public static bool TERRAIN_ANTI_TILING = true;
+        /// <summary>Walkers carry the rest of a frame's step on to the next path tile (no stop at every tile).</summary>
+        public static bool CONTINUOUS_PATH_WALK = true;
+        /// <summary>Walkers cut the corners of their tile path instead of zigzagging from tile centre to tile centre.</summary>
+        public static bool SMOOTH_PATH_CORNERS = true;
+        /// <summary>The camera follows the hero's height smoothly instead of every terrain step.</summary>
+        public static bool SMOOTH_CAMERA_HEIGHT = true;
+
+        /// <summary>Opening the inventory in a safe zone moves the camera in on the hero (off by default).</summary>
+        public static bool INVENTORY_CAMERA_SHOWCASE = false;
+        /// <summary>
+        /// Game worlds fade into the world's clear colour between <see cref="DISTANCE_FOG_START"/> and
+        /// <see cref="DISTANCE_FOG_END"/> (distance from the camera) and nothing is rendered beyond the end.
+        /// </summary>
+        public static bool DISTANCE_FOG_ENABLED = true;
+        public static float DISTANCE_FOG_START = 2600f;
+        public static float DISTANCE_FOG_END = 3400f;
         public static bool ENABLE_DYNAMIC_BUFFER_POOL;
+        /// <summary>Opaque per-mesh draws of player/NPC parts are submitted grouped by effect (fewer shader switches).</summary>
+        public static bool ENABLE_DEFERRED_ACTOR_MESH_DRAWS;
+        public static int RENDER_METRICS_LEVEL;
         public static float RENDER_SCALE;
         public static bool HIGH_QUALITY_TEXTURES;
         public static bool DISABLE_VSYNC;
         public static bool UNLIMITED_FPS;
-
-        // Phase 3.3-3.5 rendering optimization flags
-        // 3.3 (shader-free, safe on iOS/GLES/Metal/DX): enabled by default with instant rollback toggles.
-        public static bool ENABLE_DEFERRED_ACTOR_MESH_DRAWS = true;
-        public static bool ENABLE_TERRAIN_INDEX_UPLOAD_CACHE = true;
-        // 3.4 / 3.5 (require SM5+ BonePaletteTexture / instanced vertex shaders not present in vs_3_0/OPENGL):
-        // kept OFF by default so CPU skinning and non-instanced draws remain the active fallback on iOS.
-        public static bool ENABLE_GPU_SKINNING = false;
-        public static bool ENABLE_MAP_OBJECT_INSTANCING = false;
-        public static bool ENABLE_WALKER_CROWD_INSTANCING = false;
-        public static bool ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
-
-        // Phase A world post-processing (SceneBloom: bloom, color grade, vignette)
-        public static bool ENABLE_WORLD_BLOOM;
-        public static bool ENABLE_MAP_COLOR_GRADE;
-        public static bool ENABLE_MENU_SCENE_EFFECTS = true;
-        public static bool ENABLE_FUSED_BLOOM_EXTRACT = true;
-        public static int WORLD_BLOOM_BLUR_ITERATIONS = 2;
-
-        // Phase B world fog (linear distance fog + ground-hugging height fog)
-        public static bool ENABLE_HEIGHT_FOG = true;
-        public static bool DISTANCE_FOG_ENABLED = true;
-        public static float DISTANCE_FOG_START = 2600f;
-        public static float DISTANCE_FOG_END = 3400f;
-
-        // Phase D screen-space ambient occlusion (enabled on High preset)
-        public static bool ENABLE_SSAO = false;
-        public static bool ENABLE_SSAO_FRAME_REUSE = true;
-        public static float SSAO_STRENGTH = 1.0f;
-
-        // Remastered HD textures, terrain anti-tiling, and character rim lighting
-        public static bool REMASTERED_TEXTURES = true;
-        public static bool TERRAIN_ANTI_TILING = true;
-        public static float RIM_LIGHT_STRENGTH = 0.5f;
-        public static bool ENABLE_PARTICLE_BATCHING = false;
 
         // Lighting
         public static bool SUN_ENABLED = true;
@@ -165,6 +192,12 @@ namespace Client.Main
         public static int SHADOW_MAP_SIZE;
         public static float SHADOW_DISTANCE;
         public static int DYNAMIC_LIGHT_UPDATE_FPS;
+        public static int ANIMATION_UPDATE_FPS;
+
+        public const int MIN_PERFORMANCE_FPS_CAP = 10;
+        public const int MAX_PERFORMANCE_FPS_CAP = 120;
+        public const int DEFAULT_DYNAMIC_LIGHT_UPDATE_FPS = 23;
+        public const int DEFAULT_ANIMATION_UPDATE_FPS = 45;
 
         // Day-Night Cycle (real-time sun movement)
         public static bool ENABLE_DAY_NIGHT_CYCLE;
@@ -199,7 +232,7 @@ namespace Client.Main
                     ENABLE_SHADOW_MAPPING = true;
                     SHADOW_MAP_SIZE = 512;
                     SHADOW_DISTANCE = 1500f;
-                    SHADOW_UPDATE_INTERVAL = 1;
+                    SHADOW_UPDATE_INTERVAL = 4;
                     SHADOW_MAX_CASTERS = 10;
                     SHADOW_SKIP_SMALL_PARTS = false;
                     break;
@@ -208,7 +241,7 @@ namespace Client.Main
                     ENABLE_SHADOW_MAPPING = true;
                     SHADOW_MAP_SIZE = 1024;
                     SHADOW_DISTANCE = 2000f;
-                    SHADOW_UPDATE_INTERVAL = 1;
+                    SHADOW_UPDATE_INTERVAL = 3;
                     SHADOW_MAX_CASTERS = 15;
                     SHADOW_SKIP_SMALL_PARTS = false;
                     break;
@@ -217,7 +250,7 @@ namespace Client.Main
                     ENABLE_SHADOW_MAPPING = true;
                     SHADOW_MAP_SIZE = 1024;
                     SHADOW_DISTANCE = 3000f;
-                    SHADOW_UPDATE_INTERVAL = 1;
+                    SHADOW_UPDATE_INTERVAL = 2;
                     SHADOW_MAX_CASTERS = 35;
                     SHADOW_SKIP_SMALL_PARTS = false;
                     break;
@@ -246,6 +279,11 @@ namespace Client.Main
             if (SHADOW_MAP_SIZE <= 1024)
                 return ShadowQuality.High;
             return ShadowQuality.Ultra;
+        }
+
+        public static int ClampPerformanceFps(int fps)
+        {
+            return Math.Clamp(fps, MIN_PERFORMANCE_FPS_CAP, MAX_PERFORMANCE_FPS_CAP);
         }
 
         // Paths
@@ -284,9 +322,10 @@ namespace Client.Main
             ENABLE_LOW_QUALITY_SWITCH = true;
             ENABLE_LOW_QUALITY_IN_LOGIN_SCENE = false;
 
-            MSAA_ENABLED = false;
+            MSAA_SAMPLES = 0;
             ENABLE_DYNAMIC_LIGHTS = true;
             ENABLE_DYNAMIC_LIGHTING_SHADER = true;
+            ENABLE_GPU_SKINNING = true;
             ENABLE_TERRAIN_GPU_LIGHTING = true;
             OPTIMIZE_FOR_INTEGRATED_GPU = false;
             DEBUG_LIGHTING_AREAS = false;
@@ -294,23 +333,38 @@ namespace Client.Main
             ENABLE_MONSTER_MATERIAL_SHADER = true;
             ENABLE_WEAPON_TRAIL = true;
             ENABLE_BATCH_OPTIMIZED_SORTING = true;
+            ENABLE_MAP_OBJECT_INSTANCING = true;
+            ENABLE_STATIC_MAP_RENDER_QUEUE = true;
+            ENABLE_STATIC_MAP_UPDATE_SKIP = true;
+            ENABLE_STATIC_MAP_INSTANCE_UPLOAD_CACHE = true;
+            ENABLE_STATIC_MAP_SHADOW_INSTANCING = true;
+            ENABLE_STATIC_MAP_VERTEX_LIGHTING = true;
+            ENABLE_DISTANCE_VERTEX_LIGHTING = true;
+            ENABLE_CROWD_VERTEX_LIGHTING = true;
+            DYNAMIC_LIGHT_VERTEX_DISTANCE = 1600f;
+            ENABLE_FAST_MATERIAL_SHADERS = true;
+            ENABLE_PARTICLE_BATCHING = true;
+            ENABLE_WALKER_CROWD_INSTANCING = true;
+            ENABLE_CROWD_SPATIAL_CULLING = true;
+            ENABLE_ANIMATION_THROTTLING = true;
+            ENABLE_SHARED_ANIMATION_PALETTES = true;
+            ENABLE_BMD_MESH_BATCHING = true;
+            ENABLE_EFFECT_POOLING = true;
             ENABLE_STATIC_CHUNK_CACHING = true;
-            ENABLE_ITEM_MATERIAL_ANIMATION = false;
+            ENABLE_ITEM_MATERIAL_ANIMATION = true;
             ENABLE_DYNAMIC_BUFFER_POOL = true;
+            ENABLE_DEFERRED_ACTOR_MESH_DRAWS = true;
+            RENDER_METRICS_LEVEL = 1;
             RENDER_SCALE = 1.0f;
             HIGH_QUALITY_TEXTURES = true;
-            ENABLE_WORLD_BLOOM = true;
-            ENABLE_MAP_COLOR_GRADE = true;
-            ENABLE_FUSED_BLOOM_EXTRACT = true;
-            WORLD_BLOOM_BLUR_ITERATIONS = 2;
-            ENABLE_HEIGHT_FOG = true;
-            DISTANCE_FOG_ENABLED = true;
-            DISABLE_VSYNC = true;
-            UNLIMITED_FPS = true;
+            // Frames in step with the screen: uncapped frames tear and arrive unevenly, which reads as stutter.
+            DISABLE_VSYNC = false;
+            UNLIMITED_FPS = false;
             ENABLE_SHADOW_MAPPING = false;
             ENABLE_DAY_NIGHT_CYCLE = false;
             DAY_NIGHT_SPEED_MULTIPLIER = 60f;
-            DYNAMIC_LIGHT_UPDATE_FPS = 30;
+            DYNAMIC_LIGHT_UPDATE_FPS = DEFAULT_DYNAMIC_LIGHT_UPDATE_FPS;
+            ANIMATION_UPDATE_FPS = DEFAULT_ANIMATION_UPDATE_FPS;
             // Default to the Medium preset unless user changes it in options
             // ApplyShadowQualityPreset(ShadowQuality.Medium);
             SHADOW_NEAR_PLANE = 10f;
@@ -318,55 +372,14 @@ namespace Client.Main
             SHADOW_BIAS = 0.005f;
             SHADOW_NORMAL_BIAS = 0.008f;
 
-            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
-            {
-                DISABLE_VSYNC = false;
-                UNLIMITED_FPS = false;
-                RENDER_SCALE = 0.75f;
-                DRAW_GRASS = false;
-                ENABLE_DYNAMIC_LIGHTS = false;
-                ENABLE_DYNAMIC_LIGHTING_SHADER = false;
-                ENABLE_TERRAIN_GPU_LIGHTING = false;
-                ENABLE_ITEM_MATERIAL_SHADER = false;
-                ENABLE_MONSTER_MATERIAL_SHADER = false;
-                ENABLE_WEAPON_TRAIL = false;
-                ENABLE_WORLD_BLOOM = false;
-                ENABLE_MAP_COLOR_GRADE = false;
-                WORLD_BLOOM_BLUR_ITERATIONS = 1;
-                ENABLE_HEIGHT_FOG = false;
-                DISTANCE_FOG_ENABLED = true;
-                OPTIMIZE_FOR_INTEGRATED_GPU = true;
-                HIGH_QUALITY_TEXTURES = false;
-                DYNAMIC_LIGHT_UPDATE_FPS = 20;
-            }
-
-            if (OperatingSystem.IsIOS())
-            {
-                // On iOS the app bundle is read-only and the only user-visible, writable location
-                // (Files app -> "On My iPhone/MuIos") is the sandbox Documents directory.
-                // Use a runtime check because Client.Main is built without the IOS define symbol.
-                // MyDocuments and Personal both map to it,
-                // but resolve explicitly and fall back to HOME/Documents just in case.
-                var documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                if (string.IsNullOrEmpty(documentsPath))
-                    documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.Personal);
-                if (string.IsNullOrEmpty(documentsPath))
-                    documentsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
-                DataPath = Path.Combine(documentsPath, "Data");
-            }
-            else
-            {
-                DataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
-            }
+            DataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
         }
 
 #if DEBUG
         private static void ApplyDebugDefaults()
         {
             DRAW_BOUNDING_BOXES = false;
-            BACKGROUND_MUSIC = false;
-            SOUND_EFFECTS = false;
-            SHOW_DEBUG_PANEL = true;
+            SHOW_DEBUG_PANEL = false;
         }
 #endif
     }

@@ -31,9 +31,8 @@ namespace Client.Main.Networking.PacketHandling
             var target = IsShopSlot(toSlot) ? ItemStorageKind.PlayerShop : ItemStorageKind.Inventory;
             return itemData.IsEmpty
                 ? BuildItemMoveRequestExtendedPacket(writer, source, fromSlot, target, toSlot)
-                : BuildItemMoveRequestPacket(writer, source, fromSlot, itemData, target, toSlot);
+                : BuildItemMoveRequestPacket(writer, source, fromSlot, itemData, target, toSlot, version);
         }
-
         // ──────────────────────── Game Server Packets ─────────────────────────
 
         /// <summary>
@@ -284,6 +283,7 @@ namespace Client.Main.Networking.PacketHandling
         /// <param name="itemData">Item raw data (expected length 12 for S6).</param>
         /// <param name="toStorage">Target storage kind.</param>
         /// <param name="toSlot">Target slot.</param>
+        /// <param name="version">Selects the fixed record size used by the server.</param>
         /// <returns>Packet length.</returns>
         public static int BuildItemMoveRequestPacket(
             IBufferWriter<byte> writer,
@@ -291,18 +291,39 @@ namespace Client.Main.Networking.PacketHandling
             byte fromSlot,
             ReadOnlySpan<byte> itemData,
             ItemStorageKind toStorage,
-            byte toSlot)
+            byte toSlot,
+            TargetProtocolVersion version = TargetProtocolVersion.Season6)
         {
-            int length = ItemMoveRequest.Length;
+            // OpenMU reads the destination immediately after the version-specific item record.
+            int itemSize = version switch
+            {
+                TargetProtocolVersion.Season6 when itemData.Length == 12 => 12,
+                TargetProtocolVersion.Version097 when itemData.Length == 6 => 4,
+                TargetProtocolVersion.Version075 when itemData.Length == 6 => 3,
+                TargetProtocolVersion.Version097 when itemData.Length is 4 or 11 => itemData.Length,
+                TargetProtocolVersion.Version075 when itemData.Length is 3 or 7 => itemData.Length,
+                _ => throw new ArgumentException("Unexpected fixed item size for the selected protocol.", nameof(itemData))
+            };
+            int length = ItemMoveRequestExtended.Length + itemSize;
             var memory = writer.GetMemory(length).Slice(0, length);
             var packet = new ItemMoveRequest(memory);
             packet.FromStorage = fromStorage;
             packet.FromSlot = fromSlot;
-            // ItemData must fit into the packet span (12 bytes expected on S6)
-            var dest = packet.ItemData;
-            itemData.Slice(0, Math.Min(dest.Length, itemData.Length)).CopyTo(dest);
-            packet.ToStorage = toStorage;
-            packet.ToSlot = toSlot;
+            var dest = memory.Span.Slice(5, itemSize);
+            itemData[..itemSize].CopyTo(dest);
+            if (itemData.Length == 6)
+            {
+                // Reverse the compact item expansion in ItemDataParser.ReadStoredItem.
+                if (version == TargetProtocolVersion.Version075)
+                    dest[0] |= itemData[5];
+                else
+                {
+                    dest[0] |= (byte)((itemData[5] & 0x70) << 1);
+                    dest[3] |= (byte)(itemData[5] & 0x80);
+                }
+            }
+            memory.Span[^2] = (byte)toStorage;
+            memory.Span[^1] = toSlot;
             return length;
         }
 

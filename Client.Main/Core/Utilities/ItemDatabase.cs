@@ -7,34 +7,38 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Client.Data.BMD;
 using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Data;
 using Microsoft.Extensions.Logging;
 using System.Text;
+using System.Threading;
 
 namespace Client.Main.Core.Utilities
 {
     public static class ItemDatabase
     {
-        public static bool IsJewelItem(ReadOnlySpan<byte> itemData)
-            => TryGetItemGroupAndNumber(itemData, out var group, out var number) && IsJewelItem(group, number);
-
-        public static bool IsJewelItem(byte group, short number)
-            => (group == 12 && number == 15) ||
-               (group == 14 && number is 13 or 14 or 16 or 22 or 31 or 41 or 42 or 43 or 44);
-
         /// <summary>Lookup cache: (Group, Id) → item definition.</summary>
-        private static readonly Lazy<Dictionary<(byte Group, short Id), ItemDefinition>> _definitions;
+        private static readonly Lazy<Task<Dictionary<(byte Group, short Id), ItemDefinition>>> _definitionsTask =
+            new(() => Task.Run(InitializeItemDataAsync), LazyThreadSafetyMode.ExecutionAndPublication);
         private static readonly ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger("ItemDatabase");
 
-        static ItemDatabase()
+        private static Dictionary<(byte Group, short Id), ItemDefinition> Definitions
+            => _definitionsTask.Value.GetAwaiter().GetResult();
+
+        /// <summary>
+        /// Starts loading item definitions during application startup so the first inventory or
+        /// shop access does not synchronously initialize the whole database on the render thread.
+        /// </summary>
+        public static Task PreloadAsync() => _definitionsTask.Value;
+
+        /// <summary>
+        /// SourceMain5.2 items with no model of their own: ZzzOpenData.cpp loads no MODEL_HELPER + 20, and
+        /// ZzzObject.cpp:6214 / ZzzInventory.cpp:10614 draw Wizard's Ring (level 0) as MODEL_EVENT + 15
+        /// (Data\Item\MagicRing00.bmd, ZzzOpenData.cpp:1002).
+        /// </summary>
+        private static readonly Dictionary<(byte, short), string> ModelOverrides = new()
         {
-            // Use Lazy with Task.Run to avoid blocking the static constructor
-            // This prevents deadlocks when ItemBMDReader.Load() needs the UI thread
-            _definitions = new Lazy<Dictionary<(byte Group, short Id), ItemDefinition>>(() =>
-            {
-                // Run initialization on a background thread to avoid deadlock
-                return Task.Run(InitializeItemDataAsync).GetAwaiter().GetResult();
-            });
-        }
+            [(13, 20)] = "Item/MagicRing00.bmd",
+        };
 
         /// <summary>
         /// Loads items.bmd from an embedded resource and builds the definition table.
@@ -47,19 +51,8 @@ namespace Client.Main.Core.Utilities
             {
                 var reader = new ItemBMDReader();
 
-                var itemsPath = Utils.GetActualPath(Path.Combine(Constants.DataPath, "Local", "item.bmd"));
-
-                List<ItemBMD> items;
-                if (!string.IsNullOrEmpty(itemsPath) && File.Exists(itemsPath))
-                {
-                    items = await reader.Load(itemsPath).ConfigureAwait(false);
-                }
-                else
-                {
-                    _logger?.LogWarning("External item.bmd not found at {Path}; falling back to embedded S6 data.", itemsPath);
-                    using var stream = global::Client.Main.Data.EmbeddedS6Data.Open("item.bmd");
-                    items = await reader.Load(stream).ConfigureAwait(false);
-                }
+                using var stream = EmbeddedS6Data.Open("item.bmd");
+                var items = await reader.Load(stream).ConfigureAwait(false);
 
                 foreach (var item in items)
                 {
@@ -68,7 +61,11 @@ namespace Client.Main.Core.Utilities
                         continue;
 
                     string texturePath = null;
-                    if (!string.IsNullOrEmpty(item.szModelFolder) &&
+                    if (ModelOverrides.TryGetValue(((byte)item.ItemSubGroup, (short)item.ItemSubIndex), out var overridePath))
+                    {
+                        texturePath = overridePath;
+                    }
+                    else if (!string.IsNullOrEmpty(item.szModelFolder) &&
                         !string.IsNullOrEmpty(item.szModelName))
                     {
                         texturePath = Path.Combine(
@@ -111,11 +108,8 @@ namespace Client.Main.Core.Utilities
                         DropLevel = item.DropLevel,
                         RequiredStrength = item.ReqStr,
                         RequiredDexterity = item.ReqDex,
-                        RequiredVitality = item.ReqVit,
                         RequiredEnergy = item.ReqEne,
-                        RequiredCommand = item.ReqCmd,
                         RequiredLevel = item.ReqLvl,
-                        SkillIndex = item.SkillIndex,
                         TwoHanded = item.TwoHands != 0,
                         Group = item.ItemSubGroup,
                         AllowedClasses = BuildAllowedClasses(item),
@@ -123,7 +117,10 @@ namespace Client.Main.Core.Utilities
                         CanSellToNpc = item.SellNpc != 0,
                         Money = item.Money,
                         ItemValue = item.ItemValue,
+                        SkillIndex = item.SkillIndex,
                         MagicDefense = item.MagicResistance,
+                        RequiredVitality = item.ReqVit,
+                        RequiredCommand = item.ReqCmd,
                         SetAttribute = item.SetAttr,
                         RequireClass = new[] { item.DW, item.DK, item.FE, item.MG, item.DL, item.SU, item.RF },
                         Resistance = new[] { item.Resist_0, item.Resist_1, item.Resist_2, item.Resist_3, item.Resist_4, item.Resist_5, item.Resist_6 }
@@ -144,7 +141,7 @@ namespace Client.Main.Core.Utilities
 
         public static ItemDefinition GetItemDefinition(byte group, short id)
         {
-            _definitions.Value.TryGetValue((group, id), out var def);
+            Definitions.TryGetValue((group, id), out var def);
 
             return def;
         }
@@ -158,7 +155,7 @@ namespace Client.Main.Core.Utilities
             }
 
             // Fast path: exact (case-insensitive) match.
-            foreach (var def in _definitions.Value.Values)
+            foreach (var def in Definitions.Values)
             {
                 if (def?.Name != null && def.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 {
@@ -174,7 +171,7 @@ namespace Client.Main.Core.Utilities
                 return false;
             }
 
-            foreach (var def in _definitions.Value.Values)
+            foreach (var def in Definitions.Values)
             {
                 if (def?.Name == null)
                 {
@@ -230,50 +227,40 @@ namespace Client.Main.Core.Utilities
 
         public static IEnumerable<ItemDefinition> GetItemDefinitions(byte group)
         {
-            return _definitions.Value.Where(predicate => predicate.Key.Group == group).Select(p => p.Value);
+            return Definitions.Where(predicate => predicate.Key.Group == group).Select(p => p.Value);
         }
 
         public static IEnumerable<ItemDefinition> GetWeapons()
         {
-            return _definitions.Value.Where(predicate => predicate.Key.Group <= 6).Select(p => p.Value);
+            return Definitions.Where(predicate => predicate.Key.Group <= 6).Select(p => p.Value);
         }
-
-        public static IEnumerable<ItemDefinition> GetAllDefinitions()
-        {
-            return _definitions.Value.Values;
-        }
-        private static readonly HashSet<short> s_wingItemIds = new()
-        {
-            0, 1, 2, 3, 4, 5, 6,
-            27, 28,
-            36, 37, 38, 39, 40, 41, 42, 43,
-            49, 50,
-            130, 131, 132, 133, 134, 135,
-            152, 154, 155, 156, 157, 158, 159, 160,
-            172, 173, 174, 175, 176, 177, 178,
-            180, 181, 182, 183, 184, 185, 186, 187, 188, 189,
-            190, 191, 192, 193,
-            262, 263, 264, 265, 266, 267, 268, 269, 270,
-            278, 279, 280, 281, 282, 283, 284, 285, 286, 287,
-            414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437,
-            467, 468, 469, 472, 473, 474,
-            480, 489, 490, 496
-        };
-
-        public static bool IsWingItem(int group, int id)
-            => group == 12 && id >= short.MinValue && id <= short.MaxValue && s_wingItemIds.Contains((short)id);
-
         public static IEnumerable<ItemDefinition> GetWings()
         {
-            return _definitions.Value.Where(predicate => predicate.Key.Group == 12 && s_wingItemIds.Contains(predicate.Key.Id)).Select(p => p.Value);
+            List<short> wingIds = [
+                0, 1, 2, 3, 4, 5, 6,
+                27, 28,
+                36, 37, 38, 39, 40, 41, 42, 43,
+                49, 50,
+                130, 131, 132, 133, 134, 135,
+                152, 154, 155, 156, 157, 158, 159, 160,
+                172, 173, 174, 175, 176, 177, 178,
+                180, 181,182, 183, 184, 185, 186, 187, 188, 189,
+                190, 191, 192, 193,
+                262, 263, 264, 265, 266, 267, 268, 269, 270,
+                278, 279, 280, 281, 282, 283, 284, 285, 286, 287,
+                414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437,
+                467, 468, 469, 472, 473, 474,
+                480, 489, 490, 496,
+            ];
+            return Definitions.Where(predicate => predicate.Key.Group == 12 && wingIds.Contains(predicate.Key.Id)).Select(p => p.Value);
         }
         public static IEnumerable<ItemDefinition> GetArmors()
         {
-            return _definitions.Value.Where(predicate => predicate.Key.Group == 8).Select(p => p.Value);
+            return Definitions.Where(predicate => predicate.Key.Group == 8).Select(p => p.Value);
         }
         public static IEnumerable<ItemDefinition> GetPets()
         {
-            return _definitions.Value.Where(predicate => predicate.Key.Group == 13).Select(p => p.Value);
+            return Definitions.Where(predicate => predicate.Key.Group == 13).Select(p => p.Value);
         }
 
         public static ItemDefinition GetItemDefinition(ReadOnlySpan<byte> itemData)
@@ -308,6 +295,26 @@ namespace Client.Main.Core.Utilities
             return (byte)(itemData[5] >> 4);
         }
 
+        public static bool IsJewelItem(ReadOnlySpan<byte> itemData)
+        {
+            return TryGetItemGroupAndNumber(itemData, out var group, out var number)
+                && IsJewelItem(group, number);
+        }
+
+        public static bool IsJewelItem(byte group, short number)
+        {
+            return (group == 12 && number == 15) ||
+                   (group == 14 && number is 13 or 14 or 16 or 22 or 31 or 41 or 42 or 43 or 44);
+        }
+
+        public static bool IsGemstone(byte group, short number) => group == 14 && number == 41;
+
+        public static bool IsStandardJewel(byte group, short number)
+        {
+            return (group == 12 && number == 15) ||
+                   (group == 14 && number is 13 or 14 or 16 or 22 or 31);
+        }
+
         public static string GetItemName(byte group, short id) =>
             GetItemDefinition(group, id)?.Name;
 
@@ -320,7 +327,6 @@ namespace Client.Main.Core.Utilities
             public bool HasSkill;
             public bool HasLuck;
             public int OptionLevel;
-            public byte OptionType;
             public bool IsExcellent;
             public bool IsAncient;
             public byte ExcellentFlags;
@@ -341,7 +347,6 @@ namespace Client.Main.Core.Utilities
                 d.HasSkill = ext.HasSkill;
                 d.HasLuck = ext.HasLuck;
                 d.OptionLevel = ext.OptionLevel;
-                d.OptionType = ext.OptionType;
                 d.IsExcellent = (ext.ExcellentFlags & 0x3F) != 0;
                 d.IsAncient = ext.HasAncient && ext.AncientDiscriminator > 0;
                 d.ExcellentFlags = ext.ExcellentFlags;

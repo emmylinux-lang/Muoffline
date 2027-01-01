@@ -112,27 +112,6 @@ namespace MuAndroid
             }
         }
 
-        private static string EnsureAndroidConfig()
-        {
-            var ctx = Application.Context!;
-            var dst = Path.Combine(ctx.FilesDir!.AbsolutePath, "appsettings.json");
-
-            if (!File.Exists(dst))
-            {
-                try
-                {
-                    using var src = ctx.Assets!.Open("appsettings.json");
-                    using var trg = File.Create(dst);
-                    src.CopyTo(trg);
-                }
-                catch (Exception copyEx)
-                {
-                    Android.Util.Log.Error("MuGame", "Cannot copy appsettings.json: " + copyEx);
-                }
-            }
-            return dst;
-        }
-
         private static string SaveCrashLog(string text)
         {
             var ctx = Application.Context!;
@@ -198,9 +177,10 @@ namespace MuAndroid
         protected override void OnCreate(Bundle bundle)
         {
             base.OnCreate(bundle);
-            Constants.SETTINGS_PATH = EnsureAndroidConfig();
+            MuGame.PlatformLoggerProvider = new AndroidLogcatLoggerProvider();
+            // The file name identifies the APK asset. Keep local overrides in the existing files directory.
+            Constants.SETTINGS_PATH = Path.Combine(Application.Context!.FilesDir!.AbsolutePath, "appsettings.json");
             TextFieldControl.ControlType = typeof(AndroidTextFieldControl);
-            TextFieldControl.PlatformKeyboardHandler = AndroidTextFieldControl.ShowKeyboardAsync;
 
             ApplyAndroidDefaults();
             Instance = this;

@@ -1,4 +1,4 @@
-namespace Client.Data.Texture
+﻿namespace Client.Data.Texture
 {
     public class OZDReader : BaseReader<TextureData>
     {
@@ -15,7 +15,7 @@ namespace Client.Data.Texture
             if (buffer[0] == 'D' && buffer[1] == 'D' && buffer[2] == 'S' && buffer[3] == ' ')
                 return ReadDDS(buffer);
 
-            throw new ApplicationException($"Invalid OZD file");
+            throw new ApplicationException("Invalid OZD file");
         }
 
         private TextureData ReadDDS(byte[] buffer)

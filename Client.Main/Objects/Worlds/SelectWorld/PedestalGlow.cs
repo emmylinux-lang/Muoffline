@@ -29,6 +29,8 @@ namespace Client.Main.Objects.Worlds.SelectWrold
             BoundingBoxLocal = new BoundingBox(new Vector3(-200f, -200f, -20f), new Vector3(200f, 200f, 800f));
         }
 
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(forceVisible: true, alwaysUpdate: true);
+
         public override async Task LoadContent()
         {
             _ring = await TextureLoader.Instance.PrepareAndGetTexture("Effect/Magic_Ground1.OZJ");

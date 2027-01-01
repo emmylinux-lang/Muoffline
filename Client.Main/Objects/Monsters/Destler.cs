@@ -1,19 +1,26 @@
 ﻿using Client.Main.Content;
-using Microsoft.Xna.Framework;
 using Client.Main.Objects.Effects;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
 
 namespace Client.Main.Objects.Monsters
 {
-    public class Destler : MonsterObject
+    [NpcInfo(508, "Destler")]
+    public class Destler : SoundMonsterObject
     {
+        private GlowingEyesEffect _eyeGlow;
+
+        protected override string GetAttackSoundPath(int attackType) => attackType switch
+        {
+            2 => "Sound/w69w70w71w72/1Deasuler_attack2.wav",
+            3 => "Sound/w69w70w71w72/1Deasuler_attack3.wav",
+            _ => null,
+        };
+
         public Destler()
         {
-            Children.Add(new GlowingEyesEffect { LeftEyeBone = 15, RightEyeBone = 14, GlowColor = new Color(40, 100, 255) });
+            // Eyes: bones 14 (R), 15 (L). Secondary positions 71-74 are blade nodes, not eyes.
+            _eyeGlow = new GlowingEyesEffect { LeftEyeBone = 15, RightEyeBone = 14, GlowColor = new Color(40, 100, 255) };
+            Children.Add(_eyeGlow);
         }
 
         public override async Task Load()

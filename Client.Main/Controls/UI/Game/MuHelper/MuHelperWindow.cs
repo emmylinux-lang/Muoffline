@@ -41,7 +41,7 @@ namespace Client.Main.Controls.UI.Game.MuHelper
         }
 
         private readonly TextFieldControl _nameField;
-        private OpenMuHelperConfig _edit = new();
+        private MuHelperConfig _edit = new();
         private List<SettingOption> _rows = new();
         private int _tab;
         private int _scroll;
@@ -65,7 +65,7 @@ namespace Client.Main.Controls.UI.Game.MuHelper
             _nameField.Visible = false;
             _nameField.ValueChanged += (_, _) =>
             {
-                string value = new string(_nameField.Value.Where(c => c >= 32 && c < 127).Take(OpenMuHelperConfig.MaxExtraItemNameLength).ToArray());
+                string value = new string(_nameField.Value.Where(c => c >= 32 && c < 127).Take(MuHelperConfig.MaxExtraItemNameLength).ToArray());
                 if (value != _nameField.Value) _nameField.Value = value;
             };
             _nameField.EnterKeyPressed += (_, _) => MuGame.ScheduleOnMainThread(AddName);
@@ -156,7 +156,7 @@ namespace Client.Main.Controls.UI.Game.MuHelper
 
         private void RemoveName(int index)
         {
-            for (int i = index; i < OpenMuHelperConfig.ExtraItemCount - 1; i++)
+            for (int i = index; i < MuHelperConfig.ExtraItemCount - 1; i++)
                 _edit.ExtraItemNames[i] = _edit.ExtraItemNames[i + 1];
             _edit.ExtraItemNames[^1] = string.Empty;
             Changed();

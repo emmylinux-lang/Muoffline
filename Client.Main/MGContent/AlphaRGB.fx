@@ -4,7 +4,7 @@
 
 float4x4 WorldViewProjection;
 
-#if SM4
+#if SM4 || SM6
 // -------------------- DX11 / WindowsDX --------------------
 Texture2D TextureSampler : register(t0);
 SamplerState PointClamp : register(s0)
@@ -29,25 +29,30 @@ float4 PS_Main(VS_OUT pin) : SV_Target
 {
     float4 col = TextureSampler.Sample(PointClamp, pin.Tex);
 
-    // Promedio simple (corrige el dot inválido)
-    float lum = (col.r + col.g + col.b) / 3.0;
-
-    float a = saturate(lum / 0.25);
+    float a = saturate(dot(col.rgb, float3(1.3333333, 1.3333333, 1.3333333)));
     return float4(col.rgb, a);
 }
+
+#if SM6
+    #define ALPHA_VS_MODEL vs_6_0
+    #define ALPHA_PS_MODEL ps_6_0
+#else
+    #define ALPHA_VS_MODEL vs_4_0_level_9_1
+    #define ALPHA_PS_MODEL ps_4_0_level_9_1
+#endif
 
 technique AlphaRGB
 {
     pass P0
     {
-        VertexShader = compile vs_4_0_level_9_1 VS_Main();
-        PixelShader  = compile ps_4_0_level_9_1 PS_Main();
+        VertexShader = compile ALPHA_VS_MODEL VS_Main();
+        PixelShader  = compile ALPHA_PS_MODEL PS_Main();
     }
 }
 
 #else
 // -------------------- OpenGL / DesktopGL (XNA-style) --------------------
-sampler2D TextureSampler : register(s0);
+sampler TextureSampler : register(s0);
 
 struct VS_IN  { float4 Pos:POSITION0; float2 Tex:TEXCOORD0; };
 struct VS_OUT { float4 Pos:POSITION0; float2 Tex:TEXCOORD0; };
@@ -64,10 +69,7 @@ float4 PS_Main(VS_OUT pin) : COLOR0
 {
     float4 col = tex2D(TextureSampler, pin.Tex);
 
-    // Promedio simple
-    float lum = (col.r + col.g + col.b) / 3.0;
-
-    float a = saturate(lum / 0.25);
+    float a = saturate(dot(col.rgb, float3(1.3333333, 1.3333333, 1.3333333)));
     return float4(col.rgb, a);
 }
 

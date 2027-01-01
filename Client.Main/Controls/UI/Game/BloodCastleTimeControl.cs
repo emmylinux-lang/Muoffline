@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Client.Main.Controllers;
 using Client.Main.Core.Client;
 using Client.Main.Controls.UI;
+using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Helpers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -16,20 +17,22 @@ namespace Client.Main.Controls.UI.Game
     /// </summary>
     public sealed class BloodCastleTimeControl : UIControl
     {
-        private const int WINDOW_WIDTH = 200;
+        private const int WINDOW_WIDTH = 220;
         private const int WINDOW_HEIGHT = 100;
         private const int TIME_STATE_NORMAL = 1;
         private const int TIME_STATE_URGENT = 2;
 
         private static class Theme
         {
-            public static readonly Color BgDark = new(16, 20, 26, 220);
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color TextNormal = new(255, 150, 0);   // Orange
-            public static readonly Color TextUrgent = new(255, 32, 32);   // Red
-            public static readonly Color TextWhite = new(240, 240, 245);
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color TextNormal => UiThemeManager.CurrentId == UiThemeId.Classic
+                ? ModernHudTheme.Warning : new Color(255, 150, 0);
+            public static Color TextUrgent => UiThemeManager.CurrentId == UiThemeId.Classic
+                ? ModernHudTheme.Danger : new Color(255, 32, 32);
+            public static Color TextWhite => ModernHudTheme.TextWhite;
         }
 
         private static BloodCastleTimeControl _instance;
@@ -39,14 +42,8 @@ namespace Client.Main.Controls.UI.Game
         private int _remainingTimeSeconds;
         private int _timeState = TIME_STATE_NORMAL;
         private int _killedMonsters;
-        private int _maxMonsters = 65535; // Default max (means not set)
         private string _timeText = "00:00:00";
-
-        /// <summary>
-        /// Indicates if Blood Castle event is currently active (bridge is open).
-        /// When true, players can cross the normally-blocked bridge area.
-        /// </summary>
-        public static bool IsEventActive { get; private set; }
+        internal string Objective { get; private set; }
 
         private BloodCastleTimeControl()
         {
@@ -101,13 +98,18 @@ namespace Client.Main.Controls.UI.Game
             float scaleBig = 0.50f;
             float y = rect.Y + 10;
 
-            // Monster count (if set)
-            if (_maxMonsters != 65535)
+            // Chaos Castle: remaining monsters and players plus the collapse stage (NewUIChaosCastleTime).
+            if (_chaosCastleMode)
             {
-                string monsterText = $"Monsters: {_killedMonsters} / {_maxMonsters}";
-                Vector2 monsterSize = _font.MeasureString(monsterText) * scale;
-                float monsterX = rect.X + (rect.Width - monsterSize.X) / 2f;
-                DrawTextWithShadow(sb, _font, monsterText, monsterX, y, scale, Theme.TextNormal);
+                string remainText = $"Remaining: {_killedMonsters}";
+                Vector2 remainSize = _font.MeasureString(remainText) * scale;
+                DrawTextWithShadow(sb, _font, remainText, rect.X + (rect.Width - remainSize.X) / 2f, y, scale, Theme.TextNormal);
+                y += _font.LineSpacing * scale + 4;
+            }
+            else if (!string.IsNullOrEmpty(Objective))
+            {
+                Vector2 objectiveSize = _font.MeasureString(Objective) * scale;
+                DrawTextWithShadow(sb, _font, Objective, rect.X + (rect.Width - objectiveSize.X) / 2f, y, scale, Theme.TextNormal);
                 y += _font.LineSpacing * scale + 4;
             }
 
@@ -136,25 +138,33 @@ namespace Client.Main.Controls.UI.Game
             _timeState = minutes < 5 ? TIME_STATE_URGENT : TIME_STATE_NORMAL;
         }
 
-        public void SetKillMonsterStatus(int killed, int maxKill)
+        public void ShowWindow(string objective, int remainingSeconds)
         {
-            _killedMonsters = killed;
-            _maxMonsters = maxKill;
+            Objective = objective;
+            Visible = true;
+            _chaosCastleMode = false;
+            SetTime(remainingSeconds);
         }
 
-        public void ShowWindow()
+        private bool _chaosCastleMode;
+
+        /// <summary>Shows the HUD for Chaos Castle (0x9B with the Chaos Castle states): time and remaining objects.</summary>
+        public void ShowChaosCastle(int remainingSeconds, int remainingObjects)
         {
             Visible = true;
-            IsEventActive = true; // Open the bridge when event starts
+            _chaosCastleMode = true;
+            Objective = null;
+            _killedMonsters = remainingObjects;
+            SetTime(remainingSeconds);
         }
 
         public void HideWindow()
         {
             Visible = false;
-            IsEventActive = false; // Close the bridge when event ends
+            _chaosCastleMode = false;
+            Objective = null;
             _remainingTimeSeconds = 0;
             _killedMonsters = 0;
-            _maxMonsters = 65535;
             _timeState = TIME_STATE_NORMAL;
         }
 

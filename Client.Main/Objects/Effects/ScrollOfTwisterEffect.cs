@@ -126,8 +126,8 @@ namespace Client.Main.Objects.Effects
             _ = await TextureLoader.Instance.Prepare(ThunderTexturePath);
 
             _spriteBatch = GraphicsManager.Instance.Sprite;
-            _smokeTexture = TextureLoader.Instance.GetTexture2D(SmokeTexturePath) ?? GraphicsManager.Instance.Pixel;
-            _thunderTexture = TextureLoader.Instance.GetTexture2D(ThunderTexturePath) ?? GraphicsManager.Instance.Pixel;
+            _smokeTexture = await TextureLoader.Instance.PrepareAndGetTexture(SmokeTexturePath) ?? GraphicsManager.Instance.Pixel;
+            _thunderTexture = await TextureLoader.Instance.PrepareAndGetTexture(ThunderTexturePath) ?? GraphicsManager.Instance.Pixel;
             _texturesLoaded = true;
 
             if (World?.Terrain != null && !_lightAdded)
@@ -330,7 +330,8 @@ namespace Client.Main.Objects.Effects
             for (int i = 0; i < monsters.Count && count < targetBuffer.Length; i++)
             {
                 var monster = monsters[i];
-                if (monster == null || monster.IsDead)
+                // Summoned monsters are hit like players: never by the hero's area skills.
+                if (monster == null || monster.IsDead || monster.IsSummoned)
                     continue;
 
                 float dx = monster.Position.X - _center.X;

@@ -1,8 +1,9 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Objects.Player;
 using Client.Main.Core.Utilities;
+using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
@@ -20,6 +21,7 @@ namespace Client.Main.Objects.Monsters
         public Soldier()
         {
             Scale = 1.3f;
+            MoveSpeed = 250f;
             _leftHandWeapon = new WeaponObject
             {
                 LinkParentAnimation = false,
@@ -35,6 +37,13 @@ namespace Client.Main.Objects.Monsters
             if (weapon != null)
                 _leftHandWeapon.Model = await BMDLoader.Instance.Prepare(weapon.TexturePath);
             await base.Load();
+            SetActionSpeed(MonsterActionType.Stop1, 0.25f);
+            SetActionSpeed(MonsterActionType.Stop2, 0.20f);
+            SetActionSpeed(MonsterActionType.Walk, 0.34f);
+            SetActionSpeed(MonsterActionType.Attack1, 0.33f);
+            SetActionSpeed(MonsterActionType.Attack2, 0.33f);
+            SetActionSpeed(MonsterActionType.Shock, 0.50f);
+            SetActionSpeed(MonsterActionType.Die, 0.55f);
             // C++: Models[MODEL_MONSTER01+Type].BoneHead = 6; (for Soldier)
         }
 
@@ -43,17 +52,29 @@ namespace Client.Main.Objects.Monsters
         {
             base.OnIdle();
             Vector3 listenerPosition = ((WalkableWorldControl)World).Walker.Position;
-            SoundController.Instance.PlayBufferWithAttenuation("Sound/mLizardKing1.wav", Position, listenerPosition); // Sound 138
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mLizardKing1.wav" : "Sound/mLizardKing2.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, Position, listenerPosition);
         }
 
         public override void OnPerformAttack(int attackType = 1)
         {
             base.OnPerformAttack(attackType);
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mLizardKing1.wav" : "Sound/mLizardKing2.wav";
+            PlayAttackSound(sound);
+        }
+
+        protected override void OnAttackProgress(in AttackProgress progress)
+        {
+            if (progress.CrossedTick(1))
+                Effects.ArrowProjectileSpawner.SpawnMonsterBomb(this);
+        }
+
+        public override void OnReceiveDamage()
+        {
+            base.OnReceiveDamage();
             Vector3 listenerPosition = ((WalkableWorldControl)World).Walker.Position;
-            if (attackType == 1)
-                SoundController.Instance.PlayBufferWithAttenuation("Sound/mLizardKing1.wav", Position, listenerPosition); // Sound 138
-            else
-                SoundController.Instance.PlayBufferWithAttenuation("Sound/mLizardKing2.wav", Position, listenerPosition); // Sound 139
+            string sound = MuGame.Random.Next(2) == 0 ? "Sound/mLizardKing1.wav" : "Sound/mLizardKing2.wav";
+            SoundController.Instance.PlayBufferWithAttenuation(sound, Position, listenerPosition);
         }
 
         public override void OnDeathAnimationStart()

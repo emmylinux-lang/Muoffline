@@ -37,7 +37,8 @@ namespace Client.Main.Controllers
             (_currentOneShot.HasValue && !_oneShotEnded && !_forceReturnToIdle) ||
             (_heldLoop.HasValue && _owner.CurrentAction == _heldLoop.Value);
 
-        // Nova charge (HELL_BEGIN) loops until an explicit release; while held, movement/idle logic must not replace it.
+        // Nova charge (HELL_BEGIN) loops until an explicit release; while it is held the movement / idle logic must
+        // not replace it (SourceMain5.2 keeps PLAYER_SKILL_HELL_BEGIN until the release, ZzzCharacter.cpp:3315 / 3323).
         private ushort? _heldLoop;
 
         public void NotifyAnimationCompleted()
@@ -311,7 +312,8 @@ namespace Client.Main.Controllers
             if (type != AnimationType.Skill || _owner is not PlayerObject)
                 return false;
 
-            // Keep Nova charge (HELL_BEGIN) looping until explicit release instead of auto-returning to idle.
+            // Reference client keeps Nova charge (HELL_BEGIN) in a loop
+            // until explicit release, instead of auto-returning to idle.
             return (PlayerAction)actionIndex == PlayerAction.PlayerSkillHellBegin;
         }
 

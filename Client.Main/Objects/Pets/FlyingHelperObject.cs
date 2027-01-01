@@ -264,25 +264,24 @@ namespace Client.Main.Objects.Pets
             BMD? model,
             int requestVersion)
         {
+            if (MuGame.IsMainThread)
+                return ApplyResolvedKindAsync(kind, model, requestVersion);
+
             var completion = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
 
-            MuGame.ScheduleOnMainThread(() =>
+            MuGame.ScheduleOnMainThread(async () =>
             {
-                _ = ApplyAsync();
-                async Task ApplyAsync()
+                try
                 {
-                    try
-                    {
-                        await ApplyResolvedKindAsync(kind, model, requestVersion);
-                        completion.TrySetResult(true);
-                    }
-                    catch (Exception ex)
-                    {
-                        completion.TrySetException(ex);
-                    }
+                    await ApplyResolvedKindAsync(kind, model, requestVersion);
+                    completion.TrySetResult(true);
                 }
-            });
+                catch (Exception ex)
+                {
+                    completion.TrySetException(ex);
+                }
+            }, MainThreadDispatcher.WorkPriority.High, "FlyingHelper.ApplyModel");
 
             return completion.Task;
         }
@@ -373,6 +372,7 @@ namespace Client.Main.Objects.Pets
                 _sparkTexture = await PrepareTextureAsync(SparkTexturePath);
                 if (_sparkTexture == null)
                 {
+                    await MuGame.YieldToNextFrameAsync("FlyingHelper.SparkTexture");
                     _sparkTexture = CreateRadialTexture(GraphicsDevice, 32, 2.8f);
                     _ownsSparkTexture = true;
                 }
@@ -383,10 +383,14 @@ namespace Client.Main.Objects.Pets
                 _lightTexture = await PrepareTextureAsync(LightTexturePath);
                 if (_lightTexture == null)
                 {
+                    await MuGame.YieldToNextFrameAsync("FlyingHelper.LightTexture");
                     _lightTexture = CreateRadialTexture(GraphicsDevice, 64, 2.2f);
                     _ownsLightTexture = true;
                 }
             }
+
+            if (_billboardEffect == null && !MuGame.IsMainThread)
+                await MuGame.YieldToNextFrameAsync("FlyingHelper.BillboardEffect");
 
             _billboardEffect ??= new BasicEffect(GraphicsDevice)
             {

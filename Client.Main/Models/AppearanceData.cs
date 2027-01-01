@@ -767,22 +767,44 @@ namespace Client.Main.Models
         }
 
         /// <summary>
-        /// Gets the pet/helper item index.
+        /// Tries to decode the equipped helper. Item group 13, number 0 is Guardian Angel,
+        /// number 1 is Imp, and number 5 is Dark Raven. In the legacy 18-byte format 0x3F is the empty marker,
+        /// so item number 0 must never be treated as an empty slot.
         /// </summary>
-        public byte PetItemIndex
+        public bool TryGetHelperItem(out byte itemGroup, out short itemNumber)
         {
-            get
+            itemGroup = 0xFF;
+            itemNumber = -1;
+
+            if (IsExtendedFormat)
             {
-                if (IsExtendedFormat)
-                {
-                    // Extended: Helper at offset 23-24
-                    var helper = ParseExtendedHelper(RawData, 23);
-                    return helper.ItemNumber < 0 ? (byte)0 : unchecked((byte)helper.ItemNumber);
-                }
-                // 18-byte: Byte 16, bits 2-7
-                return RawData.Length > 16 ? (byte)((RawData[16] >> 2) & 0x3F) : (byte)0;
+                var helper = ParseExtendedHelper(RawData, 23);
+                if (helper.Group != HelperItemGroup || helper.ItemNumber < 0)
+                    return false;
+
+                itemGroup = helper.Group;
+                itemNumber = helper.ItemNumber;
+                return true;
             }
+
+            if (RawData.Length <= 16)
+                return false;
+
+            byte legacyItemNumber = (byte)((RawData[16] >> 2) & 0x3F);
+            if (legacyItemNumber == 0x3F)
+                return false;
+
+            itemGroup = HelperItemGroup;
+            itemNumber = legacyItemNumber;
+            return true;
         }
+
+        /// <summary>
+        /// Gets the pet/helper item index, or 0xFF when no helper is equipped.
+        /// </summary>
+        public byte PetItemIndex => TryGetHelperItem(out _, out short itemNumber)
+            ? unchecked((byte)itemNumber)
+            : (byte)0xFF;
 
         public byte SmallWingItemIndex => !IsExtendedFormat && RawData.Length > 17 ? (byte)((RawData[17] >> 4) & 0xF) : (byte)0;
 
@@ -795,7 +817,16 @@ namespace Client.Main.Models
                     var helper = ParseExtendedHelper(RawData, 23);
                     return helper.Group == HelperItemGroup && helper.ItemNumber == HelperDinorantNumber;
                 }
-                return RawData.Length > 10 && (RawData[10] & 0x1) == 1;
+
+                // OpenMU legacy serializer: Dinorant is encoded at byte 10 bit 0.
+                bool openMuDinorant = RawData.Length > 10 && (RawData[10] & 0x01) == 0x01;
+
+                // SourceMain legacy decoding fallback.
+                bool sourceMainDinorant = RawData.Length > 9
+                    && (RawData[4] & 0x03) == 0x03
+                    && (RawData[9] & 0x01) == 0x01;
+
+                return openMuDinorant || sourceMainDinorant;
             }
         }
 
@@ -808,7 +839,8 @@ namespace Client.Main.Models
                     var helper = ParseExtendedHelper(RawData, 23);
                     return helper.Group == HelperItemGroup && helper.ItemNumber == HelperFenrirNumber;
                 }
-                return RawData.Length > 12 && ((RawData[12] >> 2) & 0x1) == 1;
+
+                return TryGetLegacyFenrirType(out _);
             }
         }
 
@@ -821,7 +853,14 @@ namespace Client.Main.Models
                     var helper = ParseExtendedHelper(RawData, 23);
                     return helper.Group == HelperItemGroup && helper.ItemNumber == HelperDarkHorseNumber;
                 }
-                return RawData.Length > 12 && (RawData[12] & 0x1) == 1;
+
+                // OpenMU legacy serializer: dark horse at byte 12 bit 0.
+                bool openMuDarkHorse = RawData.Length > 12 && (RawData[12] & 0x01) == 0x01;
+
+                // SourceMain legacy decoding fallback.
+                bool sourceMainDarkHorse = RawData.Length > 11 && (RawData[11] & 0x01) == 0x01;
+
+                return openMuDarkHorse || sourceMainDarkHorse;
             }
         }
 
@@ -837,7 +876,7 @@ namespace Client.Main.Models
                         && helper.Variant == 2;
                 }
 
-                return RawData.Length > 16 && ((RawData[16] >> 1) & 0x1) == 1;
+                return TryGetLegacyFenrirType(out byte type) && type == 0x02;
             }
         }
 
@@ -853,7 +892,7 @@ namespace Client.Main.Models
                         && helper.Variant == 1;
                 }
 
-                return RawData.Length > 16 && (RawData[16] & 0x1) == 1;
+                return TryGetLegacyFenrirType(out byte type) && type == 0x01;
             }
         }
 
@@ -869,8 +908,92 @@ namespace Client.Main.Models
                         && helper.Variant == 3;
                 }
 
-                return RawData.Length > 17 && (RawData[17] & 0x1) == 1;
+                return TryGetLegacyFenrirType(out byte type) && type == 0x04;
             }
+        }
+
+        private bool TryGetLegacyFenrirType(out byte fenrirType)
+        {
+            fenrirType = 0;
+            if (IsExtendedFormat)
+            {
+                return false;
+            }
+
+            // Prefer SourceMain legacy decoding first.
+            // Reason: SourceMain 18-byte packets can accidentally satisfy OpenMU marker checks
+            // (byte 12 bit patterns), which may force a wrong Fenrir color.
+            if (TryGetLegacyFenrirTypeSourceMain(out fenrirType))
+            {
+                return true;
+            }
+
+            // OpenMU legacy serializer (18-byte):
+            // - Fenrir marker at byte 12 bit 2
+            // - Black at byte 16 bit 0
+            // - Blue  at byte 16 bit 1
+            // - Gold  at byte 17 bit 0
+            if (!TryGetLegacyFenrirTypeOpenMu(out fenrirType))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryGetLegacyFenrirTypeOpenMu(out byte fenrirType)
+        {
+            fenrirType = 0;
+            if (RawData.Length <= 17)
+            {
+                return false;
+            }
+
+            if (((RawData[12] >> 2) & 0x01) == 0)
+            {
+                return false;
+            }
+
+            if ((RawData[17] & 0x01) == 0x01)
+            {
+                fenrirType = 0x04;
+            }
+            else if ((RawData[16] & 0x02) == 0x02)
+            {
+                fenrirType = 0x02;
+            }
+            else if ((RawData[16] & 0x01) == 0x01)
+            {
+                fenrirType = 0x01;
+            }
+            else
+            {
+                fenrirType = 0x00;
+            }
+
+            return true;
+        }
+
+        private bool TryGetLegacyFenrirTypeSourceMain(out byte fenrirType)
+        {
+            fenrirType = 0;
+            if (RawData.Length <= 16)
+            {
+                return false;
+            }
+
+            if ((RawData[11] & 0x04) == 0)
+            {
+                return false;
+            }
+
+            fenrirType = (byte)(RawData[15] & 0x03);
+            if ((RawData[16] & 0x01) == 0x01)
+            {
+                fenrirType = 0x04;
+            }
+
+            return true;
         }
     }
 }

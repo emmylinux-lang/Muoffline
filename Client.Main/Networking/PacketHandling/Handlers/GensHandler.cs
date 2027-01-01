@@ -116,22 +116,18 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         [PacketHandler(0xF8, 0x05)]
         public Task HandleAssignCharactersToGensAsync(Memory<byte> packet)
         {
-            var span = packet.Span;
-            if (span.Length < 6)
+            if (packet.Length < AssignCharactersToGens.GetRequiredSize(0))
                 return Task.CompletedTask;
 
-            int count = span[5];
-            int required = 6 + count * 16;
-            if (span.Length < required)
+            AssignCharactersToGens message = packet;
+            int count = message.PlayerCount;
+            if (packet.Length != AssignCharactersToGens.GetRequiredSize(count))
                 return Task.CompletedTask;
 
             for (int i = 0; i < count; i++)
             {
-                var entry = span.Slice(6 + i * 16, 16);
-                byte gensType = entry[0];
-                ushort playerId = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(entry.Slice(1, 2));
-                uint rank = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(8, 4));
-                Gens.AssignPlayer((ushort)(playerId & 0x7FFF), (GensType)gensType, rank);
+                var member = message[i];
+                Gens.AssignPlayer((ushort)(member.PlayerId & 0x7FFF), (GensType)member.GensType, member.Rank);
             }
             return Task.CompletedTask;
         }
@@ -140,18 +136,18 @@ namespace Client.Main.Networking.PacketHandling.Handlers
         [PacketHandler(0xF8, 0x07)]
         public Task HandleGensInfoAsync(Memory<byte> packet)
         {
-            var span = packet.Span;
-            if (span.Length < 24)
+            if (packet.Length != GensInfo.Length)
             {
                 _logger.LogWarning("GensInfo packet too short: {Length}", packet.Length);
                 return Task.CompletedTask;
             }
 
-            var gens = (GensType)span[4];
-            uint position = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(8, 4));
-            uint rank = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(12, 4));
-            uint contribution = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(16, 4));
-            uint next = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(20, 4));
+            GensInfo message = packet;
+            var gens = (GensType)message.GensType;
+            uint position = message.RankingPosition;
+            uint rank = message.Rank;
+            uint contribution = message.ContributionPoints;
+            uint next = message.NextRankContributionPoints;
             MuGame.ScheduleOnMainThread(() => Gens.SetInfo(gens, position, rank, contribution, next));
             return Task.CompletedTask;
         }

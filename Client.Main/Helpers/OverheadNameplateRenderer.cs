@@ -3,12 +3,36 @@ using Client.Main.Graphics;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using System;
+using System.Collections.Generic;
 
 namespace Client.Main.Helpers
 {
     public static class OverheadNameplateRenderer
     {
-        private const float BaseNameScale = 0.42f;
+        private readonly struct QueuedNameplate
+        {
+            public QueuedNameplate(SpriteFont font, Vector3 screen, string name, float? healthFraction, float renderScale,
+                bool hoverLabel = false)
+            {
+                Font = font;
+                Screen = screen;
+                Name = name;
+                HealthFraction = healthFraction;
+                RenderScale = renderScale;
+                HoverLabel = hoverLabel;
+            }
+
+            public SpriteFont Font { get; }
+            public Vector3 Screen { get; }
+            public string Name { get; }
+            public float? HealthFraction { get; }
+            public float RenderScale { get; }
+            public bool HoverLabel { get; }
+        }
+
+        // 13 px: an ArialUi size, so the glyphs are drawn 1:1 (scaled glyphs go soft and uneven).
+        private const float BaseNameScale = 13f / Constants.BASE_FONT_SIZE;
+        private const float BaseHoverNameScale = 13f / Constants.BASE_FONT_SIZE;
         private const float BaseBarWidth = 70f;
         private const float BaseBarHeight = 6f;
         private const float BaseBarOffsetY = 2f;
@@ -17,6 +41,9 @@ namespace Client.Main.Helpers
         private const float BaseNamePaddingY = 2f;
         private const float BaseNameBarGap = 2f;
         private const int BarSegments = 8;
+        private const int MaxRetainedQueueCapacity = 512;
+        private static readonly List<QueuedNameplate> s_queue = new(256);
+        public static int LastFrameQueuedNameplates { get; private set; }
 
         private static class Theme
         {
@@ -52,43 +79,6 @@ namespace Client.Main.Helpers
             public static readonly Color Success = new(80, 200, 120);
             public static readonly Color Warning = new(240, 180, 60);
             public static readonly Color Danger = new(220, 80, 80);
-
-            public static readonly Color PlayerBg = new(24, 128, 52, 165);
-            public static readonly Color PlayerBorder = new(16, 64, 30, 195);
-            public static readonly Color PlayerText = new(245, 252, 245, 255);
-
-            public static readonly Color NpcBg = new(8, 18, 22, 155);
-            public static readonly Color NpcBorder = new(20, 72, 76, 185);
-            public static readonly Color NpcText = new(64, 242, 228, 255);
-        }
-
-        public static Color PlayerBackgroundColor => Theme.PlayerBg;
-        public static Color PlayerBorderColor => Theme.PlayerBorder;
-        public static Color PlayerTextColor => Theme.PlayerText;
-
-        public static Color NpcBackgroundColor => Theme.NpcBg;
-        public static Color NpcBorderColor => Theme.NpcBorder;
-        public static Color NpcTextColor => Theme.NpcText;
-
-        public static int ResolveHeadBoneIndex(Objects.ModelObject model)
-        {
-            var bones = model?.Model?.Bones;
-            if (bones == null || bones.Length == 0)
-                return -1;
-
-            for (int i = 0; i < bones.Length; i++)
-            {
-                if (string.Equals(bones[i].Name, "Bip01 Head", StringComparison.OrdinalIgnoreCase))
-                    return i;
-            }
-
-            for (int i = 0; i < bones.Length; i++)
-            {
-                if (bones[i].Name != null && bones[i].Name.IndexOf("Head", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return i;
-            }
-
-            return -1;
         }
 
         public static bool TryProject(BoundingBox bounds, float zOffset, out Vector3 screen)
@@ -98,202 +88,97 @@ namespace Client.Main.Helpers
                 (bounds.Min.Y + bounds.Max.Y) * 0.5f,
                 bounds.Max.Z + zOffset);
 
-            return TryProjectWorldPoint(anchor, out screen);
-        }
-
-        public static bool TryProjectHead(
-            Objects.ModelObject model,
-            int headBoneIndex,
-            float headLocalClearanceZ,
-            float fallbackClearanceZ,
-            out Vector3 screen)
-        {
-            if (model == null)
-            {
-                screen = Vector3.Zero;
-                return false;
-            }
-
-            Vector3 anchor;
-            var bones = model.GetBoneTransforms();
-            if (bones != null &&
-                headBoneIndex >= 0 &&
-                headBoneIndex < bones.Length &&
-                bones[headBoneIndex] != default)
-            {
-                Vector3 headWorld = Vector3.Transform(bones[headBoneIndex].Translation, model.WorldPosition);
-                anchor = new Vector3(
-                    headWorld.X,
-                    headWorld.Y,
-                    headWorld.Z + headLocalClearanceZ * model.EffectiveScale);
-            }
-            else
-            {
-                // Use live WorldPosition XY (updated every frame) rather than throttled bbox center
-                // so the nameplate stays locked to the entity while moving.
-                Vector3 worldPos = model.WorldPosition.Translation;
-                anchor = new Vector3(
-                    worldPos.X,
-                    worldPos.Y,
-                    model.BoundingBoxWorld.Max.Z + fallbackClearanceZ * model.VisualScaleMultiplier);
-            }
-
-            return TryProjectWorldPoint(anchor, out screen);
-        }
-
-        public static bool TryProjectWorldPoint(Vector3 anchor, out Vector3 screen)
-        {
-            var gd = MuGame.Instance?.GraphicsDevice;
-            var camera = Camera.Instance;
-            if (gd == null || camera == null)
-            {
-                screen = Vector3.Zero;
-                return false;
-            }
-
-            screen = gd.Viewport.Project(
+            screen = MuGame.Instance.GraphicsDevice.Viewport.Project(
                 anchor,
-                camera.Projection,
-                camera.View,
+                Camera.Instance.Projection,
+                Camera.Instance.View,
                 Matrix.Identity);
 
             return screen.Z >= 0f && screen.Z <= 1f;
         }
 
-        private struct PendingNameplate
+        public static void BeginFrame()
         {
-            public SpriteFont Font;
-            public Vector3 Screen;
-            public string Name;
-            public float? HealthFraction;
-            public float RenderScale;
-            public Color? BackgroundColor;
-            public Color? BorderColor;
-            public Color? TextColor;
+            s_queue.Clear();
         }
 
-        private static readonly System.Collections.Generic.List<PendingNameplate> _pendingNameplates = new(64);
-        private static readonly System.Collections.Generic.Dictionary<string, Vector2> _nameSizeCache = new(128, StringComparer.Ordinal);
-        private static SpriteFont _cachedMeasureFont;
-        private static bool _isBatching;
-
-        public static void BeginBatch()
+        public static void EnqueueNameplate(SpriteFont font, Vector3 screen, string name, float? healthFraction, float renderScale)
         {
-            _pendingNameplates.Clear();
-            _isBatching = true;
-        }
-
-        public static void EnqueueOrDrawNameplate(
-            SpriteBatch spriteBatch,
-            SpriteFont font,
-            Vector3 screen,
-            string name,
-            float? healthFraction,
-            float renderScale,
-            Color? backgroundColor = null,
-            Color? borderColor = null,
-            Color? textColor = null)
-        {
-            if (font == null || string.IsNullOrEmpty(name))
+            if (font == null || string.IsNullOrWhiteSpace(name))
                 return;
 
-            if (_isBatching)
+            s_queue.Add(new QueuedNameplate(font, screen, name, healthFraction, renderScale));
+        }
+
+        /// <summary>
+        /// Queues the hover name of an NPC/player. Like the nameplates it is drawn with the interface, at the window's
+        /// resolution, so render scale neither blurs nor resizes the text.
+        /// </summary>
+        public static void EnqueueHoverLabel(Vector3 screen, string name, float renderScale)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return;
+
+            s_queue.Add(new QueuedNameplate(null, screen, name, null, renderScale, hoverLabel: true));
+        }
+
+        /// <param name="targetScale">Size of the target drawn into relative to the scene target the positions were
+        /// projected in (1 / render scale when drawn on the window).</param>
+        public static void FlushQueuedNameplates(SpriteBatch spriteBatch, float targetScale = 1f)
+        {
+            if (spriteBatch == null || s_queue.Count == 0)
+                return;
+
+            SpriteBatchScope scope = default;
+            bool hasScope = false;
+            if (!SpriteBatchScope.BatchIsBegun)
             {
-                _pendingNameplates.Add(new PendingNameplate
+                // The UI fonts are built with premultiplied alpha; NonPremultiplied would apply the glyph
+                // coverage twice and leave thin, ragged edges. Glyphs are drawn 1:1, hence point sampling.
+                scope = new SpriteBatchScope(
+                    spriteBatch,
+                    SpriteSortMode.Deferred,
+                    BlendState.AlphaBlend,
+                    SamplerState.PointClamp,
+                    DepthStencilState.None);
+                hasScope = true;
+            }
+
+            try
+            {
+                for (int i = 0; i < s_queue.Count; i++)
                 {
-                    Font = font,
-                    Screen = screen,
-                    Name = name,
-                    HealthFraction = healthFraction,
-                    RenderScale = renderScale,
-                    BackgroundColor = backgroundColor,
-                    BorderColor = borderColor,
-                    TextColor = textColor
-                });
-                return;
-            }
+                    var entry = s_queue[i];
+                    var screen = entry.Screen;
+                    screen.X *= targetScale;
+                    screen.Y *= targetScale;
+                    if (entry.HoverLabel)
+                    {
+                        DrawHoverLabel(spriteBatch, screen, entry.Name, entry.RenderScale * targetScale);
+                        continue;
+                    }
 
-            if (spriteBatch == null)
-                return;
-
-            using (new SpriteBatchScope(
-                       spriteBatch,
-                       SpriteSortMode.Deferred,
-                       BlendState.NonPremultiplied,
-                       SamplerState.LinearClamp,
-                       DepthStencilState.None))
-            {
-                DrawNameplate(spriteBatch, font, screen, name, healthFraction, renderScale, backgroundColor, borderColor, textColor);
-            }
-        }
-
-        public static void FlushBatch(SpriteBatch spriteBatch)
-        {
-            _isBatching = false;
-            int count = _pendingNameplates.Count;
-            if (count == 0 || spriteBatch == null)
-            {
-                _pendingNameplates.Clear();
-                return;
-            }
-
-            using (new SpriteBatchScope(
-                       spriteBatch,
-                       SpriteSortMode.Deferred,
-                       BlendState.NonPremultiplied,
-                       SamplerState.LinearClamp,
-                       DepthStencilState.None))
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    var p = _pendingNameplates[i];
                     DrawNameplate(
                         spriteBatch,
-                        p.Font,
-                        p.Screen,
-                        p.Name,
-                        p.HealthFraction,
-                        p.RenderScale,
-                        p.BackgroundColor,
-                        p.BorderColor,
-                        p.TextColor);
+                        entry.Font,
+                        screen,
+                        entry.Name,
+                        entry.HealthFraction,
+                        entry.RenderScale * targetScale);
                 }
             }
-
-            _pendingNameplates.Clear();
+            finally
+            {
+                if (hasScope)
+                    scope.Dispose();
+                LastFrameQueuedNameplates = s_queue.Count;
+                s_queue.Clear();
+                if (s_queue.Capacity > MaxRetainedQueueCapacity)
+                    s_queue.Capacity = MaxRetainedQueueCapacity;
+            }
         }
 
-        private static Vector2 MeasureNameCached(SpriteFont font, string name)
-        {
-            if (!ReferenceEquals(_cachedMeasureFont, font))
-            {
-                _cachedMeasureFont = font;
-                _nameSizeCache.Clear();
-            }
-            else if (_nameSizeCache.Count > 512)
-            {
-                _nameSizeCache.Clear();
-            }
-
-            if (!_nameSizeCache.TryGetValue(name, out Vector2 size))
-            {
-                size = font.MeasureString(name);
-                _nameSizeCache[name] = size;
-            }
-
-            return size;
-        }
-
-        public static void DrawNameplate(
-            SpriteBatch spriteBatch,
-            SpriteFont font,
-            Vector3 screen,
-            string name,
-            float? healthFraction,
-            float renderScale,
-            Color? backgroundColor = null,
-            Color? borderColor = null,
-            Color? textColor = null)
+        public static void DrawNameplate(SpriteBatch spriteBatch, SpriteFont font, Vector3 screen, string name, float? healthFraction, float renderScale)
         {
             if (spriteBatch == null || font == null || string.IsNullOrEmpty(name))
                 return;
@@ -303,8 +188,9 @@ namespace Client.Main.Helpers
                 return;
 
             float scale = MathF.Max(renderScale, 0.1f);
-            float nameScale = BaseNameScale * scale;
-            Vector2 nameSize = MeasureNameCached(font, name) * nameScale;
+            // Small text: a font rasterised near its size on screen instead of the base font shrunk to ~40%.
+            font = GetCrispFont(Constants.BASE_FONT_SIZE * BaseNameScale * scale, out float nameScale);
+            Vector2 nameSize = font.MeasureString(name) * nameScale;
 
             float padX = MathF.Max(1f, BaseNamePaddingX * scale);
             float padY = MathF.Max(1f, BaseNamePaddingY * scale);
@@ -356,17 +242,13 @@ namespace Client.Main.Helpers
                 innerHeight);
 
             float depth = MathHelper.Clamp(screen.Z, 0f, 1f);
-            Vector2 textPos = new(nameRect.X + padX, nameRect.Y + padY);
+            Vector2 textPos = new(MathF.Round(nameRect.X + padX), MathF.Round(nameRect.Y + padY));
 
-            Color bg = backgroundColor ?? (Theme.BgDarkest * 0.85f);
-            Color border = borderColor ?? (Theme.BorderOuter * 0.9f);
-            Color fg = textColor ?? Theme.TextWhite;
-
-            spriteBatch.Draw(pixel, nameRect, null, bg, 0f, Vector2.Zero, SpriteEffects.None, depth);
-            DrawBorder(spriteBatch, pixel, nameRect, border, depth);
+            spriteBatch.Draw(pixel, nameRect, null, Theme.BgDarkest * 0.85f, 0f, Vector2.Zero, SpriteEffects.None, depth);
+            DrawBorder(spriteBatch, pixel, nameRect, Theme.BorderOuter * 0.9f, depth);
 
             spriteBatch.DrawString(font, name, textPos + new Vector2(1f, 1f), Color.Black * 0.7f, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
-            spriteBatch.DrawString(font, name, textPos, fg, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
+            spriteBatch.DrawString(font, name, textPos, Theme.TextWhite, 0f, Vector2.Zero, nameScale, SpriteEffects.None, depth);
 
             if (hasBar)
             {
@@ -395,12 +277,52 @@ namespace Client.Main.Helpers
                 spriteBatch.Draw(pixel,
                     new Rectangle(barRect.X + 1, barRect.Y + 1, Math.Max(0, barRect.Width - 2), 1),
                     null,
-                    Theme.BorderHighlight * 0.6f,
+                    new Color(100, 110, 130) * (72f / 255f),
                     0f,
                     Vector2.Zero,
                     SpriteEffects.None,
                     depth);
             }
+        }
+
+        /// <summary>Screen font for <paramref name="pixels"/>; a scale within a few percent of 1 is snapped to 1.</summary>
+        private static SpriteFont GetCrispFont(float pixels, out float scale)
+        {
+            SpriteFont font = GraphicsManager.GetScreenFont(pixels, out scale);
+            if (MathF.Abs(scale - 1f) < 0.06f)
+                scale = 1f;
+            return font;
+        }
+
+        private static void DrawHoverLabel(SpriteBatch spriteBatch, Vector3 screen, string name, float renderScale)
+        {
+            var pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null || pixel.IsDisposed)
+                return;
+
+            float scale = MathF.Max(renderScale, 0.1f);
+            var font = GetCrispFont(Constants.BASE_FONT_SIZE * BaseHoverNameScale * scale, out float fontScale);
+            Vector2 size = font.MeasureString(name) * fontScale;
+            Vector2 textPos = new(MathF.Round(screen.X - size.X * 0.5f), MathF.Round(screen.Y - size.Y));
+
+            int padX = Math.Max(1, (int)MathF.Round(4f * scale));
+            int padY = Math.Max(1, (int)MathF.Round(2f * scale));
+            var bgRect = new Rectangle(
+                (int)textPos.X - padX,
+                (int)textPos.Y - padY,
+                (int)MathF.Ceiling(size.X) + padX * 2,
+                (int)MathF.Ceiling(size.Y) + padY * 2);
+
+            var viewport = spriteBatch.GraphicsDevice.Viewport;
+            if (bgRect.Right < 0 || bgRect.Left > viewport.Width || bgRect.Bottom < 0 || bgRect.Top > viewport.Height)
+                return;
+
+            // Premultiplied colours (AlphaBlend).
+            spriteBatch.Draw(pixel, bgRect, new Color(30, 50, 70) * (150f / 255f));
+            spriteBatch.DrawString(font, name, textPos + Vector2.One, Color.Black * 0.7f, 0f, Vector2.Zero, fontScale,
+                SpriteEffects.None, 0f);
+            spriteBatch.DrawString(font, name, textPos, new Color(176, 224, 230, 255), 0f, Vector2.Zero, fontScale,
+                SpriteEffects.None, 0f);
         }
 
         private static void DrawBorder(SpriteBatch spriteBatch, Texture2D pixel, Rectangle rect, Color color, float depth)

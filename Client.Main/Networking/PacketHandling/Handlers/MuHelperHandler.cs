@@ -28,7 +28,7 @@ namespace Client.Main.Networking.PacketHandling.Handlers
             if (packet.Length < MuHelperConfigurationData.Length)
                 return Task.CompletedTask;
 
-            var config = OpenMuHelperConfig.Parse(new MuHelperConfigurationData(packet).HelperData);
+            var config = MuHelperConfig.Parse(new MuHelperConfigurationData(packet).HelperData);
             string owner = _characterState.Name;
             _logger.LogDebug("MU Helper configuration received for {Name}.", owner);
             MuGame.ScheduleOnMainThread(() => MuHelperState.SetConfig(owner, config));

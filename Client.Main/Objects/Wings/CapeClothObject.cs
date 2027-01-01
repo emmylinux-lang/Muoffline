@@ -238,18 +238,24 @@ namespace Client.Main.Objects.Wings
             if (version != Volatile.Read(ref _configurationVersion))
                 return false;
 
+            if (MuGame.IsMainThread)
+                return ApplyConfiguration(version, definitions, textures);
+
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            MuGame.ScheduleOnMainThread(() =>
+            MuGame.ScheduleOnMainThread(static state =>
             {
+                var (cloth, requestedVersion, requestedDefinitions, requestedTextures, source) = state;
                 try
                 {
-                    completion.TrySetResult(ApplyConfiguration(version, definitions, textures));
+                    source.TrySetResult(cloth.ApplyConfiguration(requestedVersion, requestedDefinitions, requestedTextures));
                 }
                 catch (Exception ex)
                 {
-                    completion.TrySetException(ex);
+                    source.TrySetException(ex);
                 }
-            });
+            },
+            (this, version, definitions, textures, completion),
+            name: "CapeCloth.Configure");
 
             return await completion.Task.ConfigureAwait(false);
         }
@@ -376,8 +382,7 @@ namespace Client.Main.Objects.Wings
                 return;
 
             _set.Draw(GraphicsDevice, Vector3.One, TotalAlpha);
-            for (int i = 0; i < Children.Count; i++)
-                Children[i]?.DrawAfter(gameTime);
+            DrawChildrenAfterOnly(gameTime);
         }
 
         private PlayerObject GetOwner()

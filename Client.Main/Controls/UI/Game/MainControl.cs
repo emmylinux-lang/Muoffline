@@ -1,4 +1,4 @@
-using Client.Main.Controllers;
+﻿using Client.Main.Controllers;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Controls.UI.Game.Inventory;
@@ -30,8 +30,6 @@ namespace Client.Main.Controls.UI.Game
         private readonly List<DrawEntry> _drawEntries = new();
         private IReadOnlyList<GameControl> _lastControlsSnapshot = Array.Empty<GameControl>();
         private int _lastControlsRenderOrderHash = 0;
-
-        private static bool IsDisabledOnMobile => global::Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform;
 
         public MainControl(CharacterState state)
         {
@@ -91,13 +89,10 @@ namespace Client.Main.Controls.UI.Game
 
             if (Controls.FirstOrDefault(c => c.Name == "InventoryButton" || c.Name == "InventoryButton") is TextureControl inventoryButton)
             {
-                inventoryButton.Interactive = !IsDisabledOnMobile;
+                inventoryButton.Interactive = true;
                 inventoryButton.BringToFront();
                 inventoryButton.Click += (_, _) =>
                 {
-                    if (IsDisabledOnMobile)
-                        return;
-
                     Scene?.SetMouseInputConsumed();
                     var inventory = (Scene as GameScene)?.InventoryControl;
                     if (inventory == null)
@@ -114,13 +109,10 @@ namespace Client.Main.Controls.UI.Game
 
             if (Controls.FirstOrDefault(c => c.Name == "SettingsButton") is TextureControl settingsButton)
             {
-                settingsButton.Interactive = !IsDisabledOnMobile;
+                settingsButton.Interactive = true;
                 settingsButton.BringToFront();
                 settingsButton.Click += (_, _) =>
                 {
-                    if (IsDisabledOnMobile)
-                        return;
-
                     Scene?.SetMouseInputConsumed();
                     var pauseMenu = (Scene as GameScene)?.PauseMenu;
                     if (pauseMenu == null)
@@ -142,33 +134,10 @@ namespace Client.Main.Controls.UI.Game
                     SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
                 };
             }
-
-            if (IsDisabledOnMobile)
-            {
-                Visible = false;
-                Interactive = false;
-                for (int i = 0; i < Controls.Count; i++)
-                {
-                    if (Controls[i] != null)
-                    {
-                        Controls[i].Visible = false;
-                        Controls[i].Interactive = false;
-                    }
-                }
-            }
         }
 
         public override void Update(GameTime gameTime)
         {
-            if (IsDisabledOnMobile)
-            {
-                if (Visible) Visible = false;
-                if (Interactive) Interactive = false;
-                _hoveredHudElements = 0;
-                if (IsMouseOver) IsMouseOver = false;
-                return;
-            }
-
             _hoveredHudElements = 0;
             base.Update(gameTime);
 
@@ -215,7 +184,7 @@ namespace Client.Main.Controls.UI.Game
 
         public override void Draw(GameTime gameTime)
         {
-            if (IsDisabledOnMobile || Status != GameControlStatus.Ready || !Visible)
+            if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
             var sb = GraphicsManager.Instance.Sprite;
@@ -252,6 +221,16 @@ namespace Client.Main.Controls.UI.Game
             finally
             {
                 textureScope?.Dispose();
+            }
+
+            using (new SpriteBatchScope(
+                   sb,
+                   SpriteSortMode.Deferred,
+                   BlendState.AlphaBlend,
+                   transform: UiScaler.SpriteTransform))
+            {
+                _hp.DrawLabel(gameTime);
+                _mp.DrawLabel(gameTime);
             }
         }
 
@@ -310,9 +289,6 @@ namespace Client.Main.Controls.UI.Game
 
             public override void Update(GameTime gameTime)
             {
-                if (IsDisabledOnMobile)
-                    return;
-
                 base.Update(gameTime);
 
                 if (!Visible || !Interactive || Scene == null)

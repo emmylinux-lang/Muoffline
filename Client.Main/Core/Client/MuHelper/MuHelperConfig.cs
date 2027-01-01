@@ -23,7 +23,7 @@ namespace Client.Main.Core.Client
     /// </code>
     /// Bytes and bits not listed are carried over unchanged, so a received blob is written back exactly.
     /// </summary>
-    public sealed class OpenMuHelperConfig
+    public sealed class MuHelperConfig
     {
         public const int Length = 257;
         public const int ExtraItemCount = 12;
@@ -53,14 +53,14 @@ namespace Client.Main.Core.Client
         public bool UseSelfDefense, AutoAcceptFriend, AutoAcceptGuild, FallbackBasicAttack;
         public readonly string[] ExtraItemNames = new string[ExtraItemCount];
 
-        public OpenMuHelperConfig()
+        public MuHelperConfig()
         {
             Array.Fill(ExtraItemNames, string.Empty);
         }
 
-        public static OpenMuHelperConfig Parse(ReadOnlySpan<byte> data)
+        public static MuHelperConfig Parse(ReadOnlySpan<byte> data)
         {
-            var c = new OpenMuHelperConfig();
+            var c = new MuHelperConfig();
             data[..Math.Min(data.Length, Length)].CopyTo(c._raw);
             ReadOnlySpan<byte> d = c._raw;
 
@@ -154,7 +154,7 @@ namespace Client.Main.Core.Client
             return d;
         }
 
-        public OpenMuHelperConfig Clone() => Parse(ToBytes());
+        public MuHelperConfig Clone() => Parse(ToBytes());
 
         private static bool Bit(byte value, int bit) => (value & (1 << bit)) != 0;
         private static int Word(ReadOnlySpan<byte> d, int offset) => d[offset] | d[offset + 1] << 8;

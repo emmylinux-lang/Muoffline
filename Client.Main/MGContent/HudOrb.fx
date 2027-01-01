@@ -1,7 +1,8 @@
 // HudOrb.fx - liquid resource orb of the Modern HUD (health / mana), drawn with SpriteBatch.
 // Pixel shader only: SpriteBatch keeps its own vertex shader. The sprite's texture is a tileable grayscale
 // noise (Interface/Ornate/Hud/liquid), drawn with a wrapping sampler over the orb's square.
-// fp16-safe for iOS/OpenGL ES (precomputed bubble X positions avoid large sin()*43758 multipliers).
+// - WindowsDX (SM4): Texture2D/SamplerState + ps_4_0_level_9_3
+// - DesktopGL/OpenGL: sampler + tex2D + ps_3_0
 
 float Fill;          // 0..1 liquid level
 float Trail;         // 0..1 level of recently lost resource (drawn pale above the liquid while it drains)
@@ -21,10 +22,13 @@ sampler NoiseSampler : register(s0);
 #define SAMPLE_NOISE(uv) tex2D(NoiseSampler, uv).r
 #endif
 
-float Bubble(float2 d, float baseX, float speed, float phaseOffset, float size, float below)
+float Bubble(float2 d, float seed, float below)
 {
-    float y = 0.95 - frac(Time * speed + phaseOffset) * 1.9;
-    float2 p = float2(baseX + sin(Time * 2.3 + phaseOffset * 10.8) * 0.035, y);
+    float x = frac(sin(seed * 12.9898) * 43758.5453) * 1.1 - 0.55;
+    float speed = 0.10 + frac(seed * 0.618) * 0.08;
+    float y = 0.95 - frac(Time * speed + seed * 0.37) * 1.9;
+    float2 p = float2(x + sin(Time * 2.3 + seed * 4.0) * 0.035, y);
+    float size = 0.022 + frac(seed * 0.31) * 0.02;
     float ring = smoothstep(size, size * 0.55, length(d - p));
     return ring * saturate(below * 30.0);
 }
@@ -33,7 +37,7 @@ float4 ShadeOrb(float2 uv, float4 tint)
 {
     float2 d = uv * 2.0 - 1.0;            // -1..1, y grows downward
     float r = length(d);
-    float coverage = saturate((1.0 - r) / max(EdgeSoftness, 0.004));
+    float coverage = saturate((1.0 - r) / EdgeSoftness);
 
     // Liquid surface with two travelling waves; calm when the orb is full or empty.
     float calm = saturate(Fill * (1.0 - Fill) * 8.0);
@@ -51,11 +55,7 @@ float4 ShadeOrb(float2 uv, float4 tint)
     liquid *= 0.65 + n * 0.7;
     liquid += BrightColor * 0.45 * exp(-max(below, 0.0) * 22.0);
 
-    float bubbles =
-        Bubble(d, -0.34, 0.114, 0.37, 0.028, below) +
-        Bubble(d,  0.19, 0.136, 0.74, 0.034, below) +
-        Bubble(d, -0.08, 0.152, 0.11, 0.024, below) +
-        Bubble(d,  0.37, 0.128, 0.48, 0.031, below);
+    float bubbles = Bubble(d, 1.0, below) + Bubble(d, 2.0, below) + Bubble(d, 3.0, below) + Bubble(d, 4.0, below);
     liquid += BrightColor * bubbles * 0.55;
 
     float inLiquid = smoothstep(-0.012, 0.012, below);
@@ -73,7 +73,7 @@ float4 ShadeOrb(float2 uv, float4 tint)
     col += BrightColor * 0.75 * exp(-abs(below) * 85.0) * partly;
 
     // Glass sphere: darker rim, soft top-left highlight, faint bottom reflection.
-    col *= 1.0 - pow(saturate(r), 4.0) * 0.6;
+    col *= 1.0 - pow(r, 4.0) * 0.6;
     float2 h = (d - float2(-0.30, -0.50)) * float2(1.0, 1.75);
     col += 0.38 * smoothstep(0.45, 0.0, length(h));
     float2 b = (d - float2(0.0, 0.78)) * float2(0.9, 3.0);

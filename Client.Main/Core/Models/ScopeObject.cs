@@ -34,7 +34,6 @@ namespace Client.Main.Core.Models
         /// Gets the original raw identifier of the scope object as received from the server.
         /// </summary>
         public ushort RawId { get; set; } // Original Raw ID from server (unmasked)
-        public ushort MapId { get; set; }
 
         /// <summary>
         /// Gets or sets the X-coordinate of the object's position on the map.
@@ -50,6 +49,19 @@ namespace Client.Main.Core.Models
         /// Gets the type of the scope object. Must be implemented by derived classes.
         /// </summary>
         public abstract ScopeObjectType ObjectType { get; }
+
+        /// <summary>
+        /// Gets or sets the map on which this entry was received. Scope packets do not carry
+        /// a scene object reference, so the manager stamps them with CharacterState.MapId.
+        /// Consumers must ignore entries from another map during and after a warp.
+        /// </summary>
+        public ushort MapId { get; set; } = ushort.MaxValue;
+
+        /// <summary>
+        /// Monotonic world-transition generation assigned by ScopeManager. It is primarily
+        /// diagnostic and prevents pooled entries from being mistaken for an older world.
+        /// </summary>
+        public long WorldGeneration { get; set; }
 
         /// <summary>
         /// Gets or sets the timestamp of the last update received for this scope object.
@@ -78,7 +90,7 @@ namespace Client.Main.Core.Models
         /// <inheritdoc />
         public override string ToString()
         {
-            return $"ID: {Id:X4} (Raw: {RawId:X4}) ({ObjectType}) at [{PositionX},{PositionY}]";
+            return $"ID: {Id:X4} (Raw: {RawId:X4}) ({ObjectType}) Map:{MapId} Gen:{WorldGeneration} at [{PositionX},{PositionY}]";
         }
     }
 
@@ -92,8 +104,6 @@ namespace Client.Main.Core.Models
         public string Name { get; set; }
         public CharacterClassNumber Class { get; set; } // Player's character class.
         public ReadOnlyMemory<byte> AppearanceData { get; set; }
-        public uint GuildId { get; set; }
-        public byte GuildRole { get; set; }
 
         public override ScopeObjectType ObjectType => ScopeObjectType.Player;
 
@@ -119,8 +129,6 @@ namespace Client.Main.Core.Models
             Name = name;
             Class = cls;
             AppearanceData = appearanceData;
-            GuildId = 0;
-            GuildRole = 0;
             LastUpdate = DateTime.UtcNow;
         }
 
@@ -147,6 +155,8 @@ namespace Client.Main.Core.Models
         /// </summary>
         public ushort TypeNumber { get; set; }
         public byte Direction { get; set; }
+        /// <summary>Received through the summoned-monster viewport packet (0x1F).</summary>
+        public bool IsSummoned { get; set; }
 
         /// <inheritdoc />
         public override ScopeObjectType ObjectType => ScopeObjectType.Npc; // Could differentiate based on TypeNumber range if needed (e.g., for monsters vs NPCs)
@@ -179,6 +189,7 @@ namespace Client.Main.Core.Models
             TypeNumber = typeNumber;
             Name = name;
             Direction = 0;
+            IsSummoned = false;
             LastUpdate = DateTime.UtcNow;
         }
 

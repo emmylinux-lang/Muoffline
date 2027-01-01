@@ -1,5 +1,7 @@
 ﻿using Client.Main.Controls;
+using Client.Main.Controllers;
 using Client.Main.Core.Utilities;
+using Client.Main.Objects.Worlds.LandOfTrials;
 using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
@@ -12,9 +14,50 @@ namespace Client.Main.Worlds
     [WorldInfo(31, "Land of Trials")]
     public class LandOfTrialsWorld : WalkableWorldControl
     {
+        private LandOfTrialsMistSystem _mistSystem;
+        private double _ambientElapsedSeconds;
+
         public LandOfTrialsWorld() : base(worldIndex: 32) // LAND OF TRIALS
         {
 
+        }
+
+        public override async Task Load()
+        {
+            _mistSystem = new LandOfTrialsMistSystem(this);
+            Objects.Add(_mistSystem);
+
+            await base.Load();
+        }
+
+        protected override void CreateMapTileObjects()
+        {
+            var landOfTrialsDefault = typeof(LandOfTrialsObject);
+            for (int i = 0; i < MapTileObjects.Length; i++)
+                MapTileObjects[i] = landOfTrialsDefault;
+        }
+
+        public override void Update(GameTime time)
+        {
+            base.Update(time);
+            _ambientElapsedSeconds += time.ElapsedGameTime.TotalSeconds;
+            if (_ambientElapsedSeconds >= 300.0)
+            {
+                _ambientElapsedSeconds = 0;
+                SoundController.Instance.PlayBuffer("Sound/w31/aW31.wav");
+            }
+        }
+
+        public override void Dispose()
+        {
+            if (_mistSystem != null)
+            {
+                Objects.Remove(_mistSystem);
+                _mistSystem.Dispose();
+                _mistSystem = null;
+            }
+
+            base.Dispose();
         }
 
         public override void AfterLoad()

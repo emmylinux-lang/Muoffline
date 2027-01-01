@@ -1,5 +1,3 @@
-using System.Threading;
-using System.Threading.Tasks;
 using Client.Data.Texture;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -7,33 +5,20 @@ namespace Client.Main.Content
 {
     public class ClientTexture
     {
-        public TextureData Info { get; set; }
+        // The CPU and GPU tasks belong to the same cache entry and expire with it.
+        internal Task<TextureData> LoadTask;
+        internal Task UploadTask;
+        internal bool Remastered;
+        internal long RetryAfterMs;
+
+        private volatile TextureData _info;
+        public TextureData Info { get => _info; set => _info = value; }
+        // Temporary upload data; retain only the compact source after GPU creation.
+        internal byte[] PreparedRgba;
         public TextureScript Script { get; set; }
-        public Texture2D Texture { get; set; }
-        public byte[] DecompressedData { get; set; }
-        public bool LoadFailed { get; set; }
+        private volatile Texture2D _texture;
+        public Texture2D Texture { get => _texture; set => _texture = value; }
         public DateTime LastAccessUtc { get; set; } = DateTime.UtcNow;
-
-        // 0 = idle, 1 = background decompression running, 2 = completed
-        internal int DecompressState;
-        // 0 = not queued for main-thread upload, 1 = queued
-        internal int UploadQueued;
-        private TaskCompletionSource<Texture2D> _uploadTcs;
-
-        internal TaskCompletionSource<Texture2D> GetOrCreateUploadTcs()
-        {
-            var existing = Volatile.Read(ref _uploadTcs);
-            if (existing != null)
-                return existing;
-
-            var created = new TaskCompletionSource<Texture2D>(TaskCreationOptions.RunContinuationsAsynchronously);
-            return Interlocked.CompareExchange(ref _uploadTcs, created, null) ?? created;
-        }
-
-        internal void CompleteUpload(Texture2D texture)
-        {
-            var tcs = Interlocked.Exchange(ref _uploadTcs, null);
-            tcs?.TrySetResult(texture);
-        }
+        public int LastAccessFrame;
     }
 }

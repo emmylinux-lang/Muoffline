@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using Client.Data.BMD;
+using Client.Main.Data;
 using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Core.Utilities
@@ -31,52 +32,14 @@ namespace Client.Main.Core.Utilities
         }
 
         /// <summary>
-        /// Loads skill.bmd (or skill_eng.bmd fallback) from DataPath and builds the definition table.
+        /// Loads skill_eng.bmd from an embedded resource and builds the definition table.
         /// </summary>
         private static async Task<Dictionary<int, SkillBMD>> InitializeSkillData()
         {
-            string[] candidates =
-            {
-                Path.Combine(Constants.DataPath, "Local", "skill.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "Skill.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "Eng", "skill_eng.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "Eng", "Skill_eng.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "Eng", "skill.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "skill_eng.bmd"),
-                Path.Combine(Constants.DataPath, "Local", "Skill_eng.bmd")
-            };
-
-            string? resolvedPath = null;
-            for (int i = 0; i < candidates.Length; i++)
-            {
-                if (File.Exists(candidates[i]))
-                {
-                    resolvedPath = candidates[i];
-                    break;
-                }
-            }
-
-            if (resolvedPath == null)
-            {
-                string localDir = Path.Combine(Constants.DataPath, "Local");
-                if (Directory.Exists(localDir))
-                {
-                    resolvedPath = Directory.EnumerateFiles(localDir, "*skill*.bmd", SearchOption.AllDirectories).FirstOrDefault();
-                }
-            }
-
             var reader = new SkillBMDReader();
-            if (resolvedPath == null)
-            {
-                _logger?.LogWarning("Skill BMD file not found under {DataPath}/Local; falling back to embedded S6 skill_eng.bmd.", Constants.DataPath);
-                using var stream = global::Client.Main.Data.EmbeddedS6Data.Open("skill_eng.bmd");
-                var fallbackSkills = await reader.Load(stream);
-                _logger?.LogInformation("Loaded {Count} skills from embedded S6 skill_eng.bmd", fallbackSkills.Count);
-                return fallbackSkills;
-            }
-
-            var skills = await reader.Load(resolvedPath);
-            _logger?.LogInformation("Loaded {Count} skills from {Path}", skills.Count, resolvedPath);
+            using var stream = EmbeddedS6Data.Open("skill_eng.bmd");
+            var skills = await reader.Load(stream);
+            _logger?.LogInformation($"Loaded {skills.Count} skills from skill_eng.bmd");
             return skills;
         }
 
@@ -95,7 +58,14 @@ namespace Client.Main.Core.Utilities
         /// Gets skill name by skill ID.
         /// </summary>
         public static string GetSkillName(int skillId) =>
-            GetSkillDefinition(skillId)?.Name ?? $"Unknown Skill {skillId}";
+            skillId switch
+            {
+                120 => "Follow",
+                121 => "Auto-attack",
+                122 => "Attack with Character",
+                123 => "Attack Target",
+                _ => GetSkillDefinition(skillId)?.Name ?? $"Unknown Skill {skillId}"
+            };
 
         /// <summary>
         /// Gets skill type (AREA/TARGET/SELF) by skill ID.
@@ -107,8 +77,18 @@ namespace Client.Main.Core.Utilities
         /// Gets animation ID for skill by skill ID.
         /// Returns -1 if no specific animation.
         /// </summary>
-        public static int GetSkillAnimation(int skillId) =>
-            SkillDefinitions.GetSkillAnimation(skillId);
+        public static int GetSkillAnimation(int skillId)
+        {
+            for (int depth = 0; depth < 4; depth++)
+            {
+                int animation = SkillDefinitions.GetSkillAnimation(skillId);
+                if (animation >= 0 || (uint)skillId > ushort.MaxValue ||
+                    !TryGetMasterSkillReplacement((ushort)skillId, out ushort replaced))
+                    return animation;
+                skillId = replaced;
+            }
+            return -1;
+        }
 
         /// <summary>
         /// Checks if skill is area type.
@@ -162,25 +142,6 @@ namespace Client.Main.Core.Utilities
         /// </summary>
         public static ushort GetRequiredLevel(int skillId) =>
             GetSkillDefinition(skillId)?.RequiredLevel ?? 0;
-
-        /// <summary>
-        /// Gets skill use type (normal, master, brand, master active) from skill.bmd.
-        /// </summary>
-        public static byte GetSkillUseType(int skillId) =>
-            GetSkillDefinition(skillId)?.SkillUseType ?? 0;
-
-        /// <summary>
-        /// True when skill definitions have been loaded from skill.bmd.
-        /// </summary>
-        public static bool IsLoaded => _skillDefinitions.Count > 0;
-
-        /// <summary>
-        /// Replaces loaded skill definitions (used by automated tests without proprietary BMD files).
-        /// </summary>
-        public static void SetSkillDefinitions(Dictionary<int, SkillBMD> definitions)
-        {
-            _skillDefinitions = definitions ?? [];
-        }
 
         #endregion
     }

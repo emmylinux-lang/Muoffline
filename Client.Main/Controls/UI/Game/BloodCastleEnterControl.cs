@@ -7,6 +7,7 @@ using Client.Main.Core.Utilities;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Helpers;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
@@ -38,38 +39,38 @@ namespace Client.Main.Controls.UI.Game
 
         private static class Theme
         {
-            public static readonly Color BgDarkest = new(8, 10, 14, 252);
-            public static readonly Color BgDark = new(16, 20, 26, 250);
-            public static readonly Color BgMid = new(24, 30, 38, 248);
-            public static readonly Color BgLight = new(35, 42, 52, 245);
-            public static readonly Color BgLighter = new(48, 56, 68, 240);
+            public static Color BgDarkest => ModernHudTheme.BgDarkest;
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BgMid => ModernHudTheme.BgMid;
+            public static Color BgLight => ModernHudTheme.BgLight;
+            public static Color BgLighter => ModernHudTheme.BgLighter;
 
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color AccentBright = new(255, 215, 120);
-            public static readonly Color AccentDim = new(140, 115, 55);
-            public static readonly Color AccentGlow = new(255, 200, 80, 40);
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color AccentBright => ModernHudTheme.AccentBright;
+            public static Color AccentDim => ModernHudTheme.AccentDim;
+            public static Color AccentGlow => ModernHudTheme.AccentGlow;
 
-            public static readonly Color Secondary = new(90, 140, 200);
-            public static readonly Color SecondaryBright = new(130, 180, 240);
-            public static readonly Color SecondaryDim = new(50, 80, 120);
+            public static Color Secondary => ModernHudTheme.Secondary;
+            public static Color SecondaryBright => ModernHudTheme.SecondaryBright;
+            public static Color SecondaryDim => ModernHudTheme.SecondaryDim;
 
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color BorderHighlight = new(100, 110, 130, 120);
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color BorderHighlight => ModernHudTheme.BorderHighlight;
 
-            public static readonly Color SlotBg = new(12, 15, 20, 240);
-            public static readonly Color SlotBorder = new(45, 52, 65, 180);
-            public static readonly Color SlotHover = new(70, 85, 110, 150);
-            public static readonly Color SlotSelected = new(212, 175, 85, 100);
+            public static Color SlotBg => ModernHudTheme.SlotBg;
+            public static Color SlotBorder => ModernHudTheme.SlotBorder;
+            public static Color SlotHover => ModernHudTheme.SlotHover;
+            public static Color SlotSelected => ModernHudTheme.SlotSelected;
 
-            public static readonly Color TextWhite = new(240, 240, 245);
-            public static readonly Color TextGold = new(255, 220, 130);
-            public static readonly Color TextGray = new(160, 165, 175);
-            public static readonly Color TextDark = new(100, 105, 115);
+            public static Color TextWhite => ModernHudTheme.TextWhite;
+            public static Color TextGold => ModernHudTheme.TextGold;
+            public static Color TextGray => ModernHudTheme.TextGray;
+            public static Color TextDark => ModernHudTheme.TextDark;
 
-            public static readonly Color Success = new(80, 200, 120);
-            public static readonly Color Warning = new(240, 180, 60);
-            public static readonly Color Danger = new(220, 80, 80);
+            public static Color Success => ModernHudTheme.Success;
+            public static Color Warning => ModernHudTheme.Warning;
+            public static Color Danger => ModernHudTheme.Danger;
         }
 
         // Normal level ranges (for most classes)
@@ -208,7 +209,7 @@ namespace Client.Main.Controls.UI.Game
         public override void Dispose()
         {
             base.Dispose();
-            _staticSurface?.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
             _staticSurface = null;
 
             if (_characterState != null)
@@ -275,15 +276,15 @@ namespace Client.Main.Controls.UI.Game
             var gd = GraphicsManager.Instance?.GraphicsDevice;
             if (gd == null) return;
 
-            _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(gd, ControlSize.X, ControlSize.Y, false, SurfaceFormat.Color, DepthFormat.None);
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
+            _staticSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(gd, ControlSize.X, ControlSize.Y);
 
             var prev = gd.GetRenderTargets();
             gd.SetRenderTarget(_staticSurface);
             gd.Clear(Color.Transparent);
 
             var sb = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend))
+            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp))
             {
                 DrawStaticElements(sb);
             }
@@ -603,19 +604,12 @@ namespace Client.Main.Controls.UI.Game
                 return;
             }
 
-            if (!_hasMatchingTicket)
-            {
-                string msg = _hasAnyTicket
-                    ? $"Blood Castle {_expectedTicketLevel} Invisibility Cloak required."
-                    : "Invisibility Cloak required to enter.";
-                RequestDialog.ShowInfo(msg);
-                return;
-            }
-
+            // Like the original (SendBloodCastleEnterRequest(level, 0xFF)) the server finds a suitable
+            // cloak itself when no slot is given and answers with the reason when entering fails.
             var svc = MuGame.Network?.GetCharacterService();
             if (svc != null)
             {
-                _ = svc.SendBloodCastleEnterRequestAsync((byte)(_activeIndex + 1), _matchingTicketSlot);
+                _ = svc.SendBloodCastleEnterRequestAsync((byte)(_activeIndex + 1), _hasMatchingTicket ? _matchingTicketSlot : (byte)0xFF);
             }
 
             CloseWindow();
@@ -675,10 +669,9 @@ namespace Client.Main.Controls.UI.Game
 
         private bool IsSpecialClass(CharacterClassNumber characterClass)
         {
-            // Dark Lord, Dark (Dark Wizard), Rage Fighter use special level ranges
-            // Based on SourceMain5.2 logic: CLASS_DARK, CLASS_DARK_LORD, CLASS_RAGEFIGHTER
-            int baseClass = (int)characterClass >> 3;
-            return baseClass == 2 || baseClass == 3 || baseClass == 6; // Dark Wizard=1, Dark Lord=3, Rage Fighter=6
+            // OpenMU stores the base class in bits 2–4.
+            int baseClass = ((int)characterClass >> 2) & 7;
+            return baseClass is 3 or 4 or 6;
         }
 
         private void RefreshTicketStatus()
@@ -698,16 +691,14 @@ namespace Client.Main.Controls.UI.Game
                 }
 
                 var data = item.Value;
-                if (data == null || data.Length < 6)
+                if (data == null || data.Length == 0)
                 {
                     continue;
                 }
 
-                byte group = ItemDatabase.GetItemGroup(data);
-                short id = data[0];
-
-                // Invisibility Cloak / Blood Castle Ticket (group 13, id 18)
-                if (group != 13 || id != 18)
+                // Invisibility Cloak / Blood Castle Ticket (13,18). The definition lookup understands the
+                // Season 6 extended item format, whose items can be shorter than 6 bytes.
+                if (ItemDatabase.GetItemDefinition(data) is not { Group: 13, Id: 18 })
                 {
                     continue;
                 }

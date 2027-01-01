@@ -1,6 +1,6 @@
 using Client.Main.Controls;
-using Client.Main.Core.Utilities;
 using Client.Main.Objects.Worlds.Icarus;
+using Client.Main.Core.Utilities;
 using Microsoft.Xna.Framework;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -10,7 +10,8 @@ namespace Client.Main.Worlds
     [WorldInfo(10, "Icarus")]
     public class IcarusWorld : WalkableWorldControl
     {
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        // Gameplay colour grade / atmosphere (World Glow, height fog).
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 0.900f, 1.000f);
             glow.Saturation = 1.05f;
@@ -20,14 +21,18 @@ namespace Client.Main.Worlds
         }
 
         private static readonly Color CLEAR_COLOR = new Color(3f / 256f, 25f / 256f, 44f / 256f, 1f);
-        // private CloudLightEffect _cloudLight;
-        // private JointThunderEffect _jointThunder;
-        private SkyCloudSystem _skyCloudSystem;
+
+        public override Color SceneClearColor => CLEAR_COLOR;
+        private IcarusCloudLayer _cloudLayer;
+        private IcarusStormSystem _stormSystem;
+        private IcarusAmbientManager _ambientManager;
 
         public IcarusWorld() : base(worldIndex: 11)
         {
-            Terrain.AmbientLight = 0f;
             EnableShadows = false;
+            // SourceMain5.2 RequestTerrainLight returns only the terrain light map, without the port's default
+            // 0.25 ambient; with it the whole map (and its additive "_R" walls) was much brighter than the original.
+            Terrain.AmbientLight = 0f;
             // Intentionally load only specified terrain tile textures for Icarus.
             Terrain.TextureMappingFiles = new Dictionary<int, string>
             {
@@ -40,13 +45,15 @@ namespace Client.Main.Worlds
 
         public override async Task Load()
         {
-            // Objects.Add(_cloudLight = new CloudLightEffect());
-            // Objects.Add(_jointThunder = new JointThunderEffect());
-            
-            // Create sky-wide cloud system instead of individual objects
-            _skyCloudSystem = new SkyCloudSystem();
-            Objects.Add(_skyCloudSystem);
-            
+            // One fixed, batched cloud shell replaces the previous 2000-4000 particle
+            // implementation. It stays visible independently from lightning flashes.
+            _cloudLayer = new IcarusCloudLayer();
+            Objects.Add(_cloudLayer);
+
+            _stormSystem = new IcarusStormSystem();
+            Objects.Add(_stormSystem);
+            _ambientManager = new IcarusAmbientManager(this);
+
             await base.Load();
         }
 
@@ -74,23 +81,25 @@ namespace Client.Main.Worlds
             base.AfterLoad();
         }
 
+        public override void Update(GameTime time)
+        {
+            base.Update(time);
+            _ambientManager?.Update(time);
+        }
+
+        public override void Dispose()
+        {
+            _ambientManager?.Clear();
+            _ambientManager = null;
+        }
+
         protected override void CreateMapTileObjects()
         {
             base.CreateMapTileObjects();
 
-            // Remove cloud objects from tiles - now handled by sky system
+            // Keep Object01-Object06 on the normal map-object path. They remain useful
+            // as stable anchors for local lightning, but no longer carry the base sky.
             MapTileObjects[10] = typeof(WallObject);
-        }
-
-        public override void Update(GameTime time)
-        {
-            base.Update(time);
-
-            if (World is WalkableWorldControl walkableWorld)
-            {
-                // _cloudLight.Position = walkableWorld.Walker.Position;
-                // _jointThunder.Position = walkableWorld.Walker.Position;
-            }
         }
 
         public override void Draw(GameTime time)
@@ -100,3 +109,4 @@ namespace Client.Main.Worlds
         }
     }
 }
+

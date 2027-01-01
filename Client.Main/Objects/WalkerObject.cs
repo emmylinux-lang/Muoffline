@@ -2,7 +2,6 @@ using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
 using Client.Main.Graphics;
-using Client.Main.Helpers;
 using Client.Main.Models;
 using Client.Main.Objects.Monsters;
 using Client.Main.Objects.Player;
@@ -11,67 +10,84 @@ using Microsoft.Xna.Framework.Input;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Client.Main.Objects
 {
     public abstract class WalkerObject : ModelObject
     {
-        internal static double LastPathSendScheduleMs => 0;
-        internal static double LastPathQueueMs => 0;
-        internal static int LastPathLength => 0;
-        internal static double LastPathFacingMs => 0;
-        internal static double LastPathBuildDirectionsMs => 0;
-        internal static double LastPathApplyMs => 0;
         protected override bool RequiresPerFrameAnimation => true;
-
-        public override float VisualScaleMultiplier =>
-            Client.Main.Controls.UI.Mobile.VirtualJoystickControl.IsSupportedPlatform
-                ? Client.Main.Controls.UI.Mobile.MobileHudMetrics.WalkerVisualScale
-                : 1f;
 
         // Fields: rotation and movement
         private Vector3 _targetAngle;
         private Direction _direction;
         private Vector2 _location;
+        private Vector3 _cachedTargetPosition;
+        private bool _targetPositionDirty = true;
+        private bool _pendingTerrainSnap;
         protected Queue<Vector2> _currentPath;   // FIFO – cheaper removal than List.RemoveAt(0)
+        private const int ServerWalkStepLimit = 15;
+        private List<Vector2> _remainingPath;
+        private int _nextSegmentOffset;
+        private bool _awaitingPath;
         private uint _moveRequestVersion;
-        private bool _isPathPending;
+        internal uint MoveRequestVersion => _moveRequestVersion;
+        private CancellationTokenSource _pathRequestCancellation;
 
-        // Camera control
-        private float _currentCameraDistance = Constants.DEFAULT_CAMERA_DISTANCE;
-        private float _targetCameraDistance = Constants.DEFAULT_CAMERA_DISTANCE;
-        private const float _minCameraDistance = 950f;
-        private const float _maxCameraDistance = 2450f;
-        private const float _zoomSpeed = Constants.ZOOM_SPEED;
-        private int _lastAppliedCameraZoomPercent = -1;
-        private int _previousScrollValue;
-        bool _mouseScroolToZoom = true;
-        public bool MouseScroolToZoom
-        {
-            get => _mouseScroolToZoom;
-            set => _mouseScroolToZoom = value;
-        }
+        public static int LastPathLength { get; private set; }
+        public static double LastPathApplyMs { get; private set; }
+        public static double LastPathQueueMs { get; private set; }
+        public static double LastPathFacingMs { get; private set; }
+        public static double LastPathBuildDirectionsMs { get; private set; }
+        public static double LastPathSendScheduleMs { get; private set; }
 
-        // Camera rotation
-        private float _cameraYaw = Constants.CAMERA_YAW;
-        private float _cameraPitch = Constants.CAMERA_PITCH;
-        private const float _rotationSensitivity = Constants.ROTATION_SENSITIVITY;
-        private bool _isRotating;
-        private bool _wasRotating;
+    private readonly MainPlayerCameraController _mainPlayerCameraController = new();
+    /// <summary>Showcase camera (inventory open in a safe zone), see <see cref="MainPlayerCameraController.Showcase"/>.</summary>
+    public bool CameraShowcase
+    {
+        get => _mainPlayerCameraController.Showcase;
+        set => _mainPlayerCameraController.Showcase = value;
+    }
 
-        // Default camera angles
-        private const float _defaultCameraDistance = Constants.DEFAULT_CAMERA_DISTANCE;
-        private static readonly float _defaultCameraPitch = Constants.DEFAULT_CAMERA_PITCH;
-        private static readonly float _defaultCameraYaw = Constants.DEFAULT_CAMERA_YAW;
+    public bool MouseScrollToZoom
+    {
+        get => _mainPlayerCameraController.MouseScrollToZoom;
+        set => _mainPlayerCameraController.MouseScrollToZoom = value;
+    }
 
-        // Rotation limits
-        private static readonly float _maxPitch = Constants.MAX_PITCH;
-        private static readonly float _minPitch = Constants.MIN_PITCH;
 
         private const float RotationSpeed = 10f;
+        private const float RotationEase = 14f;
+        // How far before a tile's centre a walker turns towards the next tile of its path (tiles are 100 wide).
+        private const float PathCornerRadius = 45f;
+        // How fast the walking direction may turn (rad/s): at walking speed this bends corners into ~40 unit arcs.
+        private const float PathTurnRate = 7.5f;
+        private Vector2 _walkDirection;
+
+        private static Vector2 TurnTowards(Vector2 from, Vector2 to, float maxAngle)
+        {
+            float a = MathF.Atan2(from.Y, from.X);
+            float b = MathF.Atan2(to.Y, to.X);
+            float diff = MathHelper.WrapAngle(b - a);
+            // A reversal (new order behind the walker) turns at once instead of circling.
+            if (MathF.Abs(diff) > MathHelper.PiOver2 + 0.3f)
+                return to;
+            float angle = a + MathHelper.Clamp(diff, -maxAngle, maxAngle);
+            return new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+        }
         private int _previousActionForSound = -1;
         private bool _serverControlledAnimation = false;
+        private const byte DebuffPoison = 55;
+        private const byte DebuffFreeze = 56;
+        private static readonly Color DebuffTintNone = Color.White;
+        private static readonly Color DebuffTintIce = new Color(150, 175, 220, 255);
+        private static readonly Color DebuffTintPoison = new Color(145, 205, 145, 255);
+        private Color _activeDebuffTint = DebuffTintNone;
+        private Color _temporaryDebuffTint = DebuffTintNone;
+        private double _temporaryDebuffTintUntilMs;
+        private double _nextDebuffTintCheckMs;
+        private const double DebuffTintCheckIntervalMs = 100d;
 
         // Properties
         public bool IsMainWalker => World is WalkableWorldControl walkableWorld && walkableWorld.Walker == this;
@@ -79,7 +95,13 @@ namespace Client.Main.Objects
         public Vector2 Location
         {
             get => _location;
-            set => OnLocationChanged(_location, value);
+            set
+            {
+                // An absolute position update (ObjectMoved) supersedes a queued walk.
+                if (_movementIntent || value != _location)
+                    CancelMovement();
+                OnLocationChanged(_location, value);
+            }
         }
 
         public float ExtraHeight { get; set; }
@@ -101,23 +123,115 @@ namespace Client.Main.Objects
         {
             get
             {
+                if (!_targetPositionDirty)
+                    return _cachedTargetPosition;
+
                 var x = Location.X * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
                 var y = Location.Y * Constants.TERRAIN_SCALE + 0.5f * Constants.TERRAIN_SCALE;
                 var z = World is null ? 0 : World.Terrain.RequestTerrainHeight(x, y);
-                return new Vector3(x, y, z);
+                _cachedTargetPosition = new Vector3(x, y, z);
+                _targetPositionDirty = false;
+                return _cachedTargetPosition;
             }
         }
 
         public Vector3 MoveTargetPosition { get; set; }
-        public float MoveSpeed { get; set; } = Constants.MOVE_SPEED * Constants.MOVE_SPEED_MULTIPLIER;
-        public bool IsMoving => !(_holdPosition && MoveTargetPosition != Vector3.Zero) &&
-                                Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
+
+        // A server relocation is not a walk onto a gate in the current world.
+        internal void SetServerLocation(Vector2 location, Direction direction)
+        {
+            CancelMovement();
+            _location = location;
+            Direction = direction;
+            SnapFacingToDirection();
+            InvalidateTerrainTarget();
+        }
+
+        /// <summary>
+        /// Invalidates the cached world-space target. The cache depends on the current
+        /// terrain and must not survive a world transition even when the tile coordinates
+        /// stay unchanged.
+        /// </summary>
+        internal void InvalidateTerrainTarget()
+        {
+            _targetPositionDirty = true;
+            _pendingTerrainSnap = true;
+        }
+
+        /// <summary>
+        /// Snaps the walker to the current world's terrain immediately. Teleports and map
+        /// changes must not use the interpolation path because the previous world's Z value
+        /// can otherwise remain visible until the first movement update.
+        /// </summary>
+        internal void SnapToTerrainHeight(bool updateCamera = true)
+        {
+            if (World == null)
+            {
+                _targetPositionDirty = true;
+                _pendingTerrainSnap = true;
+                return;
+            }
+
+            // Preview/cinematic worlds place walkers directly in world space. Applying the
+            // tile-based terrain position there moves actors (for example character selection)
+            // away from their authored display position on the first update.
+            if (World is not WalkableWorldControl walkableWorld)
+            {
+                _pendingTerrainSnap = false;
+                return;
+            }
+
+            if (walkableWorld.Terrain?.Status != GameControlStatus.Ready)
+            {
+                _targetPositionDirty = true;
+                _pendingTerrainSnap = true;
+                return;
+            }
+
+            _targetPositionDirty = true;
+            _pendingTerrainSnap = false;
+            Vector3 terrainTarget = TargetPosition;
+            float heightOffset = ExtraHeight + walkableWorld.ExtraHeight;
+
+            MoveTargetPosition = terrainTarget;
+            _walkDirection = Vector2.Zero;
+            Position = new Vector3(terrainTarget.X, terrainTarget.Y, terrainTarget.Z + heightOffset);
+
+            if (updateCamera && IsMainWalker)
+                _mainPlayerCameraController.Apply(MoveTargetPosition);
+        }
+
+        public float MoveSpeed { get; set; } = Constants.MOVE_SPEED;
+        public bool IsMoving => Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.0001f;
+
+        protected internal override bool AnimateEveryFrame => IsMainWalker || base.AnimateEveryFrame;
+
+        internal int ResolvePoseStride(Camera camera, bool crowded)
+        {
+            if (IsMainWalker || IsMouseHover || IsOneShotPlaying)
+                return 1;
+
+            // Focus distance protects characters next to the hero, even when the
+            // camera is zoomed out. Keep large silhouettes smooth when zoomed in.
+            var offset = WorldPosition.Translation - camera.Target;
+            float distanceSq = offset.X * offset.X + offset.Y * offset.Y;
+            float tileSq = Constants.TERRAIN_SCALE * Constants.TERRAIN_SCALE;
+            float nearTiles = crowded ? 3f : 5f;
+            if (distanceSq <= nearTiles * nearTiles * tileSq ||
+                !IsSmallOnScreen(camera, (crowded ? 185f : 140f) + (AnimationUpdateStride > 1 ? 15f : 0f)))
+                return 1;
+
+            if (distanceSq > 14f * 14f * tileSq) return 6;
+            return distanceSq > 8f * 8f * tileSq ? 4 : 2;
+        }
         public new ushort NetworkId { get; set; }
+        internal Client.Main.Core.Models.ScopeObject ScopeEntry { get; set; }
 
         public ushort idanim = 0;
 
         // Public Methods
         protected readonly AnimationController _animationController;
+        private double _lastAnimControllerTotalSeconds; // TotalGameTime at last AnimationController update
 
         public bool IsOneShotPlaying => _animationController?.IsOneShotPlaying ?? false;
 
@@ -146,28 +260,20 @@ namespace Client.Main.Objects
         public new virtual async Task Load()
         {
             MoveTargetPosition = Vector3.Zero;
-            _previousScrollValue = MuGame.Instance.Mouse.ScrollWheelValue;
-            _cameraYaw = _defaultCameraYaw;
-            _cameraPitch = _defaultCameraPitch;
+            _walkDirection = Vector2.Zero;
+            _targetPositionDirty = true;
+            _mainPlayerCameraController.Initialize();
 
             await base.Load();
         }
 
         public void Reset()
         {
-            _isPathPending = false;
-            _moveRequestVersion++;
-            _currentPath = null;
+            CancelMovement();
             MoveTargetPosition = Vector3.Zero;
-            _movementIntent = false;
-            _holdPosition = false;
-            _isJoystickControlled = false;
-            _lastRawStickMagnitude = 0f;
-            ActiveMoveSpeedMultiplier = 1f;
-            _cameraFollowInitialized = false;
             _walkDirection = Vector2.Zero;
-            _smoothedCameraHeight = float.NaN;
-            _cameraHeightFrame = int.MinValue;
+            _targetPositionDirty = true;
+            _nextDebuffTintCheckMs = 0d;
 
             // Reset animation state to clear any stuck death animations
             _animationController?.Reset();
@@ -182,336 +288,31 @@ namespace Client.Main.Objects
         /// </summary>
         public void StopMovement()
         {
-            _isPathPending = false;
-            _moveRequestVersion++;
-            _currentPath?.Clear();
-            _currentPath = null;
-            _movementIntent = false;
-            _isJoystickControlled = false;
-            _walkDirection = Vector2.Zero;
-            _lastRawStickMagnitude = 0f;
-            ActiveMoveSpeedMultiplier = 1f;
+            CancelMovement();
 
-            // Freeze the object at its current rendered XY position on raw terrain Z
-            // and hold position so IsMoving/UpdateMoveTargetPosition never pull it back to tile center.
-            float terrainZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? Position.Z;
-            MoveTargetPosition = new Vector3(Position.X, Position.Y, terrainZ);
-            _holdPosition = true;
+            // Both movement targets must agree, even when stopped between tile centres.
+            float heightOffset = ExtraHeight + (World is WalkableWorldControl world ? world.ExtraHeight : 0f);
+            MoveTargetPosition = Position - Vector3.UnitZ * heightOffset;
+            _cachedTargetPosition = MoveTargetPosition;
+            _targetPositionDirty = false;
+            _walkDirection = Vector2.Zero;
 
             // Update the logical tile position without invoking OnLocationChanged
             _location = new Vector2(
-                Math.Clamp((int)(Position.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1),
-                Math.Clamp((int)(Position.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1));
+                (int)(Position.X / Constants.TERRAIN_SCALE),
+                (int)(Position.Y / Constants.TERRAIN_SCALE));
 
             // Align target angle with current rotation to prevent snapping
             _targetAngle = Angle;
-        }
-
-        private const float JoystickEntityBlockRadius = 52f;
-        private const float MaxCollisionSubStep = 25f; // 0.25 tile max per collision check
-        private const int MaxCollisionSubSteps = 16;
-        private const float CameraFollowSharpness = 32f;
-        private const float CameraSnapDistance = 300f;
-        private const float HeightLerpSharpness = 25f;
-        private const float HeightFollowRate = 16f;
-        private const float HeightSnapDistance = 250f;
-        private const float PathCornerRadius = 45f;
-        private const float PathTurnRate = 7.5f;
-        private Vector2 _walkDirection;
-        private Vector3 _smoothedCameraTarget;
-        private bool _cameraFollowInitialized;
-        private float _smoothedCameraHeight = float.NaN;
-        private float _cameraHeightFrom;
-        private int _cameraHeightFrame = int.MinValue;
-        private float _lastRawStickMagnitude;
-
-        private static Vector2 TurnTowards(Vector2 from, Vector2 to, float maxAngle)
-        {
-            float a = MathF.Atan2(from.Y, from.X);
-            float b = MathF.Atan2(to.Y, to.X);
-            float diff = MathHelper.WrapAngle(b - a);
-            // A reversal (new order behind the walker) turns at once instead of circling.
-            if (MathF.Abs(diff) > MathHelper.PiOver2 + 0.3f)
-                return to;
-            float angle = a + MathHelper.Clamp(diff, -maxAngle, maxAngle);
-            return new Vector2(MathF.Cos(angle), MathF.Sin(angle));
-        }
-
-        private float SmoothCameraHeight(float height)
-        {
-            if (!Constants.SMOOTH_CAMERA_HEIGHT || float.IsNaN(_smoothedCameraHeight) || MathF.Abs(height - _smoothedCameraHeight) > HeightSnapDistance)
-            {
-                _smoothedCameraHeight = _cameraHeightFrom = height;
-                _cameraHeightFrame = MuGame.FrameIndex;
-                return height;
-            }
-
-            if (_cameraHeightFrame != MuGame.FrameIndex)
-            {
-                _cameraHeightFrame = MuGame.FrameIndex;
-                _cameraHeightFrom = _smoothedCameraHeight;
-            }
-
-            float deltaTime = (float)(MuGame.Instance?.GameTime?.ElapsedGameTime.TotalSeconds ?? 0.016);
-            _smoothedCameraHeight = MathHelper.Lerp(_cameraHeightFrom, height, 1f - MathF.Exp(-HeightFollowRate * deltaTime));
-            return _smoothedCameraHeight;
-        }
-        private static readonly float[] SlideDeflectionAnglesRad =
-        {
-            MathHelper.ToRadians(30f),
-            MathHelper.ToRadians(-30f),
-            MathHelper.ToRadians(60f),
-            MathHelper.ToRadians(-60f),
-            MathHelper.ToRadians(90f),
-            MathHelper.ToRadians(-90f)
-        };
-
-        public float ActiveMoveSpeedMultiplier { get; protected set; } = 1f;
-
-        /// <summary>
-        /// Moves the walker continuously along a world-space XY direction with obstacle/entity avoidance and wall sliding.
-        /// Joystick is binary (direction-only): <paramref name="magnitude"/> is recorded solely for diagnostic logging
-        /// and never scales movement speed. Straight and diagonal movement share the exact same Euclidean speed.
-        /// Cancels any active tap-to-move pathfinding to prevent rubber-banding.
-        /// </summary>
-        public void MoveWithDirection(Vector2 worldDirection, float magnitude, GameTime gameTime, WorldControl world)
-        {
-            if (world == null || !this.IsAlive())
-                return;
-
-            if (IsMainWalker && MuGame.Network?.GetCharacterState()?.IsTeleporting == true)
-                return;
-
-            float dirLenSq = worldDirection.LengthSquared();
-            if (dirLenSq <= 0.0001f || magnitude <= 0f)
-            {
-                EndJoystickMovement();
-                return;
-            }
-
-            Vector2 dir = worldDirection / MathF.Sqrt(dirLenSq);
-            _lastRawStickMagnitude = Math.Clamp(magnitude, 0f, 1f);
-
-            // Cancel any pending/queued tap-to-move pathfinding so joystick never fights old clicks.
-            _isPathPending = false;
-            _moveRequestVersion++;
-            if (_currentPath != null && _currentPath.Count > 0)
-                _currentPath.Clear();
-            _currentPath = null;
-            _holdPosition = false;
-
-            float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
-
-            // Direction-only joystick: never scale speed by stick deflection.
-            _isJoystickControlled = true;
-            _walkDirection = Vector2.Zero;
-            ActiveMoveSpeedMultiplier = 1f;
-
-            PrepareSpeedForMovement(world, deltaTime);
-
-            if (this is PlayerObject player)
-                player.OnPlayerMoved();
-
-            // Always rotate toward push direction, even if completely blocked against a wall/obstacle.
-            UpdateFacingFromVector(dir);
-
-            if (MoveTargetPosition == Vector3.Zero)
-                MoveTargetPosition = TargetPosition;
-
-            float totalStep = MoveSpeed * deltaTime;
-            float curX = MoveTargetPosition.X;
-            float curY = MoveTargetPosition.Y;
-
-            bool moved = false;
-            float nextX = curX;
-            float nextY = curY;
-
-            if (totalStep > 0.0001f)
-            {
-                int subSteps = totalStep > MaxCollisionSubStep
-                    ? Math.Min(MaxCollisionSubSteps, (int)MathF.Ceiling(totalStep / MaxCollisionSubStep))
-                    : 1;
-                float subStep = totalStep / subSteps;
-
-                for (int i = 0; i < subSteps; i++)
-                {
-                    if (!TryResolveContinuousStep(world, nextX, nextY, dir, subStep, out float stepX, out float stepY))
-                        break;
-
-                    nextX = stepX;
-                    nextY = stepY;
-                    moved = true;
-                }
-            }
-
-            _movementIntent = moved;
-
-            if (!moved)
-                return;
-
-            float terrainZ = world.Terrain.RequestTerrainHeight(nextX, nextY);
-            MoveTargetPosition = new Vector3(nextX, nextY, terrainZ);
-
-            int maxTile = Constants.TERRAIN_SIZE - 1;
-            int prevTileX = Math.Clamp((int)_location.X, 0, maxTile);
-            int prevTileY = Math.Clamp((int)_location.Y, 0, maxTile);
-            int newTileX = Math.Clamp((int)(nextX / Constants.TERRAIN_SCALE), 0, maxTile);
-            int newTileY = Math.Clamp((int)(nextY / Constants.TERRAIN_SCALE), 0, maxTile);
-
-            if (newTileX != prevTileX || newTileY != prevTileY)
-            {
-                var prevPos = new Vector2(prevTileX, prevTileY);
-                var newPos = new Vector2(newTileX, newTileY);
-                _location = newPos;
-
-                if (IsMainWalker &&
-                    MuGame.AppSettings?.OfflineMode != true &&
-                    Math.Abs(newTileX - prevTileX) <= 1 &&
-                    Math.Abs(newTileY - prevTileY) <= 1)
-                {
-                    var stepPath = new List<Vector2>(1) { newPos };
-                    _ = Task.Run(() => SendWalkPathToServerAsync(stepPath, prevPos));
-                }
-            }
-        }
-
-        private bool TryResolveContinuousStep(WorldControl world, float curX, float curY, Vector2 dir, float step, out float nextX, out float nextY)
-        {
-            nextX = curX;
-            nextY = curY;
-
-            if (step <= 0.0001f)
-                return false;
-
-            float dx = dir.X * step;
-            float dy = dir.Y * step;
-
-            // 1. Direct step along desired direction.
-            if (CanStepToWorldPoint(world, curX, curY, curX + dx, curY + dy))
-            {
-                nextX = curX + dx;
-                nextY = curY + dy;
-                return true;
-            }
-
-            // 2. Axis-aligned sliding scaled by projected component so wall-sliding never exceeds push speed.
-            bool tryXFirst = MathF.Abs(dx) >= MathF.Abs(dy);
-            if (tryXFirst)
-            {
-                if (MathF.Abs(dx) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX + dx, curY))
-                {
-                    nextX = curX + dx;
-                    return true;
-                }
-                if (MathF.Abs(dy) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX, curY + dy))
-                {
-                    nextY = curY + dy;
-                    return true;
-                }
-            }
-            else
-            {
-                if (MathF.Abs(dy) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX, curY + dy))
-                {
-                    nextY = curY + dy;
-                    return true;
-                }
-                if (MathF.Abs(dx) > 0.001f && CanStepToWorldPoint(world, curX, curY, curX + dx, curY))
-                {
-                    nextX = curX + dx;
-                    return true;
-                }
-            }
-
-            // 3. Gentle forward deflection around round entities/corners without turning backward.
-            for (int i = 0; i < SlideDeflectionAnglesRad.Length; i++)
-            {
-                float angle = SlideDeflectionAnglesRad[i];
-                float cos = MathF.Cos(angle);
-                float sin = MathF.Sin(angle);
-                var candidateDir = new Vector2(dir.X * cos - dir.Y * sin, dir.X * sin + dir.Y * cos);
-                float dot = Vector2.Dot(candidateDir, dir);
-                if (dot <= 0.05f)
-                    continue;
-
-                float candStep = step * MathF.Max(dot, 0.5f);
-                float candX = curX + candidateDir.X * candStep;
-                float candY = curY + candidateDir.Y * candStep;
-                if (CanStepToWorldPoint(world, curX, curY, candX, candY))
-                {
-                    nextX = candX;
-                    nextY = candY;
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private bool CanStepToWorldPoint(WorldControl world, float curX, float curY, float nextX, float nextY)
-        {
-            if (!IsWorldPointWalkable(world, nextX, nextY))
-                return false;
-
-            // Prevent diagonal corner-cutting across unwalkable terrain tiles.
-            int curTileX = Math.Clamp((int)(curX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            int curTileY = Math.Clamp((int)(curY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            int nextTileX = Math.Clamp((int)(nextX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            int nextTileY = Math.Clamp((int)(nextY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            if (nextTileX != curTileX && nextTileY != curTileY)
-            {
-                if (!world.IsWalkable(new Vector2(nextTileX, curTileY)) ||
-                    !world.IsWalkable(new Vector2(curTileX, nextTileY)))
-                {
-                    return false;
-                }
-            }
-
-            return !world.IsBlockedByDynamicEntity(this, curX, curY, nextX, nextY, JoystickEntityBlockRadius);
-        }
-
-        /// <summary>
-        /// Stops continuous joystick movement cleanly so the walker stays put with exact facing and enters idle immediately.
-        /// </summary>
-        public void EndJoystickMovement()
-        {
-            _lastRawStickMagnitude = 0f;
-            ActiveMoveSpeedMultiplier = 1f;
-
-            if (!_isJoystickControlled)
-                return;
-
-            _isJoystickControlled = false;
-            _movementIntent = false;
-            _holdPosition = true;
-            OnMovementStateReset();
-
-            float terrainZ = World?.Terrain?.RequestTerrainHeight(Position.X, Position.Y) ?? Position.Z;
-            MoveTargetPosition = new Vector3(Position.X, Position.Y, terrainZ);
-            _location = new Vector2(
-                Math.Clamp((int)(Position.X / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1),
-                Math.Clamp((int)(Position.Y / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1));
-            _targetAngle = Angle;
-        }
-
-        private static bool IsWorldPointWalkable(WorldControl world, float worldX, float worldY)
-        {
-            float maxWorld = Constants.TERRAIN_SIZE * Constants.TERRAIN_SCALE - 1f;
-            if (worldX < 0f || worldY < 0f || worldX > maxWorld || worldY > maxWorld)
-                return false;
-
-            int tileX = Math.Clamp((int)(worldX / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            int tileY = Math.Clamp((int)(worldY / Constants.TERRAIN_SCALE), 0, Constants.TERRAIN_SIZE - 1);
-            return world.IsWalkable(new Vector2(tileX, tileY));
         }
 
         public void OnDirectionChanged()
         {
             if (World is WalkableWorldControl)
             {
-                // While walking a smoothed click-to-move/AI path, facing follows _walkDirection;
-                // joystick movement is strictly excluded so turning stays instant and responsive.
-                if (!_isJoystickControlled && _walkDirection != Vector2.Zero && Constants.SMOOTH_PATH_CORNERS)
+                // While walking the facing follows the actual walking direction; the tile direction (one of 8) would
+                // pull it a few degrees aside at every tile.
+                if (_walkDirection != Vector2.Zero && Constants.SMOOTH_PATH_CORNERS)
                     return;
                 _targetAngle = _direction.ToAngle();
             }
@@ -521,8 +322,27 @@ namespace Client.Main.Objects
 
         public override void Update(GameTime gameTime)
         {
+            if (_pendingTerrainSnap && World?.Terrain?.Status == GameControlStatus.Ready)
+                SnapToTerrainHeight(updateCamera: false);
+
+            if (Status != GameControlStatus.Ready || World == null || !Visible)
+            {
+                base.Update(gameTime);
+                return;
+            }
+
+            UpdateDebuffTint(gameTime.TotalGameTime.TotalMilliseconds);
             base.Update(gameTime);
-            _animationController?.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
+
+            float controllerDelta;
+            double totalSeconds = gameTime.TotalGameTime.TotalSeconds;
+            if (_lastAnimControllerTotalSeconds > 0)
+                controllerDelta = (float)(totalSeconds - _lastAnimControllerTotalSeconds);
+            else
+                controllerDelta = (float)gameTime.ElapsedGameTime.TotalSeconds;
+            _lastAnimControllerTotalSeconds = totalSeconds;
+
+            _animationController?.Update(controllerDelta);
 
             // --- animation test ---
             // if (IsMainWalker)
@@ -549,16 +369,7 @@ namespace Client.Main.Objects
             if (IsMainWalker)
                 HandleMouseInput();
 
-            BeforeUpdatePosition(gameTime);
-            UpdatePosition(gameTime);
-
-            // Animation handled centrally to preserve cross-action blending
-
-            if (_currentPath != null && _currentPath.Count > 0 && !IsMoving)
-            {
-                var next = _currentPath.Dequeue();
-                MoveTowards(next, gameTime);
-            }
+            AdvanceMovement(gameTime);
 
             if (CurrentAction != _previousActionForSound)
             {
@@ -570,6 +381,24 @@ namespace Client.Main.Objects
             }
         }
 
+        internal virtual void UpdateOutsideView(GameTime gameTime)
+        {
+            if (_pendingTerrainSnap && World?.Terrain?.Status == GameControlStatus.Ready)
+                SnapToTerrainHeight(updateCamera: false);
+
+            if (_currentPath is { Count: > 0 } || IsMoving)
+                AdvanceMovement(gameTime);
+        }
+
+        private void AdvanceMovement(GameTime gameTime)
+        {
+            BeforeUpdatePosition(gameTime);
+            UpdatePosition(gameTime);
+
+            if (_currentPath is { Count: > 0 } && !IsMoving)
+                MoveTowards(_currentPath.Dequeue(), gameTime);
+        }
+
         /// <summary>
         /// Plays the specified action using the centralized animation controller.
         /// </summary>
@@ -578,11 +407,17 @@ namespace Client.Main.Objects
             TryPlayAction(actionIndex, fromServer);
         }
 
-        internal bool TryPlayAction(ushort actionIndex, bool fromServer = false)
+        protected bool TryPlayAction(ushort actionIndex, bool fromServer)
         {
+            if (!_animationController.TryPlayAnimation(actionIndex, fromServer))
+                return false;
+
+            if (this is PlayerObject { IsDead: true } && (_movementIntent || IsMoving))
+                StopMovement();
+
             // If we re-trigger a one-shot while already in the same action, restart it.
             // This avoids "stuck" or jittery attacks/skills at low FPS / packet bursts.
-            if (_priorActionIndex == actionIndex && _animationController != null)
+            if (_priorActionIndex == actionIndex)
             {
                 var kind = _animationController.GetAnimationType(actionIndex);
                 if (kind is AnimationType.Attack or AnimationType.Skill or AnimationType.Emote or AnimationType.Appear)
@@ -592,7 +427,7 @@ namespace Client.Main.Objects
             }
 
             _serverControlledAnimation = fromServer;
-            return _animationController?.TryPlayAnimation(actionIndex, fromServer) ?? false;
+            return true;
         }
 
         // Overload for backward compatibility
@@ -601,114 +436,253 @@ namespace Client.Main.Objects
             PlayAction(actionIndex, false);
         }
 
+        protected bool CanMove => !IsDisposeRequested && this.IsAlive() &&
+            this is not PlayerObject { IsDead: true } && this is not MonsterObject { IsDead: true } &&
+            (!IsMainWalker || MuGame.Network?.GetCharacterState()?.IsTeleporting != true);
+
         public virtual void MoveTo(Vector2 targetLocation, bool sendToServer = true, bool usePathfinding = true)
         {
-            if (World == null) return;
+            if (World == null || !CanMove)
+                return;
 
             if (targetLocation == Location)
+            {
+                if (sendToServer || _movementIntent)
+                    CancelMovement();
                 return;
+            }
 
-            // Don't allow movement if player is dead
-            if (!this.IsAlive()) return;
-
-            // Don't allow movement while teleporting (waiting for server response)
-            if (IsMainWalker && MuGame.Network?.GetCharacterState()?.IsTeleporting == true)
-                return;
-
-            _movementIntent = true;
-
+            uint requestVersion = BeginMovement();
             UpdateFacingFromVector(targetLocation - Location);
 
             if (this is PlayerObject player)
-            {
                 player.OnPlayerMoved();
-            }
 
-            Vector2 startPos = new Vector2((int)Location.X, (int)Location.Y);
+            Vector2 startPos = new((int)Location.X, (int)Location.Y);
             WorldControl currentWorld = World;
-            uint requestVersion = 0;
-            if (sendToServer && IsMainWalker)
-            {
-                requestVersion = ++_moveRequestVersion;
-            }
 
             if (!usePathfinding)
             {
-                _isPathPending = false;
                 var path = Pathfinding.BuildDirectPath(startPos, targetLocation);
                 ApplyPathOnMainThread(path, sendToServer, currentWorld, startPos, requestVersion);
                 return;
             }
 
-            // Snapshot dynamic entity blockers on the main thread before dispatching A* to a background thread.
-            HashSet<Vector2> blockedTiles = currentWorld.SnapshotBlockedTiles(this, startPos, targetLocation);
-
-            _isPathPending = true;
-            _ = Task.Run(() =>
-            {
-                List<Vector2> path = usePathfinding
-                    ? Pathfinding.FindPath(startPos, targetLocation, currentWorld, blockedTiles)
-                    : Pathfinding.BuildDirectPath(startPos, targetLocation);
-
-                // If no path was found for a remote object, fall back to a simple
-                // straight-line path so that the character still moves visibly
-                if ((path == null || path.Count == 0) && !sendToServer && usePathfinding)
-                {
-                    path = Pathfinding.BuildDirectPath(startPos, targetLocation);
-                }
-
-                MuGame.ScheduleOnMainThread(() =>
-                {
-                    ApplyPathOnMainThread(path, sendToServer, currentWorld, startPos, requestVersion);
-                });
-            });
+            var cancellation = new CancellationTokenSource();
+            _pathRequestCancellation = cancellation;
+            _ = ComputePathAsync(
+                startPos,
+                targetLocation,
+                sendToServer,
+                currentWorld,
+                requestVersion,
+                cancellation);
         }
 
-        protected void ApplyPathOnMainThread(List<Vector2> path, bool sendToServer, WorldControl expectedWorld, Vector2? pathStart = null, uint requestVersion = 0)
+        // A server walk covers at most 15 steps; this budget finds any detour of that length and bounds the cost of
+        // an unreachable target.
+        private const int ServerWalkSearchNodes = 2048;
+        // Farther than this from the walk's source tile the visual position has lost track of the server: resync.
+        private const int ServerWalkResyncTiles = 3;
+
+        /// <summary>
+        /// Walk of another object reported by the server (ObjectWalked). ReceiveMoveCharacter follows the server path
+        /// tile by tile; walking a straight line to the target instead crosses walls whenever the server path bends.
+        /// The path is rebuilt around blocked tiles here, synchronously and with a bounded search.
+        /// </summary>
+        public void MoveFromServerWalk(Vector2 target, Vector2? source = null)
         {
-            if (MuGame.Instance.ActiveScene?.World != expectedWorld || Status == GameControlStatus.Disposed)
+            if (World == null || !CanMove)
+                return;
+
+            if (source.HasValue)
             {
-                _isPathPending = false;
+                Vector2 s = source.Value;
+                float drift = MathF.Max(MathF.Abs((int)Location.X - s.X), MathF.Abs((int)Location.Y - s.Y));
+                if (drift > ServerWalkResyncTiles)
+                    Location = s;
+            }
+
+            if (target == Location)
+            {
+                CancelMovement();
                 return;
             }
 
-            if (sendToServer && IsMainWalker && requestVersion != 0 && requestVersion != _moveRequestVersion)
+            uint requestVersion = BeginMovement();
+            Vector2 startPos = new((int)Location.X, (int)Location.Y);
+
+            List<Vector2> path = Pathfinding.IsDirectPathWalkable(startPos, target, World)
+                ? Pathfinding.BuildDirectPath(startPos, target)
+                : Pathfinding.FindPath(startPos, target, World, CancellationToken.None, ServerWalkSearchNodes)
+                  ?? Pathfinding.BuildDirectPath(startPos, target);
+            ApplyPathOnMainThread(path, sendToServer: false, World, startPos, requestVersion);
+        }
+
+        private async Task ComputePathAsync(
+            Vector2 startPos,
+            Vector2 targetLocation,
+            bool sendToServer,
+            WorldControl expectedWorld,
+            uint requestVersion,
+            CancellationTokenSource cancellation)
+        {
+            CancellationToken token = cancellation.Token;
+            try
             {
-                // Ignore stale async path results from older click requests.
+                List<Vector2> path = await Pathfinding.FindPathAsync(
+                    startPos,
+                    targetLocation,
+                    expectedWorld,
+                    token).ConfigureAwait(false);
+
+                if (token.IsCancellationRequested)
+                    return;
+
+                if ((path == null || path.Count == 0) && !sendToServer)
+                    path = Pathfinding.BuildDirectPath(startPos, targetLocation);
+
+                byte[] preparedDirections = sendToServer
+                    ? BuildServerDirections(path, startPos)
+                    : null;
+
+                MuGame.ScheduleOnMainThread(
+                    () =>
+                    {
+                        if (!token.IsCancellationRequested)
+                        {
+                            ApplyPathOnMainThread(
+                                path,
+                                sendToServer,
+                                expectedWorld,
+                                startPos,
+                                requestVersion,
+                                preparedDirections);
+                        }
+                    },
+                    MainThreadDispatcher.WorkPriority.High,
+                    $"ComputePathAsync.ApplyPath[{path?.Count ?? 0}]");
+            }
+            catch (OperationCanceledException)
+            {
+                // A newer movement request superseded this path.
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[WalkerObject] Pathfinding failed: {ex}");
+                MuGame.ScheduleOnMainThread(() =>
+                    ApplyPathOnMainThread(null, sendToServer, expectedWorld, startPos, requestVersion));
+            }
+            finally
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(
+                        ref _pathRequestCancellation,
+                        null,
+                        cancellation),
+                    cancellation))
+                {
+                    cancellation.Dispose();
+                }
+            }
+        }
+
+        protected uint BeginMovement()
+        {
+            CancelMovement();
+            _awaitingPath = true;
+            _movementIntent = true;
+            return _moveRequestVersion;
+        }
+
+        internal void CancelApproach(uint requestVersion)
+        {
+            // Finish the current tile, but never cancel a newer order.
+            if (_movementIntent && _moveRequestVersion == requestVersion)
+                CancelMovement();
+        }
+
+        protected virtual void CancelMovement()
+        {
+            // A completed worker can already have released its token and posted a main-thread callback.
+            unchecked { _moveRequestVersion++; }
+            _currentPath?.Clear();
+            _remainingPath = null;
+            _awaitingPath = false;
+            _movementIntent = false;
+            var previous = Interlocked.Exchange(ref _pathRequestCancellation, null);
+            if (previous == null)
+                return;
+
+            try
+            {
+                previous.Cancel();
+            }
+            finally
+            {
+                previous.Dispose();
+            }
+        }
+
+        protected void ApplyPathOnMainThread(
+            List<Vector2> path,
+            bool sendToServer,
+            WorldControl expectedWorld,
+            Vector2 pathStart,
+            uint requestVersion,
+            byte[] preparedDirections = null,
+            int offset = 0)
+        {
+            if (requestVersion != _moveRequestVersion || Status == GameControlStatus.Disposed ||
+                World != expectedWorld)
+                return;
+
+            _awaitingPath = false;
+            if (expectedWorld == null || MuGame.Instance?.ActiveScene?.World != expectedWorld ||
+                !CanMove || path == null || offset >= path.Count || Location != pathStart)
+            {
+                CancelMovement();
                 return;
             }
 
-            _isPathPending = false;
+            long applyStarted = Stopwatch.GetTimestamp();
+            long queueStarted = applyStarted;
+            bool publish = sendToServer && IsMainWalker;
+            int end = publish ? Math.Min(path.Count, offset + ServerWalkStepLimit) : path.Count;
+            _remainingPath = end < path.Count ? path : null;
+            _nextSegmentOffset = end;
+            _currentPath ??= new Queue<Vector2>(Math.Max(16, end - offset));
+            _currentPath.Clear();
+            _currentPath.EnsureCapacity(end - offset);
+            for (int i = offset; i < end; i++)
+                _currentPath.Enqueue(path[i]);
+            LastPathQueueMs = Stopwatch.GetElapsedTime(queueStarted).TotalMilliseconds;
 
-            if (path == null || path.Count == 0)
+            long facingStarted = Stopwatch.GetTimestamp();
+            UpdateFacingFromVector(path[offset] - Location);
+            LastPathFacingMs = Stopwatch.GetElapsedTime(facingStarted).TotalMilliseconds;
+
+            LastPathBuildDirectionsMs = 0d;
+            LastPathSendScheduleMs = 0d;
+            if (publish)
             {
-                _currentPath?.Clear();
-                _movementIntent = false;
-                return;
+                long directionsStarted = Stopwatch.GetTimestamp();
+                preparedDirections ??= BuildServerDirections(path, pathStart, offset);
+                LastPathBuildDirectionsMs = Stopwatch.GetElapsedTime(directionsStarted).TotalMilliseconds;
+
+                if (preparedDirections.Length != end - offset)
+                {
+                    CancelMovement();
+                    return;
+                }
+
+                // Submit in movement order before a new command can replace this segment.
+                long sendScheduleStarted = Stopwatch.GetTimestamp();
+                _ = SendWalkDirectionsToServerSafelyAsync(preparedDirections, pathStart, expectedWorld, requestVersion);
+                LastPathSendScheduleMs = Stopwatch.GetElapsedTime(sendScheduleStarted).TotalMilliseconds;
             }
 
-            bool wasHeldOffCenter = _holdPosition && MoveTargetPosition != Vector3.Zero &&
-                                    Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f;
-            _holdPosition = false;
-            _isJoystickControlled = false;
-            ActiveMoveSpeedMultiplier = 1f;
-
-            _currentPath = new Queue<Vector2>(path);
-
-            // When resuming from an off-center stop inside the start tile, advance straight
-            // toward the first path tile instead of walking backward to the start tile center.
-            if (wasHeldOffCenter && _currentPath.Count > 0)
-            {
-                MoveTowards(_currentPath.Dequeue(), null);
-            }
-
-            UpdateFacingFromVector(path[0] - (wasHeldOffCenter && pathStart.HasValue ? pathStart.Value : Location));
-
-            if (sendToServer && IsMainWalker && MuGame.AppSettings?.OfflineMode != true)
-            {
-                var start = pathStart ?? new Vector2((int)Location.X, (int)Location.Y);
-                Task.Run(() => SendWalkPathToServerAsync(path, start));
-            }
+            LastPathLength = path.Count;
+            LastPathApplyMs = Stopwatch.GetElapsedTime(applyStarted).TotalMilliseconds;
         }
 
         public void FaceTowards(Vector2 targetLocation, bool immediate = false)
@@ -716,111 +690,112 @@ namespace Client.Main.Objects
             UpdateFacingFromVector(targetLocation - Location, immediate);
         }
 
-        private async Task SendWalkPathToServerAsync(List<Vector2> path, Vector2 startPos)
+        /// <summary>
+        /// o->Angle[2] = CreateAngle2D(o->Position, target->Position): continuous facing to another object's world
+        /// position (not one of the 8 tile directions).
+        /// </summary>
+        public void FaceTowardsObject(WorldObject target, bool immediate = false)
         {
-            if (path == null || path.Count == 0) return;
-            var net = MuGame.Network;
-            if (net == null) return;
+            Vector3 from = WorldPosition.Translation;
+            Vector3 to = target.WorldPosition.Translation;
+            UpdateFacingFromVector(new Vector2(to.X - from.X, to.Y - from.Y), immediate);
+        }
 
-            byte startX = (byte)startPos.X;
-            byte startY = (byte)startPos.Y;
+        /// <summary>Sets the facing (yaw, degrees, C++ o->Angle[2]) at once.</summary>
+        public void SetFacingYawDegrees(float yawDegrees) => SetFacingAngleZ(MathHelper.ToRadians(yawDegrees), immediate: true);
 
-            //    Function returning CLIENT CODE (0-7) according to MU Online documentation
-            //    W=0, SW=1, S=2, SE=3, E=4, NE=5, N=6, NW=7
+        /// <summary>ReceiveAction: c->Object.Angle[2] = (Angle - 1) * 45 is applied at once, not eased.</summary>
+        public void SnapFacingToDirection()
+        {
+            Vector3 angle = _direction.ToAngle();
+            SetFacingAngleZ(angle.Z, immediate: true);
+        }
+
+        private static byte[] BuildServerDirections(List<Vector2> path, Vector2 startPos, int offset = 0)
+        {
+            if (path == null || path.Count == 0)
+                return Array.Empty<byte>();
+
             static byte GetClientDirectionCode(Vector2 from, Vector2 to)
             {
-                int dx = (int)(to.X - from.X); // Horizontal (X): left / right – works correctly
-                int dy = (int)(to.Y - from.Y); // Vertical (Y): up / down – correction here
-
+                int dx = (int)(to.X - from.X);
+                int dy = (int)(to.Y - from.Y);
                 return (dx, dy) switch
                 {
-                    (-1, 0) => 0,  // West
-                    (-1, 1) => 1,  // South-West
-                    (0, 1) => 2,  // South
-                    (1, 1) => 3,  // South-East
-                    (1, 0) => 4,  // East
-                    (1, -1) => 5,  // North-East
-                    (0, -1) => 6,  // North
-                    (-1, -1) => 7,  // North-West
-                    _ => 0xFF      // Invalid direction
+                    (-1, 0) => 0,
+                    (-1, 1) => 1,
+                    (0, 1) => 2,
+                    (1, 1) => 3,
+                    (1, 0) => 4,
+                    (1, -1) => 5,
+                    (0, -1) => 6,
+                    (-1, -1) => 7,
+                    _ => 0xFF
                 };
             }
 
-            // stackalloc: no GC pressure for  ≤15-step MU packet
-            Span<byte> clientDirs = stackalloc byte[15];
-            int dirLen = 0;
-            Vector2 currentPos = startPos;
-            foreach (var step in path)
-            {
-                byte dirCode = GetClientDirectionCode(currentPos, step);
-                if (dirCode > 7) break;
-                clientDirs[dirLen++] = dirCode;
-                currentPos = step;
-                if (dirLen == 15) break;
-            }
-            if (dirLen == 0) return;
-
+            int count = Math.Min(path.Count - offset, ServerWalkStepLimit);
+            var result = new byte[count];
             var directionMap = MuGame.Network?.GetDirectionMap();
-            Span<byte> serverDirs = stackalloc byte[dirLen];
-            for (int i = 0; i < dirLen; i++)
+            Vector2 current = startPos;
+            int written = 0;
+
+            for (int i = 0; i < count; i++)
             {
-                byte cd = clientDirs[i];
-                serverDirs[i] = directionMap != null && directionMap.TryGetValue(cd, out byte sd) ? sd : cd;
+                Vector2 step = path[offset + i];
+                byte clientDirection = GetClientDirectionCode(current, step);
+                if (clientDirection > 7)
+                    break;
+
+                result[written++] = directionMap != null &&
+                    directionMap.TryGetValue(clientDirection, out byte serverDirection)
+                        ? serverDirection
+                        : clientDirection;
+                current = step;
             }
 
-            // Network API requires array – copy once, still cheaper than per-step List allocations
-            await net.SendWalkRequestAsync(startX, startY, serverDirs.ToArray());
+            if (written == result.Length)
+                return result;
+            if (written == 0)
+                return Array.Empty<byte>();
+
+            Array.Resize(ref result, written);
+            return result;
         }
 
-        /// <summary>
-        /// Smoothly reconciles this walker to an authoritative server position (e.g. ObjectMoved 0x15).
-        /// Large teleports snap immediately; small rejections lerp smoothly without jitter.
-        /// </summary>
-        public void ApplyServerPositionCorrection(byte x, byte y)
+        private async Task SendWalkDirectionsToServerSafelyAsync(
+            byte[] directions, Vector2 startPos, WorldControl expectedWorld, uint requestVersion)
         {
-            var serverTile = new Vector2(x, y);
-            _isPathPending = false;
-            _moveRequestVersion++;
-            _currentPath?.Clear();
-            _currentPath = null;
-            _isJoystickControlled = false;
-            ActiveMoveSpeedMultiplier = 1f;
-            _holdPosition = false;
+            var network = MuGame.Network;
+            if (network == null || network.CurrentState == Core.Client.ClientConnectionState.Initial)
+                return;
 
-            float distTiles = Vector2.Distance(Location, serverTile);
-            _location = serverTile;
+            if (await network.SendWalkRequestAsync((byte)startPos.X, (byte)startPos.Y, directions).ConfigureAwait(false))
+                return;
 
-            if (distTiles > 6f || MoveTargetPosition == Vector3.Zero)
+            // Failure of an older segment must never cancel a newer order or a different world.
+            void StopFailedWalk()
             {
-                Vector3 snapped = TargetPosition;
-                UpdateCameraPosition(snapped, snapCamera: true);
-                Position = snapped;
-                _movementIntent = false;
+                if (requestVersion == _moveRequestVersion && World == expectedWorld && IsMainWalker &&
+                    Status != GameControlStatus.Disposed && ReferenceEquals(network, MuGame.Network))
+                    StopMovement();
             }
-            else if (Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.01f)
-            {
-                _movementIntent = true;
-            }
+
+            if (MuGame.IsMainThread)
+                StopFailedWalk();
             else
-            {
-                _movementIntent = false;
-            }
+                MuGame.ScheduleOnMainThread(StopFailedWalk, MainThreadDispatcher.WorkPriority.High);
         }
 
         // Private Methods
         protected virtual void OnLocationChanged(Vector2 oldLocation, Vector2 newLocation)
         {
             if (oldLocation == newLocation) return;
-            _holdPosition = false;
             _location = new Vector2((int)newLocation.X, (int)newLocation.Y);
+            _targetPositionDirty = true;
 
             if (oldLocation == Vector2.Zero)
                 return;
-
-            var oldX = oldLocation.X;
-            var oldY = oldLocation.Y;
-            var newX = newLocation.X;
-            var newY = newLocation.Y;
 
             // Use helper that already maps delta → Direction enum
             Direction = DirectionExtensions.GetDirectionFromMovementDelta(
@@ -835,257 +810,214 @@ namespace Client.Main.Objects
 
             UpdateMoveTargetPosition(gameTime);
 
-            float worldExtraHeight = walkableWorld.ExtraHeight;
-            float deltaTime = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
-
-            if (IsMainWalker)
+            // Wait for the last tile centre before publishing the next packet from that tile.
+            if (_remainingPath != null && _currentPath.Count == 0 && !IsMoving)
             {
-                int zoomPct = Configuration.GameSettingsStore.Current.CameraZoomPercent;
-                if (zoomPct != _lastAppliedCameraZoomPercent)
-                {
-                    _lastAppliedCameraZoomPercent = zoomPct;
-                    _targetCameraDistance = MathHelper.Clamp(
-                        Constants.DEFAULT_CAMERA_DISTANCE * (zoomPct / 100f),
-                        _minCameraDistance,
-                        _maxCameraDistance);
-                    Constants.FOV_SCALE = MathHelper.Clamp(1.0f + (zoomPct - 100) * 0.0012f, 0.94f, 1.06f);
-                    if (_currentCameraDistance <= 0f)
-                        _currentCameraDistance = _targetCameraDistance;
-                }
+                ApplyPathOnMainThread(_remainingPath, true, walkableWorld, _remainingPath[_nextSegmentOffset - 1],
+                    _moveRequestVersion, offset: _nextSegmentOffset);
             }
 
-            float zoomAlpha = deltaTime > 0f ? 1f - MathF.Exp(-_zoomSpeed * deltaTime) : 0f;
-            _currentCameraDistance = MathHelper.Lerp(
-                _currentCameraDistance,
-                _targetCameraDistance,
-                zoomAlpha);
-            _currentCameraDistance = MathHelper.Clamp(
-                _currentCameraDistance,
-                _minCameraDistance,
-                _maxCameraDistance);
+            float worldExtraHeight = walkableWorld.ExtraHeight;
+            float deltaTime = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
             if (_targetAngle != Angle)
             {
-                float deltaZ = MathHelper.WrapAngle(_targetAngle.Z - Angle.Z);
-                float maxStep = RotationSpeed * deltaTime;
-                float nextZ = MathF.Abs(deltaZ) <= maxStep
-                    ? _targetAngle.Z
-                    : MathHelper.WrapAngle(Angle.Z + MathHelper.Clamp(deltaZ, -maxStep, maxStep));
+                float localDeltaTime = deltaTime;
+                Vector3 angleDifference = _targetAngle - Angle;
+                angleDifference.Z = MathHelper.WrapAngle(angleDifference.Z);
 
-                Angle = new Vector3(_targetAngle.X, _targetAngle.Y, nextZ);
+                // Eases into the new facing (fast at first, gently at the end) instead of turning at a constant speed
+                // and stopping dead; still no faster than RotationSpeed.
+                float maxStep = RotationSpeed * localDeltaTime;
+                float eased = angleDifference.Z * (1f - MathF.Exp(-RotationEase * localDeltaTime));
+                float stepZ = MathHelper.Clamp(eased, -maxStep, maxStep);
+
+                Angle = new Vector3(Angle.X, Angle.Y, Angle.Z + stepZ);
+
+                if (Math.Abs(angleDifference.Z) <= 0.002f)
+                    Angle = new Vector3(Angle.X, Angle.Y, _targetAngle.Z);
             }
 
-            float heightScaleFactor = 0.5f;
-            float terrainHeightAtMoveTarget = MoveTargetPosition.Z + worldExtraHeight + ExtraHeight;
-            float desiredHeightOffset = heightScaleFactor * terrainHeightAtMoveTarget;
-            float targetHeight = terrainHeightAtMoveTarget + desiredHeightOffset;
-
-            float zAlpha = deltaTime > 0f ? 1f - MathF.Exp(-HeightLerpSharpness * deltaTime) : 0f;
-            float newZ = MathHelper.Lerp(Position.Z, targetHeight, zAlpha);
+            float targetHeight =
+                MoveTargetPosition.Z +
+                worldExtraHeight +
+                ExtraHeight;
+            float interpolationFactor = 15f * deltaTime;
+            float newZ = MathHelper.Lerp(Position.Z, targetHeight, interpolationFactor);
 
             Position = new Vector3(MoveTargetPosition.X, MoveTargetPosition.Y, newZ);
-
-            if (IsMainWalker)
-            {
-                UpdateCameraFollow(deltaTime, snap: false);
-                if (MovementDiagnostics.Enabled)
-                {
-                    bool isInSafeZone = walkableWorld.Terrain
-                        .RequestTerrainFlag((int)Location.X, (int)Location.Y)
-                        .HasFlag(Client.Data.ATT.TWFlags.SafeZone);
-                    MovementDiagnostics.RecordFrame(
-                        MuGame.FrameIndex,
-                        (float)gameTime.ElapsedGameTime.TotalSeconds,
-                        Position,
-                        Camera.Instance.Target,
-                        MoveSpeed,
-                        AnimationSpeed,
-                        ActiveMoveSpeedMultiplier,
-                        _isJoystickControlled ? _lastRawStickMagnitude : 0f,
-                        CurrentAction,
-                        isInSafeZone,
-                        IsCurrentlyRunning,
-                        ContinuousMoveSeconds);
-                }
-            }
         }
 
 
         private void UpdateMoveTargetPosition(GameTime time)
         {
-            if (_isJoystickControlled)
-                return;
-
-            if (_holdPosition && MoveTargetPosition != Vector3.Zero)
-                return;
+            Vector3 targetPosition = TargetPosition;
 
             if (MoveTargetPosition == Vector3.Zero)
             {
-                _holdPosition = false;
-                _walkDirection = Vector2.Zero;
-                MoveTargetPosition = TargetPosition;
-                UpdateCameraPosition(MoveTargetPosition, snapCamera: true);
+                MoveTargetPosition = targetPosition;
+                UpdateCameraPosition(MoveTargetPosition);
                 return;
             }
 
-            float deltaTime = MathF.Min(MathF.Max((float)time.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
-            float remainingDistance = MoveSpeed * deltaTime;
-            bool smooth = Constants.SMOOTH_PATH_CORNERS;
-            bool continuous = Constants.CONTINUOUS_PATH_WALK;
-
-            const int maxWaypointsPerFrame = 8;
-            Vector3 position = MoveTargetPosition;
-            for (int i = 0; i < maxWaypointsPerFrame && remainingDistance > 0.0001f; i++)
+            Vector3 remaining = targetPosition - MoveTargetPosition;
+            float remainingDistanceSq = remaining.LengthSquared();
+            if (remainingDistanceSq <= 0.0001f)
             {
-                Vector3 targetPosition = TargetPosition;
-                Vector3 toTarget = targetPosition - position;
-                float distanceSq = toTarget.LengthSquared();
-                bool hasNext = continuous && _currentPath != null && _currentPath.Count > 0;
+                _walkDirection = Vector2.Zero;
+                MoveTargetPosition = targetPosition;
+                UpdateCameraPosition(MoveTargetPosition);
+                return;
+            }
 
-                if (hasNext && distanceSq <= (smooth ? PathCornerRadius * PathCornerRadius : 0.01f))
+            // Walk the path continuously and smoothly:
+            // - what is left of this frame's step after reaching a tile carries on towards the next one in the same
+            //   frame (taking it only on the following frame stopped the walker for a frame at every tile);
+            // - with more tiles queued the walker heads for the next one a little before the centre of the current one;
+            // - the walking direction turns at a limited rate, so the corners of the tile path become arcs and the
+            //   character's facing (which follows the walking direction) never jumps.
+            // Every tile is still visited in order (Location, gates and the server path are unchanged).
+            float deltaTime = (float)time.ElapsedGameTime.TotalSeconds;
+            float step = MoveSpeed * deltaTime;
+            Vector3 position = MoveTargetPosition;
+            bool smooth = Constants.SMOOTH_PATH_CORNERS;
+            for (int hop = 0; hop < 4 && step > 0.001f; hop++)
+            {
+                Vector3 target = TargetPosition;
+                Vector3 toTarget = target - position;
+                float distance = MathF.Sqrt(toTarget.LengthSquared());
+                bool hasNext = Constants.CONTINUOUS_PATH_WALK && _currentPath != null && _currentPath.Count > 0;
+
+                if (hasNext && distance <= (smooth ? PathCornerRadius : 0.001f))
                 {
                     MoveTowards(_currentPath.Dequeue(), time);
                     continue;
                 }
 
-                if (distanceSq <= 0.01f)
+                if (!hasNext && distance <= step)
                 {
-                    position = targetPosition;
-                    if (_currentPath != null && _currentPath.Count > 0)
-                    {
-                        MoveTowards(_currentPath.Dequeue(), time);
-                        continue;
-                    }
-
-                    _walkDirection = Vector2.Zero;
-                    if (!_isPathPending)
+                    position = target;
+                    if (!_awaitingPath && _remainingPath == null && (_currentPath == null || _currentPath.Count == 0))
                         _movementIntent = false;
-                    MoveTargetPosition = position;
-                    UpdateCameraFollow(0f, snap: false);
-                    return;
+                    break;
                 }
 
-                float distance = MathF.Sqrt(distanceSq);
-                Vector2 desired = new Vector2(toTarget.X, toTarget.Y) / distance;
+                Vector2 desired = new Vector2(toTarget.X, toTarget.Y) / MathF.Max(distance, 0.001f);
                 Vector2 direction = desired;
-
-                // Curve corners only while walking a multi-tile path; go straight to the final tile.
+                // Steer only while there is room to curve: near the end of the path go straight to the tile.
                 if (smooth && _walkDirection != Vector2.Zero && (hasNext || distance > PathCornerRadius * 2f))
                     direction = TurnTowards(_walkDirection, desired, PathTurnRate * deltaTime);
 
-                if (!hasNext && remainingDistance >= distance)
-                {
-                    position = targetPosition;
-                    remainingDistance -= distance;
-
-                    if (_currentPath != null && _currentPath.Count > 0)
-                    {
-                        MoveTowards(_currentPath.Dequeue(), time);
-                        if (remainingDistance <= 0.0001f)
-                        {
-                            _walkDirection = direction;
-                            UpdateFacingFromVector(_walkDirection);
-                            MoveTargetPosition = position;
-                            UpdateCameraFollow(0f, snap: false);
-                            return;
-                        }
-                        continue;
-                    }
-
-                    _walkDirection = Vector2.Zero;
-                    if (!_isPathPending)
-                        _movementIntent = false;
-                    MoveTargetPosition = position;
-                    UpdateCameraFollow(0f, snap: false);
-                    return;
-                }
-
+                // Up to the point where the next tile takes over (or the end): the rest of the step goes on from there.
                 float move = hasNext
-                    ? MathF.Min(remainingDistance, MathF.Max(distance - (smooth ? PathCornerRadius : 0f) + 0.5f, 0.5f))
-                    : MathF.Min(remainingDistance, distance);
-                position += new Vector3(direction * move, toTarget.Z / distance * move);
+                    ? MathF.Min(step, MathF.Max(distance - (smooth ? PathCornerRadius : 0f) + 0.5f, 0.5f))
+                    : MathF.Min(step, distance);
+                position += new Vector3(direction * move, toTarget.Z / MathF.Max(distance, 0.001f) * move);
                 _walkDirection = direction;
-                remainingDistance -= move;
+                step -= move;
             }
 
             if (_walkDirection != Vector2.Zero)
                 UpdateFacingFromVector(_walkDirection);
 
-            MoveTargetPosition = position;
-            UpdateCameraFollow(0f, snap: false);
+            UpdateCameraPosition(position);
         }
 
-        private void UpdateCameraPosition(Vector3 position, bool snapCamera = false)
+        private void UpdateCameraPosition(Vector3 position)
         {
             MoveTargetPosition = position;
-            if (!IsMainWalker) return;
+            if (!IsMainWalker)
+                return;
 
-            UpdateCameraFollow(0f, snap: snapCamera);
+            _mainPlayerCameraController.Apply(position);
         }
 
-        /// <summary>
-        /// Immediately snaps the follow camera and its smoothing state to the walker's current world position.
-        /// Used after map warps so the camera never drags from (0,0,0) or the previous map.
-        /// </summary>
-        public void SnapCameraToCurrentPosition()
+        private void UpdateDebuffTint(double nowMs)
         {
-            if (MoveTargetPosition == Vector3.Zero)
-                MoveTargetPosition = Position;
-            _cameraFollowInitialized = false;
-            _smoothedCameraHeight = float.NaN;
-            _cameraHeightFrame = int.MinValue;
-            UpdateCameraFollow(0f, snap: true);
+            if (nowMs < _nextDebuffTintCheckMs)
+                return;
+
+            // Stagger network-state lookups so a crowd of walkers does not query buffs
+            // on the same frame.
+            _nextDebuffTintCheckMs = nowMs + DebuffTintCheckIntervalMs + (NetworkId & 0x0F);
+
+            Color tint = ResolveDebuffTint(nowMs);
+            if (tint.PackedValue == _activeDebuffTint.PackedValue)
+                return;
+
+            _activeDebuffTint = tint;
+            ApplyTintRecursive(this, tint);
+            InvalidateBuffers(BufferFlagLighting);
         }
 
-        private void UpdateCameraFollow(float deltaTime, bool snap)
+        private Color ResolveDebuffTint(double nowMs)
         {
-            if (!IsMainWalker) return;
+            if (_temporaryDebuffTint.PackedValue != DebuffTintNone.PackedValue)
+            {
+                if (nowMs <= _temporaryDebuffTintUntilMs)
+                    return _temporaryDebuffTint;
 
-            Vector3 desiredTarget = MoveTargetPosition;
-            if (snap || !_cameraFollowInitialized || Vector3.DistanceSquared(_smoothedCameraTarget, desiredTarget) > CameraSnapDistance * CameraSnapDistance)
-            {
-                _smoothedCameraTarget = desiredTarget;
-                _smoothedCameraHeight = _cameraHeightFrom = desiredTarget.Z;
-                _cameraHeightFrame = MuGame.FrameIndex;
-                _cameraFollowInitialized = true;
-            }
-            else
-            {
-                float targetZ = SmoothCameraHeight(desiredTarget.Z);
-                if (deltaTime > 0f)
-                {
-                    float alpha = 1f - MathF.Exp(-CameraFollowSharpness * deltaTime);
-                    _smoothedCameraTarget.X = MathHelper.Lerp(_smoothedCameraTarget.X, desiredTarget.X, alpha);
-                    _smoothedCameraTarget.Y = MathHelper.Lerp(_smoothedCameraTarget.Y, desiredTarget.Y, alpha);
-                    if (MathF.Abs(_smoothedCameraTarget.X - desiredTarget.X) < 0.05f) _smoothedCameraTarget.X = desiredTarget.X;
-                    if (MathF.Abs(_smoothedCameraTarget.Y - desiredTarget.Y) < 0.05f) _smoothedCameraTarget.Y = desiredTarget.Y;
-                }
-                _smoothedCameraTarget.Z = targetZ;
+                _temporaryDebuffTint = DebuffTintNone;
+                _temporaryDebuffTintUntilMs = 0d;
             }
 
-            float x = _currentCameraDistance * MathF.Cos(_cameraPitch) * MathF.Sin(_cameraYaw);
-            float y = _currentCameraDistance * MathF.Cos(_cameraPitch) * MathF.Cos(_cameraYaw);
-            float z = _currentCameraDistance * MathF.Sin(_cameraPitch);
-            var cameraOffset = new Vector3(x, y, z);
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
+                return DebuffTintNone;
 
-            Vector3 camPos = _smoothedCameraTarget + cameraOffset;
-            if (World?.Terrain != null)
+            ushort objectId = IsMainWalker ? charState.Id : NetworkId;
+            if (objectId == 0)
+                return DebuffTintNone;
+
+            bool hasFreeze = charState.HasActiveBuff(DebuffFreeze, objectId);
+            bool hasPoison = charState.HasActiveBuff(DebuffPoison, objectId);
+
+            if (hasFreeze)
+                return DebuffTintIce;
+
+            if (hasPoison)
+                return DebuffTintPoison;
+
+            return DebuffTintNone;
+        }
+
+        public void ApplyTemporaryDebuffTint(byte effectId, float durationSeconds)
+        {
+            Color tint = effectId switch
             {
-                float terrainZ = World.Terrain.RequestTerrainHeight(camPos.X, camPos.Y);
-                float minCamZ = terrainZ + 120f;
-                if (camPos.Z < minCamZ)
-                    camPos.Z = minCamZ;
-            }
+                DebuffFreeze => DebuffTintIce,
+                DebuffPoison => DebuffTintPoison,
+                _ => DebuffTintNone
+            };
 
-            Camera.Instance.FOV = 35 * Constants.FOV_SCALE;
-            Camera.Instance.Position = camPos;
-            Camera.Instance.Target = _smoothedCameraTarget;
+            if (tint.PackedValue == DebuffTintNone.PackedValue)
+                return;
+
+            double nowMs = MuGame.Instance?.GameTime?.TotalGameTime.TotalMilliseconds ?? Environment.TickCount64;
+            double untilMs = nowMs + Math.Max(0.1f, durationSeconds) * 1000d;
+
+            _temporaryDebuffTint = tint;
+            if (untilMs > _temporaryDebuffTintUntilMs)
+                _temporaryDebuffTintUntilMs = untilMs;
+            _nextDebuffTintCheckMs = 0d;
+        }
+
+        private static void ApplyTintRecursive(ModelObject model, Color tint)
+        {
+            model.Color = tint;
+
+            var children = model.Children.GetSnapshotArray();
+            for (int i = 0; i < children.Length; i++)
+            {
+                if (children[i] is ModelObject childModel)
+                    ApplyTintRecursive(childModel, tint);
+            }
         }
 
         private void MoveTowards(Vector2 target, GameTime gameTime)
         {
-            _holdPosition = false;
-            Location = target;
+            // Advance the current walk without invalidating the rest of its steps.
+            OnLocationChanged(_location, target);
 
             if (this is MonsterObject monster)
             {
@@ -1115,49 +1047,17 @@ namespace Client.Main.Objects
 
         private void HandleMouseInput()
         {
-            var mouseState = MuGame.Instance.Mouse;
-            int currentScroll = mouseState.ScrollWheelValue;
-            int scrollDiff = currentScroll - _previousScrollValue;
-            if (scrollDiff != 0 && _mouseScroolToZoom)
-            {
-                float zoomChange = scrollDiff / 120f * 100f;
-                _targetCameraDistance = MathHelper.Clamp(
-                    _targetCameraDistance - zoomChange,
-                    _minCameraDistance,
-                    _maxCameraDistance);
-            }
-            _previousScrollValue = currentScroll;
+            _mainPlayerCameraController.Update(MuGame.Instance.GameTime);
 
-            if (mouseState.MiddleButton == ButtonState.Pressed)
+            // Showcase camera: a hero standing still turns to face it.
+            if (_mainPlayerCameraController.Showcase)
             {
-                if (!_isRotating)
+                var standing = new Vector2(MoveTargetPosition.X - Position.X, MoveTargetPosition.Y - Position.Y).LengthSquared() < 25f;
+                if (standing)
                 {
-                    _isRotating = true;
-                    _wasRotating = false;
+                    Vector2 toCamera = _mainPlayerCameraController.TowardCamera;
+                    SetFacingAngleZ(MathF.Atan2(toCamera.X, -toCamera.Y));
                 }
-                else
-                {
-                    var delta = (mouseState.Position - MuGame.Instance.PrevMouseState.Position).ToVector2();
-                    if (delta.LengthSquared() > 0)
-                    {
-                        _cameraYaw -= delta.X * _rotationSensitivity;
-                        _cameraPitch = MathHelper.Clamp(_cameraPitch - delta.Y * _rotationSensitivity, _minPitch, _maxPitch);
-                        _cameraYaw = MathHelper.WrapAngle(_cameraYaw);
-                        _wasRotating = true;
-                    }
-                }
-            }
-            else if (mouseState.MiddleButton == ButtonState.Released &&
-                     MuGame.Instance.PrevMouseState.MiddleButton == ButtonState.Pressed)
-            {
-                if (!_wasRotating)
-                {
-                    _targetCameraDistance = _defaultCameraDistance;
-                    _cameraYaw = _defaultCameraYaw;
-                    _cameraPitch = _defaultCameraPitch;
-                }
-                _isRotating = false;
-                _wasRotating = false;
             }
         }
 
@@ -1165,13 +1065,6 @@ namespace Client.Main.Objects
         /// Hook for derived walkers to run logic after input but before position/rotation updates.
         /// </summary>
         protected virtual void BeforeUpdatePosition(GameTime gameTime)
-        {
-        }
-
-        /// <summary>
-        /// Hook for derived walkers to refresh MoveSpeed before stepping continuous movement on the same frame.
-        /// </summary>
-        protected virtual void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
         {
         }
 
@@ -1190,12 +1083,6 @@ namespace Client.Main.Objects
             }
         }
 
-        protected void SnapFacingAngle(Vector3 angle)
-        {
-            Angle = angle;
-            _targetAngle = angle;
-        }
-
         private void UpdateFacingFromVector(Vector2 direction, bool immediate = false)
         {
             if (direction.LengthSquared() <= 0.0001f) return;
@@ -1205,9 +1092,13 @@ namespace Client.Main.Objects
         }
 
         protected bool _movementIntent;
-        protected bool _isJoystickControlled;
-        protected bool _holdPosition;
         public bool MovementIntent => _movementIntent;
+
+        public override void Dispose()
+        {
+            CancelMovement();
+            base.Dispose();
+        }
 
         // protected override void Dispose(bool disposing)
         // {
@@ -1218,22 +1109,31 @@ namespace Client.Main.Objects
         //     base.Dispose(disposing);
         // }
 
-        protected virtual bool IsCurrentlyRunning => false;
-        protected virtual float ContinuousMoveSeconds => 0f;
-
-        /// <summary>
-        /// Hook for derived walkers to reset walk-to-run timers when stopping, changing map, or entering safe zone.
-        /// </summary>
-        protected virtual void OnMovementStateReset()
-        {
-        }
-
         protected override void OnWorldChanged(WorldControl newWorld, WorldControl prevWorld)
         {
+            if (!ReferenceEquals(newWorld, prevWorld))
+            {
+                CancelMovement();
+                _targetPositionDirty = true;
+                _pendingTerrainSnap = newWorld is WalkableWorldControl;
+                MoveTargetPosition = Vector3.Zero;
+                _walkDirection = Vector2.Zero;
+            }
+
             base.OnWorldChanged(newWorld, prevWorld);
-            OnMovementStateReset();
-            UpdateCameraPosition(Position, snapCamera: true);
-            UpdatePosition(new GameTime());
+
+            // During initial world construction the terrain may not be ready yet. The scene
+            // and map controllers call SnapToTerrainHeight again after initialization.
+            if (newWorld is WalkableWorldControl &&
+                newWorld.Status == GameControlStatus.Ready &&
+                newWorld.Terrain?.Status == GameControlStatus.Ready)
+            {
+                SnapToTerrainHeight();
+            }
+            else
+            {
+                UpdateCameraPosition(Position);
+            }
         }
     }
 }

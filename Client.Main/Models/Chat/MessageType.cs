@@ -14,7 +14,6 @@ namespace Client.Main.Models
         GM,
 
         Info,
-        GlobalPost,
 
         Unknown = -1
     }

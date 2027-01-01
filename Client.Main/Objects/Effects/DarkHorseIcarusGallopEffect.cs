@@ -110,7 +110,7 @@ namespace Client.Main.Objects.Effects
             if (model.Actions == null || model.Actions.Length == 0)
                 return;
 
-            int runAction = 2;
+            int runAction = _vehicle.RunActionIndex;
             if (runAction < 0 || runAction >= model.Actions.Length)
                 return;
 

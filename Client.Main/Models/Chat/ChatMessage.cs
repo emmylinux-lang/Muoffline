@@ -9,83 +9,28 @@ namespace Client.Main.Models
         public string SenderID { get; }
         public string Text { get; }
         public MessageType Type { get; }
-        public bool IsOutgoing { get; }
         public DateTime Timestamp { get; }
 
         public string DisplayText { get; private set; }
-        public string PrefixText { get; private set; } = string.Empty;
 
-        public ChatMessage(string senderId, string text, MessageType type, bool isOutgoing = false)
+        public ChatMessage(string senderId, string text, MessageType type)
         {
             SenderID = senderId ?? string.Empty;
             Text = text ?? string.Empty;
             Type = type;
-            IsOutgoing = isOutgoing;
             Timestamp = DateTime.UtcNow;
             UpdateDisplayText();
         }
 
         public void UpdateDisplayText()
         {
-            switch (Type)
+            if (!string.IsNullOrEmpty(SenderID))
             {
-                case MessageType.System:
-                    PrefixText = "[Hệ thống] ";
-                    DisplayText = string.IsNullOrEmpty(SenderID) || string.Equals(SenderID, "System", StringComparison.OrdinalIgnoreCase)
-                        ? $"{PrefixText}{Text}"
-                        : $"{PrefixText}{SenderID}: {Text}";
-                    break;
-
-                case MessageType.Whisper:
-                    if (!string.IsNullOrEmpty(SenderID))
-                    {
-                        PrefixText = IsOutgoing ? $"[Thì thầm] Đến {SenderID}: " : $"[Thì thầm] Từ {SenderID}: ";
-                        DisplayText = $"{PrefixText}{Text}";
-                    }
-                    else
-                    {
-                        PrefixText = "[Thì thầm] ";
-                        DisplayText = $"{PrefixText}{Text}";
-                    }
-                    break;
-
-                case MessageType.Party:
-                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Nhóm] " : $"[Nhóm] {SenderID}: ";
-                    DisplayText = $"{PrefixText}{Text}";
-                    break;
-
-                case MessageType.Guild:
-                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Guild] " : $"[Guild] {SenderID}: ";
-                    DisplayText = $"{PrefixText}{Text}";
-                    break;
-
-                case MessageType.Union:
-                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Liên minh] " : $"[Liên minh] {SenderID}: ";
-                    DisplayText = $"{PrefixText}{Text}";
-                    break;
-
-                case MessageType.Gens:
-                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[Gens] " : $"[Gens] {SenderID}: ";
-                    DisplayText = $"{PrefixText}{Text}";
-                    break;
-
-                case MessageType.GlobalPost:
-                    PrefixText = string.IsNullOrEmpty(SenderID) ? "[GPost] " : $"[GPost] {SenderID}: ";
-                    DisplayText = $"{PrefixText}{Text}";
-                    break;
-
-                default:
-                    if (!string.IsNullOrEmpty(SenderID))
-                    {
-                        PrefixText = $"{SenderID} : ";
-                        DisplayText = $"{PrefixText}{Text}";
-                    }
-                    else
-                    {
-                        PrefixText = string.Empty;
-                        DisplayText = Text;
-                    }
-                    break;
+                DisplayText = $"{SenderID} : {Text}";
+            }
+            else
+            {
+                DisplayText = Text;
             }
         }
 

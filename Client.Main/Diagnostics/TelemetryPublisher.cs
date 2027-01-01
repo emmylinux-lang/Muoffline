@@ -1,9 +1,7 @@
 #nullable enable annotations
 
 using System.Diagnostics;
-#if !IOS
 using System.IO.Pipes;
-#endif
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -44,27 +42,18 @@ public sealed class TelemetryPublisher : IAsyncDisposable
             },
             _ => Interlocked.Increment(ref _droppedMessages));
 
-#if !IOS
         using var process = Process.GetCurrentProcess();
-        string processName = process.ProcessName;
-        int processId = Environment.ProcessId;
-        DateTime startedUtc = process.StartTime.ToUniversalTime();
-#else
-        string processName = "MuIos";
-        int processId = 0;
-        DateTime startedUtc = DateTime.UtcNow;
-#endif
         _clientInfo = new TelemetryClientInfo
         {
-            ProcessName = processName,
+            ProcessName = process.ProcessName,
             MachineName = Environment.MachineName,
             Framework = RuntimeInformation.FrameworkDescription,
             OperatingSystem = RuntimeInformation.OSDescription,
             Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
             ClientVersion = typeof(MuGame).Assembly.GetName().Version?.ToString() ?? "unknown",
-            ProcessId = processId,
+            ProcessId = Environment.ProcessId,
             ProcessorCount = Environment.ProcessorCount,
-            StartedUtc = startedUtc
+            StartedUtc = process.StartTime.ToUniversalTime()
         };
     }
 
@@ -77,13 +66,11 @@ public sealed class TelemetryPublisher : IAsyncDisposable
 
     public void Start()
     {
-#if !IOS
         if (!_options.Enabled || Interlocked.Exchange(ref _started, 1) != 0)
             return;
 
         _nextSampleTimestamp = Stopwatch.GetTimestamp();
         _worker = Task.Run(() => RunAsync(_cts.Token));
-#endif
     }
 
     public bool TryBeginSnapshot()
@@ -152,10 +139,6 @@ public sealed class TelemetryPublisher : IAsyncDisposable
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-#if IOS
-        await Task.CompletedTask;
-        return;
-#else
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -213,7 +196,6 @@ public sealed class TelemetryPublisher : IAsyncDisposable
                 break;
             }
         }
-#endif
     }
 
     private static async Task WriteEnvelopeAsync(

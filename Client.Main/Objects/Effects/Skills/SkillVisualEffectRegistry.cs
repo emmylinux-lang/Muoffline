@@ -92,7 +92,8 @@ namespace Client.Main.Objects.Effects.Skills
             {
                 MuGame.TaskScheduler?.QueueTask(
                     async () => await spawned.Load(),
-                    Client.Main.Controllers.TaskScheduler.Priority.High);
+                    Client.Main.Controllers.TaskScheduler.Priority.High,
+                    $"SkillEffect.Load.{spawned.GetType().Name}");
             }
 
             return true;

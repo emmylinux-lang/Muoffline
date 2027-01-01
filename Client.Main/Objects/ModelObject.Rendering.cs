@@ -1,3 +1,4 @@
+﻿using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Graphics;
@@ -14,6 +15,23 @@ namespace Client.Main.Objects
 {
     public abstract partial class ModelObject
     {
+        private static int _lastDynamicLightingErrorFrame = -300;
+        private enum MeshShaderKind : byte
+        {
+            AlphaTest = 0,
+            DynamicLighting = 1,
+            ItemMaterial = 2,
+            MonsterMaterial = 3,
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ApplyQualityModelSampler(GraphicsDevice graphicsDevice)
+        {
+            SamplerState sampler = GraphicsManager.GetQualityLinearWrapSamplerState();
+            if (!ReferenceEquals(graphicsDevice.SamplerStates[0], sampler))
+                graphicsDevice.SamplerStates[0] = sampler;
+        }
+
         // Struct to hold shader selection results
         private readonly struct ShaderSelection
         {
@@ -21,6 +39,7 @@ namespace Client.Main.Objects
             public readonly bool UseItemMaterial;
             public readonly bool UseMonsterMaterial;
             public readonly bool NeedsSpecialShader;
+            public readonly MeshShaderKind Kind;
 
             public ShaderSelection(bool useDynamicLighting, bool useItemMaterial, bool useMonsterMaterial)
             {
@@ -28,6 +47,13 @@ namespace Client.Main.Objects
                 UseItemMaterial = useItemMaterial;
                 UseMonsterMaterial = useMonsterMaterial;
                 NeedsSpecialShader = useItemMaterial || useMonsterMaterial || useDynamicLighting;
+                Kind = useItemMaterial
+                    ? MeshShaderKind.ItemMaterial
+                    : useMonsterMaterial
+                        ? MeshShaderKind.MonsterMaterial
+                        : useDynamicLighting
+                            ? MeshShaderKind.DynamicLighting
+                            : MeshShaderKind.AlphaTest;
             }
         }
 
@@ -37,18 +63,24 @@ namespace Client.Main.Objects
             public readonly Texture2D Texture;
             public readonly BlendState BlendState;
             public readonly bool TwoSided;
+            public readonly MeshShaderKind ShaderKind;
+            public readonly int DrawOrder;
 
-            public MeshStateKey(Texture2D tex, BlendState blend, bool twoSided)
+            public MeshStateKey(Texture2D tex, BlendState blend, bool twoSided, MeshShaderKind shaderKind, int drawOrder)
             {
                 Texture = tex;
                 BlendState = blend;
                 TwoSided = twoSided;
+                ShaderKind = shaderKind;
+                DrawOrder = drawOrder;
             }
 
             public bool Equals(MeshStateKey other) =>
                 ReferenceEquals(Texture, other.Texture) &&
                 ReferenceEquals(BlendState, other.BlendState) &&
-                TwoSided == other.TwoSided;
+                TwoSided == other.TwoSided &&
+                ShaderKind == other.ShaderKind &&
+                DrawOrder == other.DrawOrder;
 
             public override bool Equals(object obj) => obj is MeshStateKey o && Equals(o);
 
@@ -60,34 +92,168 @@ namespace Client.Main.Objects
                     h = h * 31 + (Texture?.GetHashCode() ?? 0);
                     h = h * 31 + (BlendState?.GetHashCode() ?? 0);
                     h = h * 31 + (TwoSided ? 1 : 0);
+                    h = h * 31 + (int)ShaderKind;
+                    h = h * 31 + DrawOrder;
                     return h;
                 }
             }
         }
 
-        // Reuse for grouping to avoid allocations
-        private readonly Dictionary<MeshStateKey, List<int>> _meshGroups = new Dictionary<MeshStateKey, List<int>>(32);
-        private readonly Stack<List<int>> _meshGroupPool = new Stack<List<int>>(32);
+        private sealed class FastMeshBatchBuffer
+        {
+            public DynamicVertexBuffer VertexBuffer;
+            public DynamicIndexBuffer IndexBuffer;
+            public bool IndexBufferIs16Bit;
+            public int PrimitiveCount;
+            public int MeshHash;
+            public Color Color;
+            public uint PoseVersion;
+            public bool IsValid;
+        }
+
+        // Persistent render plans. Mesh classification and state grouping are rebuilt only
+        // when material visibility or texture state changes, not once per object per frame.
+        private readonly Dictionary<MeshStateKey, List<int>> _opaqueMeshPlan = new(32);
+        private readonly Dictionary<MeshStateKey, List<int>> _transparentMeshPlan = new(32);
+        private readonly Dictionary<MeshStateKey, FastMeshBatchBuffer> _fastMeshBatchBuffers = new(16);
+        private readonly Stack<List<int>> _meshGroupPool = new(64);
+        private uint _meshRenderPlanVersion = 1;
+        private uint _builtMeshRenderPlanVersion;
+        private uint _meshRenderPlanRevision;
+        private BlendState _plannedBlendState;
+        private BlendState _plannedBlendMeshState;
+        private bool _plannedLowQuality;
+        private bool _plannedPreserveBlendMeshes;
+        private int _plannedShaderConfig;
+
+        /// <summary>
+        /// Options that decide which shader (and GPU or CPU skinning) a mesh uses. Caches built from those decisions
+        /// (the mesh render plan, the GPU-skinned-only shortcut) must be rebuilt when this changes: the quality
+        /// preset and the settings window change the options at runtime.
+        /// </summary>
+        internal static int CurrentShaderConfig =>
+            (Constants.ENABLE_GPU_SKINNING ? 1 : 0) |
+            (Constants.ENABLE_DYNAMIC_LIGHTING_SHADER ? 2 : 0) |
+            (Constants.ENABLE_ITEM_MATERIAL_SHADER ? 4 : 0) |
+            (Constants.ENABLE_MONSTER_MATERIAL_SHADER ? 8 : 0);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private List<int> RentMeshList()
             => _meshGroupPool.Count > 0 ? _meshGroupPool.Pop() : new List<int>(8);
 
-        private void ReleaseMeshGroups()
+        private void ReleaseMeshGroupDictionary(Dictionary<MeshStateKey, List<int>> groups)
         {
-            if (_meshGroups.Count == 0)
+            if (groups.Count == 0)
                 return;
 
-            foreach (var list in _meshGroups.Values)
+            foreach (var list in groups.Values)
             {
                 list.Clear();
-                // Avoid unbounded growth in extreme cases
                 if (list.Capacity > 128)
                     list.Capacity = 128;
                 _meshGroupPool.Push(list);
             }
 
-            _meshGroups.Clear();
+            groups.Clear();
+        }
+
+        private void ClearMeshRenderPlans()
+        {
+            ReleaseMeshGroupDictionary(_opaqueMeshPlan);
+            ReleaseMeshGroupDictionary(_transparentMeshPlan);
+            _builtMeshRenderPlanVersion = 0;
+        }
+
+        private void InvalidateMeshRenderPlan()
+        {
+            ReleaseFastMeshBatchBuffers();
+            _builtStaticMapInstancingPlanVersion = 0;
+            _staticMapInstancingMeshPlanCount = 0;
+            _staticMapInstancingOpaqueMeshCount = 0;
+            _staticMapInstancingPlanRetryFrame = 0;
+            _staticMapInstancingPlanValidationFrame = 0;
+            unchecked { _meshRenderPlanVersion++; }
+            if (_meshRenderPlanVersion == 0)
+                _meshRenderPlanVersion = 1;
+            _sortTextureHintDirty = true;
+            _sortTextureHint = null;
+        }
+
+        private Dictionary<MeshStateKey, List<int>> GetMeshRenderPlan(bool isAfterDraw)
+        {
+            EnsureMeshRenderPlans();
+            return isAfterDraw ? _transparentMeshPlan : _opaqueMeshPlan;
+        }
+
+        private void EnsureMeshRenderPlans()
+        {
+            // A shader option changed at runtime: everything planned from shader decisions (static map
+            // instancing plan, fast mesh batches) goes stale together with the render plan.
+            if (_builtMeshRenderPlanVersion != 0 && _plannedShaderConfig != CurrentShaderConfig)
+                InvalidateMeshRenderPlan();
+
+            bool preserveBlendMeshes = RenderPolicy.PreserveBlendMeshesInLowQuality;
+            if (_builtMeshRenderPlanVersion == _meshRenderPlanVersion &&
+                ReferenceEquals(_plannedBlendState, BlendState) &&
+                ReferenceEquals(_plannedBlendMeshState, BlendMeshState) &&
+                _plannedLowQuality == LowQuality &&
+                _plannedPreserveBlendMeshes == preserveBlendMeshes &&
+                _plannedShaderConfig == CurrentShaderConfig)
+            {
+                return;
+            }
+
+            RebuildMeshRenderPlans(preserveBlendMeshes);
+        }
+
+        private void RebuildMeshRenderPlans(bool preserveBlendMeshes)
+        {
+            ReleaseMeshGroupDictionary(_opaqueMeshPlan);
+            ReleaseMeshGroupDictionary(_transparentMeshPlan);
+
+            if (Model?.Meshes != null && _meshes != null)
+            {
+                int meshCount = Math.Min(Model.Meshes.Length, _meshes.Length);
+                for (int meshIndex = 0; meshIndex < meshCount; meshIndex++)
+                {
+                    if (IsHiddenMesh(meshIndex))
+                        continue;
+
+                    bool isBlend = IsBlendMesh(meshIndex);
+                    bool isRgba = _meshes[meshIndex].IsRgba;
+                    // Far actors drop their blend meshes (glows, wing effects). Map scenery keeps them: whole map
+                    // objects can be made of blend meshes (Icarus walls use "_R" textures) and would vanish.
+                    if (LowQuality && isBlend && !preserveBlendMeshes && !IsMapPlacementObject)
+                        continue;
+
+                    var target = (isRgba || isBlend) ? _transparentMeshPlan : _opaqueMeshPlan;
+                    Texture2D texture = _meshes[meshIndex].Texture;
+                    bool twoSided = IsMeshTwoSided(meshIndex, isBlend);
+                    BlendState blend = GetMeshBlendState(meshIndex, isBlend);
+                    MeshShaderKind shaderKind = DetermineShaderForMesh(meshIndex).Kind;
+                    int drawOrder = shaderKind == MeshShaderKind.AlphaTest && (isRgba || isBlend)
+                        ? meshIndex
+                        : -1;
+                    var key = new MeshStateKey(texture, blend, twoSided, shaderKind, drawOrder);
+
+                    if (!target.TryGetValue(key, out List<int> list))
+                    {
+                        list = RentMeshList();
+                        target.Add(key, list);
+                    }
+
+                    list.Add(meshIndex);
+                }
+            }
+
+            _plannedBlendState = BlendState;
+            _plannedBlendMeshState = BlendMeshState;
+            _plannedLowQuality = LowQuality;
+            _plannedPreserveBlendMeshes = preserveBlendMeshes;
+            _plannedShaderConfig = CurrentShaderConfig;
+            _builtMeshRenderPlanVersion = _meshRenderPlanVersion;
+            // Blend state and quality can also trigger a rebuild without invalidating the model.
+            unchecked { _meshRenderPlanRevision++; }
         }
 
         // Hint for world-level batching: returns first visible mesh texture (if any)
@@ -99,12 +265,12 @@ namespace Client.Main.Objects
             _sortTextureHintDirty = false;
             _sortTextureHint = null;
 
-            if (_boneTextures == null)
+            if (_meshes == null)
                 return null;
 
-            for (int i = 0; i < _boneTextures.Length; i++)
+            for (int i = 0; i < _meshes.Length; i++)
             {
-                var tex = _boneTextures[i];
+                var tex = _meshes[i].Texture;
                 if (tex != null && !IsHiddenMesh(i))
                 {
                     _sortTextureHint = tex;
@@ -113,6 +279,16 @@ namespace Client.Main.Objects
             }
 
             return _sortTextureHint;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsStaticMapMeshQueuedForInstancing(int mesh)
+        {
+            int[] frameTags = _staticMapInstancedMeshFrameTags;
+            if (frameTags == null || (uint)mesh >= (uint)frameTags.Length)
+                return false;
+
+            return frameTags[mesh] == MuGame.FrameIndex + 1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -144,16 +320,44 @@ namespace Client.Main.Objects
             return isBlendMesh ? BlendMeshState : BlendState;
         }
 
+        // Mesh draws set the blend and rasterizer states only when they change; DrawModel and the deferred mesh
+        // queue restore them once at the end instead of after every mesh.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SetMeshBlendState(GraphicsDevice gd, BlendState state)
+        {
+            if (!ReferenceEquals(gd.BlendState, state))
+                gd.BlendState = state;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SetMeshRasterizerState(GraphicsDevice gd, RasterizerState state)
+        {
+            if (!ReferenceEquals(gd.RasterizerState, state))
+                gd.RasterizerState = state;
+        }
+
+        /// <summary>Alpha cut for a cut-out (RGBA) mesh drawn with depth writes; see DepthAlphaCutoff in DynamicLighting.fx.</summary>
+        private const float CutoutDepthAlpha = 0.5f;
+
+        private bool IsDepthWritingCutout(int mesh, bool isBlendMesh) =>
+            !isBlendMesh && _meshes != null && (uint)mesh < (uint)_meshes.Length && _meshes[mesh].IsRgba;
+
+        private static float GetAdditiveAlphaCutoff(BlendState blend) =>
+            blend != null && blend.ColorBlendFunction == BlendFunction.Add &&
+            blend.ColorDestinationBlend == Blend.One &&
+            (blend.ColorSourceBlend == Blend.One || blend.ColorSourceBlend == Blend.SourceAlpha)
+                ? 8f / 255f : 0f;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool IsMeshTwoSided(int mesh, bool isBlendMesh)
         {
             if (ForceTwoSidedMeshes)
                 return true;
 
-            if (_meshIsRGBA == null || mesh < 0 || mesh >= _meshIsRGBA.Length)
+            if (_meshes == null || mesh < 0 || mesh >= _meshes.Length)
                 return false;
 
-            if (_meshIsRGBA[mesh] || isBlendMesh)
+            if (_meshes[mesh].IsRgba || isBlendMesh)
                 return true;
 
             if (Model?.Meshes != null && mesh < Model.Meshes.Length)
@@ -165,31 +369,92 @@ namespace Client.Main.Objects
             return false;
         }
 
+        /// <summary>Diagnostics (StressHarness): texture, RGBA and two-sidedness of every mesh.</summary>
+        internal string DescribeMeshesForDiagnostics()
+        {
+            if (_meshes == null || Model?.Meshes == null)
+                return "no meshes";
+            var parts = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < _meshes.Length && i < Model.Meshes.Length; i++)
+                parts.Add($"#{i} tex={Model.Meshes[i].TexturePath} rgba={_meshes[i].IsRgba} twoSided={IsMeshTwoSided(i, IsBlendMesh(i))} blend={IsBlendMesh(i)}");
+            return string.Join(" | ", parts);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool IsTransparentMesh(int mesh, bool isBlendMesh)
         {
             if (isBlendMesh)
                 return true;
 
-            return _meshIsRGBA != null && (uint)mesh < (uint)_meshIsRGBA.Length && _meshIsRGBA[mesh];
+            return _meshes != null && (uint)mesh < (uint)_meshes.Length && _meshes[mesh].IsRgba;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected internal bool IsHiddenMesh(int mesh)
+        protected virtual bool ShouldRenderMesh(int mesh)
         {
-            if (_meshHiddenByScript == null || (uint)mesh >= (uint)_meshHiddenByScript.Length)
+            return true;
+        }
+
+        /// <summary>
+        /// Meshes drawn only by additional passes (e.g. SourceMain RENDER_BRIGHT wing layers).
+        /// They are skipped by the base pass but keep their buffers up to date.
+        /// </summary>
+        protected virtual bool IsOverlayOnlyMesh(int mesh) => PcRoomEffect && mesh != 0;
+
+        /// <summary>
+        /// Per-mesh BodyLight multiplier of the base pass (SourceMain sets b->BodyLight before
+        /// RenderMesh calls of single meshes). Must stay constant, or the buffers must be invalidated.
+        /// </summary>
+        protected virtual Vector3 GetMeshBodyLight(int mesh) =>
+            (PcRoomEffect && mesh == 0 ? new Vector3(0.9f, 0.7f, 1f) : Vector3.One) * _statusBodyLight;
+
+        private Vector3 _statusBodyLight = Vector3.One;
+
+        /// <summary>
+        /// b-&gt;BodyLight of debuffed characters (RenderPartObject, ZzzObject.cpp:1097: poison / freeze tints).
+        /// Applies to this model only; callers propagate it to equipment parts.
+        /// </summary>
+        internal Vector3 StatusBodyLight
+        {
+            get => _statusBodyLight;
+            set
+            {
+                if (_statusBodyLight == value)
+                    return;
+                _statusBodyLight = value;
+                InvalidateBuffers(MeshDirtyFlags.Lighting | MeshDirtyFlags.Material);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsHiddenMesh(int mesh) => IsMeshExcludedFromBuffers(mesh) || IsOverlayOnlyMesh(mesh);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsMeshExcludedFromBuffers(int mesh)
+        {
+            if (_meshes == null || (uint)mesh >= (uint)_meshes.Length)
                 return false;
 
-            return HiddenMesh == mesh || HiddenMesh == -2 || _meshHiddenByScript[mesh];
+            return !ShouldRenderMesh(mesh) ||
+                   HiddenMesh == mesh || HiddenMesh == -2 || _meshes[mesh].HiddenByScript;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected virtual bool IsBlendMesh(int mesh)
         {
-            if (_meshBlendByScript == null || (uint)mesh >= (uint)_meshBlendByScript.Length)
+            if (_meshes == null || (uint)mesh >= (uint)_meshes.Length)
                 return false;
 
-            return BlendMesh == mesh || BlendMesh == -2 || _meshBlendByScript[mesh];
+            if (BlendMesh == -2 || _meshes[mesh].BlendByScript)
+                return true;
+
+            // SourceMain5.2 BMD::RenderMesh parity: the blend pass triggers when the
+            // mesh's TEXTURE slot equals BlendMesh ("m->Texture == blendMeshIndex"),
+            // not when the mesh index equals it.
+            if (BlendMesh >= 0 && Model != null && (uint)mesh < (uint)Model.Meshes.Length)
+                return Model.Meshes[mesh].Texture == BlendMesh;
+
+            return false;
         }
 
         /// <summary>
@@ -220,53 +485,14 @@ namespace Client.Main.Objects
             return true;
         }
 
-        /// <summary>
-        /// Meshes drawn exclusively via explicit overlay passes (e.g. Wing of Storm/Ruin additive sheets)
-        /// so they are skipped in base/after passes and not double-blended.
-        /// </summary>
-        protected virtual bool IsOverlayOnlyMesh(int mesh) => false;
-
-        /// <summary>
-        /// Per-mesh BodyLight multiplier of the base pass.
-        /// </summary>
-        protected virtual Vector3 GetMeshBodyLight(int mesh) => _statusBodyLight;
-
-        private Vector3 _statusBodyLight = Vector3.One;
-
-        /// <summary>
-        /// BodyLight tint of debuffed characters (poison / freeze tints).
-        /// </summary>
-        internal Vector3 StatusBodyLight
-        {
-            get => _statusBodyLight;
-            set
-            {
-                if (_statusBodyLight == value)
-                    return;
-                _statusBodyLight = value;
-                InvalidateBuffers(BUFFER_FLAG_LIGHTING);
-            }
-        }
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private ShaderSelection DetermineShaderForMesh(int mesh)
         {
-            // Only force standard path for fading monsters (to guarantee alpha/darken visibility)
-            if (this is MonsterObject mo && mo.IsDead)
-                return new ShaderSelection(false, false, false);
-
-            // Item material shader (for upgraded, excellent, ancient, or chrome items)
-            bool hasItemVisual = EffectiveItemLevel >= 7 ||
-                                 HasExcellentGlow ||
-                                 IsAncientItem ||
-                                 (GraphicsManager.Instance.ItemMaterialEffect?.Parameters["ItemChromeColor"] != null &&
-                                  (EffectiveItemLevel >= 3 ||
-                                   Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(MaterialItemGroup, MaterialItemIndex) > 0));
-            bool isAttachedMesh = mesh >= Content.BMDLoader.Instance.GetFirstAttachedMesh(Model);
+            // Item material shader (for excellent/ancient/high level items)
             bool useItemMaterial = Constants.ENABLE_ITEM_MATERIAL_SHADER &&
-                                   hasItemVisual &&
-                                   !isAttachedMesh &&
+                                   HasItemMaterialEffect &&
                                    GraphicsManager.Instance.ItemMaterialEffect != null &&
+                                   !IsAttachedMesh(mesh) &&
                                    ShouldApplyItemMaterial(mesh);
 
             // Monster material shader
@@ -274,13 +500,97 @@ namespace Client.Main.Objects
                                       EnableCustomShader &&
                                       GraphicsManager.Instance.MonsterMaterialEffect != null;
 
-            // Dynamic lighting shader (used when no special material is active)
+            // Dynamic lighting shader (used when no special material is active). Bright ("_R") / blend meshes of map
+            // scenery stay unlit like SourceMain5.2 RenderMesh (additive, texture x terrain light x BlendMeshLight);
+            // lit by ambient + sun they turn white (Icarus walls).
             bool useDynamicLighting = AllowDynamicLightingShader &&
                                       !useItemMaterial && !useMonsterMaterial &&
+                                      !(IsMapPlacementObject && IsBlendMesh(mesh)) &&
                                       Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
                                       GraphicsManager.Instance.DynamicLightingEffect != null;
 
             return new ShaderSelection(useDynamicLighting, useItemMaterial, useMonsterMaterial);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool CanUseGpuSkinGeometry()
+        {
+            return SupportsGpuDynamicSkinning &&
+                   Constants.ENABLE_GPU_SKINNING &&
+                   AllowGpuSkinning &&
+                   !UsesMutableMeshData &&
+                   GetVertexDeformer() == null;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool CanUseGpuSkinningForMesh(int mesh)
+        {
+            if (!CanUseGpuSkinGeometry())
+                return false;
+
+            ShaderSelection selection = DetermineShaderForMesh(mesh);
+            if (selection.UseItemMaterial)
+            {
+                return TryGetTechnique(
+                    GraphicsManager.Instance.ItemMaterialEffect,
+                    "BasicColorDrawing_Skinned") != null;
+            }
+
+            if (selection.UseMonsterMaterial)
+            {
+                return TryGetTechnique(
+                    GraphicsManager.Instance.MonsterMaterialEffect,
+                    "MonsterMaterialDrawing_Skinned") != null;
+            }
+
+            return selection.UseDynamicLighting &&
+                   TryGetTechnique(
+                       GraphicsManager.Instance.DynamicLightingEffect,
+                       "DynamicLighting_Skinned") != null;
+        }
+
+        private bool TryResolveMaterialMeshBuffers(
+            int mesh,
+            Effect effect,
+            string baseTechniqueName,
+            string skinnedTechniqueName,
+            out VertexBuffer vertexBuffer,
+            out IndexBuffer indexBuffer,
+            out bool usingGpuSkinning)
+        {
+            vertexBuffer = null;
+            indexBuffer = null;
+            usingGpuSkinning = false;
+
+            EffectTechnique baseTechnique = TryGetTechnique(effect, baseTechniqueName) ??
+                                            (effect != null && effect.Techniques.Count > 0
+                                                ? effect.Techniques[0]
+                                                : null);
+            if (baseTechnique == null)
+                return false;
+
+            if (CanUseGpuSkinningForMesh(mesh) && EnsureGpuSkinnedMeshForMainPass(mesh))
+            {
+                var state = _meshes[mesh];
+                EffectTechnique skinnedTechnique = TryGetTechnique(effect, skinnedTechniqueName);
+                if (skinnedTechnique != null &&
+                    state.GpuVertexBuffer != null && !state.GpuVertexBuffer.IsDisposed &&
+                    state.GpuIndexBuffer != null && !state.GpuIndexBuffer.IsDisposed &&
+                    TryUploadGpuSkinBoneMatrices(effect, state.GpuBoneCount))
+                {
+                    effect.CurrentTechnique = skinnedTechnique;
+                    vertexBuffer = state.GpuVertexBuffer;
+                    indexBuffer = state.GpuIndexBuffer;
+                    usingGpuSkinning = true;
+                    return true;
+                }
+            }
+
+            effect.CurrentTechnique = baseTechnique;
+            vertexBuffer = _meshes?[mesh]?.CpuVertexBuffer;
+            indexBuffer = _meshes?[mesh]?.CpuIndexBuffer;
+            return vertexBuffer != null && !vertexBuffer.IsDisposed &&
+                   indexBuffer != null && !indexBuffer.IsDisposed;
         }
 
         // Determines if this mesh needs special shader path and cannot use fast alpha path
@@ -289,9 +599,222 @@ namespace Client.Main.Objects
             return DetermineShaderForMesh(mesh).NeedsSpecialShader;
         }
 
+        private bool DrawRootBlobShadowIfNeeded(
+            bool isAfterDraw,
+            Matrix view,
+            Matrix projection,
+            Vector3 worldPosition)
+        {
+            bool representedInShadowMap = UsesRenderedShadowMapForCurrentObject();
+            bool persistentActorShadow = RequiresPersistentActorGroundShadow();
+            bool needsSafetyBlob = representedInShadowMap &&
+                                   (persistentActorShadow || NeedsModularShadowSafetyBlob());
+
+            if (isAfterDraw ||
+                !RenderShadow ||
+                (LowQuality && !persistentActorShadow) ||
+                (representedInShadowMap && !needsSafetyBlob) ||
+                (Constants.ENABLE_DAY_NIGHT_CYCLE && SunCycleManager.IsNight) ||
+                !ShouldUseBlobShadowForCurrentPass() ||
+                !TryGetGroundBlobShadowMatrix(out Matrix shadowMatrix))
+            {
+                return false;
+            }
+
+            // Modular player/NPC actors can temporarily have only a subset of body-part
+            // casters ready. Keep a subtle root footprint under the detailed shadow-map
+            // result so the shadow never degenerates to a single helmet or weapon.
+            float shadowOpacity;
+            if (!representedInShadowMap)
+            {
+                shadowOpacity = ShadowOpacity;
+            }
+            else if (persistentActorShadow)
+            {
+                // Keep player/NPC grounding clearly visible even when the detailed shadow map
+                // contains only a subset of modular body parts.
+                shadowOpacity = ShadowOpacity * 0.65f;
+            }
+            else
+            {
+                shadowOpacity = ShadowOpacity * 0.35f;
+            }
+            if (World?.Terrain != null)
+            {
+                var dyn = World.Terrain.EvaluateDynamicLight(
+                    new Vector2(worldPosition.X, worldPosition.Y));
+                float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
+                shadowOpacity *= MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
+            }
+
+            DrawBlobShadow(view, projection, shadowMatrix, shadowOpacity);
+            return true;
+        }
+
+        private void DrawProjectedShadowPass(
+            bool doShadow,
+            bool useShadowMap,
+            Matrix shadowMatrix,
+            Matrix view,
+            Matrix projection,
+            float shadowOpacity,
+            ref bool drewBlobShadow)
+        {
+            if (!doShadow || useShadowMap)
+                return;
+
+            // Non-actor attachments can share the parent's cheap fallback. Player/NPC body
+            // parts, however, form the actor silhouette and must participate when the root
+            // was omitted from the shadow map.
+            if ((LinkParentAnimation || ParentBoneLink >= 0) && !IsPlayerOrNpcShadowPart())
+                return;
+
+            if (ShouldUseBlobShadowForCurrentPass())
+            {
+                if (!drewBlobShadow && TryGetGroundBlobShadowMatrix(out Matrix blobShadowMatrix))
+                {
+                    DrawBlobShadow(view, projection, blobShadowMatrix, shadowOpacity);
+                    drewBlobShadow = true;
+                }
+                return;
+            }
+
+            // One projected shadow per draw invocation for all opaque meshes of the object.
+            if (_meshShadowInvocationId == _drawModelInvocationId)
+                return;
+            _meshShadowInvocationId = _drawModelInvocationId;
+            QueueProjectedShadows(shadowMatrix, shadowOpacity);
+        }
+
+        private int _meshShadowInvocationId = -1;
+
+        internal void DrawQueuedCrowdInstancingSidePasses(GameTime gameTime)
+        {
+            if (!Visible)
+                return;
+
+            _drawModelInvocationId = ++_drawModelInvocationCounter;
+
+            DrawBoundingBox3D();
+            SetDrawShaderTimeSeconds((float)gameTime.TotalGameTime.TotalSeconds);
+
+            if (Model?.Meshes != null && _meshes != null)
+            {
+                var view = Camera.Instance.View;
+                var projection = Camera.Instance.Projection;
+                var worldPos = WorldPosition;
+
+                bool rootBlobDrawn = DrawRootBlobShadowIfNeeded(
+                    isAfterDraw: false,
+                    view,
+                    projection,
+                    worldPos.Translation);
+
+                bool useShadowMap = UsesRenderedShadowMapForCurrentObject();
+                bool isNight = Constants.ENABLE_DAY_NIGHT_CYCLE && SunCycleManager.IsNight;
+                bool doShadow = false;
+                Matrix shadowMatrix = Matrix.Identity;
+                // With the root blob already drawn, the blob branch of the projected pass has nothing to add.
+                bool blobAlreadyDrawn = rootBlobDrawn && ShouldUseBlobShadowForCurrentPass();
+                if (RenderShadow && !LowQuality && !useShadowMap && !isNight && !blobAlreadyDrawn)
+                    doShadow = TryGetShadowMatrix(out shadowMatrix);
+
+                bool highlightAllowed = !LowQuality && IsMouseHover &&
+                                        !(this is MonsterObject monster && monster.IsDead);
+                Matrix highlightMatrix = Matrix.Identity;
+                Vector3 highlightColor = Vector3.One;
+                if (highlightAllowed)
+                {
+                    const float scaleHighlight = 0.015f;
+                    const float scaleFactor = 1f + scaleHighlight;
+                    highlightMatrix = Matrix.CreateScale(scaleFactor) *
+                                      Matrix.CreateTranslation(-scaleHighlight, -scaleHighlight, -scaleHighlight) *
+                                      worldPos;
+                    highlightColor = this is MonsterObject ? _redHighlight : _greenHighlight;
+                }
+
+                if (doShadow || highlightAllowed)
+                {
+                    float shadowOpacity = ShadowOpacity;
+                    if (doShadow && World?.Terrain != null)
+                    {
+                        var dyn = World.Terrain.EvaluateDynamicLight(
+                            new Vector2(worldPos.Translation.X, worldPos.Translation.Y));
+                        float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
+                        shadowOpacity *= MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
+                    }
+
+                    bool drewBlobShadow = rootBlobDrawn;
+                    DrawProjectedShadowPass(
+                        doShadow,
+                        useShadowMap,
+                        shadowMatrix,
+                        view,
+                        projection,
+                        shadowOpacity,
+                        ref drewBlobShadow);
+
+                    if (highlightAllowed)
+                    {
+                        foreach (var kvp in GroupMeshesByState(false))
+                        {
+                            if (kvp.Value.Count > 0)
+                                DrawMeshesHighlight(kvp.Value, highlightMatrix, highlightColor);
+                        }
+                    }
+                }
+            }
+
+            DrawCrowdChildren(gameTime);
+        }
+
+        /// <summary>
+        /// DrawChildrenOnly for a crowd-instanced parent: children already in the instanced batch only get
+        /// their side passes (shadow, highlight and their own children).
+        /// </summary>
+        private void DrawCrowdChildren(GameTime gameTime)
+        {
+            var objects = Children.GetSnapshotArray();
+            for (int i = 0; i < objects.Length; i++)
+            {
+                var child = objects[i];
+                if (child.Status == Models.GameControlStatus.Disposed || !ReferenceEquals(child.Parent, this))
+                    continue;
+
+                if (World?.TryQueueLateEffectDraw(child) == true)
+                    continue;
+
+                if (child is ModelObject model && model.IsWalkerCrowdChildQueuedThisFrame)
+                    model.DrawQueuedCrowdInstancingSidePasses(gameTime);
+                else
+                    {
+                        long typeProfileStarted = Client.Main.Diagnostics.ObjectTypeProfiler.Start();
+                        child.Draw(gameTime);
+                        Client.Main.Diagnostics.ObjectTypeProfiler.Stop(child, Client.Main.Diagnostics.ObjectTypeProfiler.Phase.ChildDraw, typeProfileStarted);
+                    }
+            }
+        }
+
         public override void Draw(GameTime gameTime)
         {
-            if (!Visible || _boneIndexBuffers == null) return;
+            if (!Visible)
+                return;
+
+            SetDrawShaderTimeSeconds((float)gameTime.TotalGameTime.TotalSeconds);
+
+            // Modular actors can temporarily have no drawable root mesh while their body
+            // parts are already ready. Do not suppress children or the stable ground shadow
+            // just because the root model has no buffer set.
+            if (_meshes == null || Model?.Meshes == null)
+            {
+                DrawRootBlobShadowIfNeeded(
+                    isAfterDraw: false,
+                    Camera.Instance.View,
+                    Camera.Instance.Projection,
+                    WorldPosition.Translation);
+                base.Draw(gameTime);
+                return;
+            }
 
             var gd = GraphicsDevice;
             var prevCull = gd.RasterizerState;
@@ -301,7 +824,12 @@ namespace Client.Main.Objects
             GraphicsManager.Instance.AlphaTestEffect3D.Projection = Camera.Instance.Projection;
             GraphicsManager.Instance.AlphaTestEffect3D.World = WorldPosition;
 
-            DrawArmorSetChromeUnderlay();
+            if (this is PlayerObject)
+            {
+                var compositePathToken = Client.Main.Diagnostics.DrawPathCounter.Start();
+                TryDrawPlayerComposite(); // merged ItemMaterial body meshes; covered parts skip them below
+                Client.Main.Diagnostics.DrawPathCounter.StopExtra(compositePathToken, Client.Main.Diagnostics.DrawPathCounter.Extra.Composite);
+            }
             DrawModel(false);   // solid pass
             base.Draw(gameTime);
 
@@ -310,51 +838,47 @@ namespace Client.Main.Objects
 
         public virtual void DrawModel(bool isAfterDraw)
         {
-            if (Model?.Meshes == null || _boneVertexBuffers == null)
-            {
-                ReleaseMeshGroups();
+            if (Model?.Meshes == null || _meshes == null)
                 return;
-            }
-
-            int meshCount = Model.Meshes.Length;
-            if (meshCount == 0)
-            {
-                ReleaseMeshGroups();
-                return;
-            }
 
             _drawModelInvocationId = ++_drawModelInvocationCounter;
 
-            // Cache commonly used values
+            // Cache commonly used values before resolving mesh groups. Modular player-model
+            // NPCs can have no visible root mesh at all; their root blob must still be drawn.
             var view = Camera.Instance.View;
             var projection = Camera.Instance.Projection;
             var worldPos = WorldPosition;
+            bool rootBlobDrawn = DrawRootBlobShadowIfNeeded(
+                isAfterDraw,
+                view,
+                projection,
+                worldPos.Translation);
+
+            if (Model.Meshes.Length == 0)
+                return;
+
+            // Resolve the persistent plan before touching the remaining graphics state.
+            var meshGroups = GroupMeshesByState(isAfterDraw);
+            // A model made only of transparent meshes (e.g. RGBA wings) still casts its shadow in the opaque pass.
+            if (meshGroups.Count == 0 && (isAfterDraw || GetMeshRenderPlan(true).Count == 0))
+                return;
 
             // Pre-calculate shadow and highlight states at object level
             bool doShadow = false;
             Matrix shadowMatrix = Matrix.Identity;
-            bool useShadowMap = Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
-                                GraphicsManager.Instance.ShadowMapRenderer?.IsReady == true;
+            bool useShadowMap = UsesRenderedShadowMapForCurrentObject();
             // Skip blob shadows at night when day-night cycle is active
             bool isNight = Constants.ENABLE_DAY_NIGHT_CYCLE && SunCycleManager.IsNight;
-            if (!isAfterDraw && RenderShadow && !LowQuality && !useShadowMap && !isNight)
+            if (!isAfterDraw && RenderShadow && !LowQuality && !useShadowMap && !isNight &&
+                !GetShadowActorRoot().UsesSimplifiedPlayerShadow())
                 doShadow = TryGetShadowMatrix(out shadowMatrix);
             float shadowOpacity = ShadowOpacity;
             if (doShadow && World?.Terrain != null)
             {
                 // Fade blob shadow slightly in strong local light so ground illumination stays visible.
-                // Cache light factor on the actor root so attached armor/weapons reuse it once per frame.
-                var shadowRoot = GetShadowActorRoot();
-                int frame = MuGame.FrameIndex;
-                if (shadowRoot._shadowOpacityCacheFrame != frame)
-                {
-                    var rootPos = shadowRoot.WorldPosition.Translation;
-                    var dyn = World.Terrain.EvaluateDynamicLight(new Vector2(rootPos.X, rootPos.Y));
-                    float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
-                    shadowRoot._cachedShadowOpacity = MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
-                    shadowRoot._shadowOpacityCacheFrame = frame;
-                }
-                shadowOpacity *= shadowRoot._cachedShadowOpacity;
+                var dyn = World.Terrain.EvaluateDynamicLight(new Vector2(worldPos.Translation.X, worldPos.Translation.Y));
+                float lum = (0.2126f * dyn.X + 0.7152f * dyn.Y + 0.0722f * dyn.Z) / 255f;
+                shadowOpacity *= MathHelper.Clamp(1f - lum * 0.6f, 0.35f, 1f);
             }
 
             bool highlightAllowed = !isAfterDraw && !LowQuality && IsMouseHover &&
@@ -372,19 +896,45 @@ namespace Client.Main.Objects
                 highlightColor = this is MonsterObject ? _redHighlight : _greenHighlight;
             }
 
-            // Group meshes by render state to minimize state changes
-            GroupMeshesByState(isAfterDraw);
-
-            // Render each group with minimal state changes
+            // Render each persistent group with minimal state changes; the mesh draws only change the blend and
+            // rasterizer states when needed, and the states of the caller are restored once for the object.
+            var gd = GraphicsDevice;
+            BlendState callerBlend = gd.BlendState;
+            RasterizerState callerRasterizer = gd.RasterizerState;
             try
             {
-                var gd = GraphicsDevice;
                 var effect = GraphicsManager.Instance.AlphaTestEffect3D;
                 // Object-level alpha is constant; set once for the pass
                 if (effect != null && effect.Alpha != TotalAlpha)
                     effect.Alpha = TotalAlpha;
+                bool drewBlobShadow = rootBlobDrawn;
 
-                foreach (var kvp in _meshGroups)
+                // The shadow is decided and drawn (or queued) once for the whole object.
+                if (doShadow)
+                {
+                    var shadowPathToken = Client.Main.Diagnostics.DrawPathCounter.Start();
+                    DrawProjectedShadowPass(
+                        doShadow,
+                        useShadowMap,
+                        shadowMatrix,
+                        view,
+                        projection,
+                        shadowOpacity,
+                        ref drewBlobShadow);
+                    Client.Main.Diagnostics.DrawPathCounter.StopExtra(shadowPathToken, Client.Main.Diagnostics.DrawPathCounter.Extra.ShadowAndHighlight);
+                }
+
+                // The hover highlight is decided and drawn once for the whole object, under its meshes.
+                if (highlightAllowed)
+                {
+                    foreach (var kvp in meshGroups)
+                    {
+                        if (kvp.Value.Count > 0)
+                            DrawMeshesHighlight(kvp.Value, highlightMatrix, highlightColor);
+                    }
+                }
+
+                foreach (var kvp in meshGroups)
                 {
                     var stateKey = kvp.Key;
                     var meshIndices = kvp.Value;
@@ -406,166 +956,620 @@ namespace Client.Main.Objects
                     }
                     if (gd.RasterizerState != targetRasterizer)
                         gd.RasterizerState = targetRasterizer;
-                    if (effect != null && effect.Texture != stateKey.Texture)
-                        effect.Texture = stateKey.Texture;
 
-                    // Object-level shadow and highlight passes
-                    if (doShadow && !useShadowMap)
-                        DrawMeshesShadow(meshIndices, shadowMatrix, view, projection, shadowOpacity);
-                    if (highlightAllowed)
-                        DrawMeshesHighlight(meshIndices, highlightMatrix, highlightColor);
+                    if (!isAfterDraw && stateKey.ShaderKind == MeshShaderKind.ItemMaterial && IsCompositeCoveredThisFrame)
+                        continue;
 
-                    bool forcePerMeshTransparency = !Constants.ENABLE_DYNAMIC_LIGHTING_SHADER &&
-                                                    stateKey.BlendState != BlendState.Opaque;
+                    var meshPathToken = Client.Main.Diagnostics.DrawPathCounter.Start();
 
-                    // Try deferring eligible actor meshes so all players/NPCs/monsters are sorted by shader/texture.
-                    bool canDeferGroup = !highlightAllowed &&
-                                         ((!isAfterDraw && s_deferActorMeshDraws) ||
-                                          (isAfterDraw && s_deferActorAfterMeshDraws && IsCommutativeAdditiveBlend(stateKey.BlendState))) &&
-                                         HasWalkerAncestor();
-
-                    if (canDeferGroup)
+                    // After pass: actor parts' additive blend meshes are queued and drawn grouped by effect;
+                    // any other draw goes out after the meshes queued before it.
+                    if (isAfterDraw)
                     {
-                        bool anyDeferred = false;
-                        bool allDeferred = true;
-                        for (int n = 0; n < meshIndices.Count; n++)
+                        if (TryDeferActorAfterMeshGroup(stateKey.ShaderKind, meshIndices))
                         {
-                            int mi = meshIndices[n];
-                            if (TryQueueDeferredMesh(mi, stateKey.Texture, stateKey.BlendState, stateKey.TwoSided, isAfterDraw))
-                            {
-                                anyDeferred = true;
-                            }
-                            else
-                            {
-                                allDeferred = false;
-                                if (NeedsSpecialShaderForMesh(mi) || forcePerMeshTransparency)
-                                {
-                                    DrawMesh(mi);
-                                }
-                                else
-                                {
-                                    if (effect != null)
-                                    {
-                                        var passes = effect.CurrentTechnique.Passes;
-                                        for (int p = 0; p < passes.Count; p++)
-                                            passes[p].Apply();
-                                    }
-                                    DrawMeshFastAlpha(mi);
-                                }
-                            }
-                        }
-
-                        if (anyDeferred || allDeferred)
+                            Client.Main.Diagnostics.DrawPathCounter.StopMesh(meshPathToken, (int)stateKey.ShaderKind, isAfterDraw, 2);
                             continue;
+                        }
+                        FlushDeferredActorAfterMeshDraws(gd);
                     }
 
-                    // Bind effect once per group (immediate path)
-                    if (effect != null)
+                    // Transparent meshes bind their own depth/alpha settings in DrawMesh. Only the
+                    // opaque fast paths need the shared alpha-test effect applied here.
+                    bool forcePerMeshTransparency = stateKey.BlendState != BlendState.Opaque &&
+                        (!Constants.ENABLE_DYNAMIC_LIGHTING_SHADER || stateKey.ShaderKind == MeshShaderKind.AlphaTest);
+                    bool groupUsesAlphaTestEffect = !forcePerMeshTransparency && effect != null &&
+                        stateKey.ShaderKind == MeshShaderKind.AlphaTest;
+                    if (groupUsesAlphaTestEffect)
                     {
+                        if (effect.Texture != stateKey.Texture)
+                            effect.Texture = stateKey.Texture;
                         var passes = effect.CurrentTechnique.Passes;
                         for (int p = 0; p < passes.Count; p++)
                             passes[p].Apply();
+                        ApplyQualityModelSampler(gd);
                     }
 
-                    // Draw all meshes in this state group
-                    // When dynamic lighting is disabled and blend state is non-opaque, force per-mesh path
-                    // to ensure proper DepthStencilState handling and BasicEffect usage for alpha blending
-                    for (int n = 0; n < meshIndices.Count; n++)
+                    // Actor parts in the opaque world pass have one path, the deferred mesh queue (grouped by
+                    // effect); the mesh batches below are for the other objects.
+                    bool actorQueue = !isAfterDraw && stateKey.ShaderKind != MeshShaderKind.AlphaTest &&
+                                      CanDeferActorDraw() && IsPlayerOrNpcShadowPart();
+                    if (!forcePerMeshTransparency && !actorQueue &&
+                        TryDrawGpuSkinnedMeshBatch(stateKey, meshIndices, isAfterDraw))
                     {
-                        int mi = meshIndices[n];
-                        if (NeedsSpecialShaderForMesh(mi) || forcePerMeshTransparency)
-                        {
-                            DrawMesh(mi); // Falls back to full per-mesh path for special shaders or forced transparency
+                        Client.Main.Diagnostics.DrawPathCounter.StopMesh(meshPathToken, (int)stateKey.ShaderKind, isAfterDraw, 0);
+                        continue;
+                    }
 
-                            // Per-mesh draws can change the active shader; reapply the group effect
-                            // before any fast draws that follow.
-                            if (!forcePerMeshTransparency && effect != null)
+                    if (!forcePerMeshTransparency && !actorQueue &&
+                        TryDrawFastAlphaMeshBatch(stateKey, meshIndices, isAfterDraw))
+                    {
+                        Client.Main.Diagnostics.DrawPathCounter.StopMesh(meshPathToken, (int)stateKey.ShaderKind, isAfterDraw, 1);
+                        continue;
+                    }
+
+                    // Only mesh draws (DynamicLighting, material and alpha-test effects) happen in this loop.
+                    int enclosingScope = BeginMeshDrawScope();
+                    try
+                    {
+                        for (int n = 0; n < meshIndices.Count; n++)
+                        {
+                            int mi = meshIndices[n];
+                            if (forcePerMeshTransparency || NeedsSpecialShaderForMesh(mi))
                             {
-                                var passes = effect.CurrentTechnique.Passes;
-                                for (int p = 0; p < passes.Count; p++)
-                                    passes[p].Apply();
+                                if (!isAfterDraw && TryDeferActorMeshDraw(mi, stateKey.ShaderKind, stateKey.BlendState))
+                                    continue;
+
+                                DrawMesh(mi); // Falls back to full per-mesh path for special shaders or forced transparency
+
+                                // Per-mesh draws can change the active shader and states; reapply the group
+                                // effect and states before any fast draws that follow.
+                                if (groupUsesAlphaTestEffect && n + 1 < meshIndices.Count)
+                                {
+                                    SetMeshBlendState(gd, stateKey.BlendState);
+                                    SetMeshRasterizerState(gd, targetRasterizer);
+                                    var passes = effect.CurrentTechnique.Passes;
+                                    for (int p = 0; p < passes.Count; p++)
+                                        passes[p].Apply();
+                                    ApplyQualityModelSampler(gd);
+                                }
+                            }
+                            else
+                            {
+                                DrawMeshFastAlpha(mi); // Fast path: VB/IB bind + draw only
                             }
                         }
-                        else
-                        {
-                            DrawMeshFastAlpha(mi); // Fast path: VB/IB bind + draw only
-                        }
                     }
+                    finally
+                    {
+                        EndMeshDrawScope(enclosingScope);
+                    }
+                    Client.Main.Diagnostics.DrawPathCounter.StopMesh(meshPathToken, (int)stateKey.ShaderKind, isAfterDraw, 2);
                 }
             }
             finally
             {
-                // Drop state groups promptly to avoid retaining stale texture references between frames/passes.
-                ReleaseMeshGroups();
+                SetMeshBlendState(gd, callerBlend);
+                SetMeshRasterizerState(gd, callerRasterizer);
             }
+        }
+
+        private bool TryDrawGpuSkinnedMeshBatch(MeshStateKey stateKey, List<int> meshIndices, bool isAfterDraw)
+        {
+            if (_gpuSkinnedMeshBatchingFailed ||
+                !Constants.ENABLE_BMD_MESH_BATCHING ||
+                stateKey.ShaderKind == MeshShaderKind.AlphaTest ||
+                meshIndices == null || meshIndices.Count <= 1 ||
+                Model?.Meshes == null || _meshes == null ||
+                !CanUseGpuSkinGeometry())
+            {
+                return false;
+            }
+
+            for (int i = 0; i < meshIndices.Count; i++)
+            {
+                int meshIndex = meshIndices[i];
+                if ((uint)meshIndex >= (uint)Model.Meshes.Length ||
+                    (uint)meshIndex >= (uint)_meshes.Length ||
+                    IsHiddenMesh(meshIndex) ||
+                    IsStaticMapMeshQueuedForInstancing(meshIndex) ||
+                    !ReferenceEquals(_meshes[meshIndex].Texture, stateKey.Texture) ||
+                    DetermineShaderForMesh(meshIndex).Kind != stateKey.ShaderKind ||
+                    !CanUseGpuSkinningForMesh(meshIndex))
+                {
+                    return false;
+                }
+            }
+
+            var gd = GraphicsDevice;
+            DepthStencilState previousDepth = gd.DepthStencilState;
+            bool useReadOnlyDepth = isAfterDraw || !ReferenceEquals(stateKey.BlendState, BlendState.Opaque);
+
+            try
+            {
+                if (!BMDLoader.Instance.TryGetGpuSkinnedMeshBatchBuffers(
+                    Model,
+                    meshIndices,
+                    out VertexBuffer vertexBuffer,
+                    out IndexBuffer indexBuffer,
+                    out int boneCount))
+                {
+                    return false;
+                }
+
+                Effect effect = PrepareGpuSkinnedBatchEffect(stateKey, boneCount);
+                if (effect?.CurrentTechnique == null)
+                    return false;
+
+                GetModelEffectBindings(effect)?.AdditiveAlphaCutoff?.SetValue(GetAdditiveAlphaCutoff(stateKey.BlendState));
+
+                if (useReadOnlyDepth)
+                    gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+
+                gd.SetVertexBuffer(vertexBuffer);
+                gd.Indices = indexBuffer;
+                int primitiveCount = indexBuffer.IndexCount / 3;
+                int passCount = effect.CurrentTechnique.Passes.Count;
+                for (int passIndex = 0; passIndex < passCount; passIndex++)
+                {
+                    effect.CurrentTechnique.Passes[passIndex].Apply();
+                    ApplyQualityModelSampler(gd);
+                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+                }
+
+                RegisterGpuSkinnedMeshDraw(meshIndices.Count);
+                RegisterGpuSkinnedBatchDraw(meshIndices.Count);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _gpuSkinnedMeshBatchingFailed = true;
+                _logger?.LogWarning(ex, "Combined GPU-skinned mesh batching disabled after runtime failure.");
+                return false;
+            }
+            finally
+            {
+                if (stateKey.ShaderKind == MeshShaderKind.DynamicLighting)
+                    GetModelEffectBindings(GraphicsManager.Instance.DynamicLightingEffect)?.AdditiveAlphaCutoff?.SetValue(0f);
+                if (useReadOnlyDepth)
+                    gd.DepthStencilState = previousDepth;
+            }
+        }
+
+        private Effect PrepareGpuSkinnedBatchEffect(MeshStateKey stateKey, int boneCount)
+        {
+            return stateKey.ShaderKind switch
+            {
+                MeshShaderKind.DynamicLighting => PrepareDynamicLightingGpuBatch(stateKey.Texture, boneCount),
+                MeshShaderKind.ItemMaterial => PrepareItemMaterialGpuBatch(stateKey.Texture, boneCount),
+                MeshShaderKind.MonsterMaterial => PrepareMonsterMaterialGpuBatch(stateKey.Texture, boneCount),
+                _ => null,
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsDynamicLightingSkinnedTechnique(EffectTechnique technique)
+        {
+            string name = technique?.Name;
+            return string.Equals(name, "DynamicLighting_Skinned", StringComparison.Ordinal) ||
+                   string.Equals(name, "DynamicLighting_Skinned_VertexLit", StringComparison.Ordinal) ||
+                   string.Equals(name, "DynamicLighting_Skinned_SunOnly", StringComparison.Ordinal);
+        }
+
+        private Effect PrepareDynamicLightingGpuBatch(Texture2D texture, int boneCount)
+        {
+            Effect effect = GraphicsManager.Instance.DynamicLightingEffect;
+            if (effect == null)
+                return null;
+
+            PrepareDynamicLightingEffect(effect, useGpuSkinning: true, requiredBoneCount: boneCount);
+            if (!IsDynamicLightingSkinnedTechnique(effect.CurrentTechnique))
+                return null;
+
+            GetModelEffectBindings(effect)?.DiffuseTexture?.SetValue(texture);
+            return effect;
+        }
+
+        private void ApplyItemMaterialUpgradeBindings(ModelEffectBindings bindings)
+        {
+            if (bindings == null)
+                return;
+
+            GraphicsManager graphics = GraphicsManager.Instance;
+            Texture2D fallback = graphics.BlackPixel ?? graphics.Pixel;
+
+            bindings.Chrome02Texture?.SetValue(graphics.ItemChrome02Texture ?? fallback);
+            bindings.Shiny01Texture?.SetValue(graphics.ItemShiny01Texture ?? fallback);
+            bindings.Chrome01Texture?.SetValue(graphics.ItemChrome01Texture ?? fallback);
+
+            // SourceMain5.2 PartObjectColor / PartObjectColor2 / PartObjectColor3.
+            int group = MaterialItemGroup, index = MaterialItemIndex;
+            bindings.ItemChromeColor?.SetValue(Core.Utilities.ItemVisualRules.GetChromeColor(group, index));
+            bindings.ItemChrome2Tint?.SetValue(Core.Utilities.ItemVisualRules.GetChrome2Tint(group, index));
+            bindings.ItemAncientColor?.SetValue(Core.Utilities.ItemVisualRules.GetAncientColor(group, index));
+
+            // Same body lighting inputs as the DynamicLighting shader used for the rest of the model.
+            bool worldAllowsSun = World is WorldControl wc ? wc.IsSunWorld : true;
+            bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
+            bindings.AmbientLight?.SetValue(_ambientLightVector * SunCycleManager.AmbientMultiplier);
+            bindings.SunColor?.SetValue(_sunColor);
+            bindings.SunStrength?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveSunStrength() : 0f);
+            bindings.RimStrength?.SetValue(ResolveRimStrength());
+            // Rim light needs the camera position on every item path (merged player parts, fast shader too).
+            if (Camera.Instance != null)
+                bindings.EyePosition?.SetValue(Camera.Instance.Position);
+
+            int itemOptions = EffectiveItemLevel & 0x0F;
+            if (HasExcellentGlow)
+                itemOptions |= 0x10;
+            itemOptions |= Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(group, index) << 5;
+            graphics.SetItemAnimation(GetShaderTimeSeconds());
+            bindings.ItemOptions?.SetValue(itemOptions);
+            bindings.IsAncient?.SetValue(IsAncientItem);
+            bindings.IsExcellent?.SetValue(HasExcellentGlow);
+
+            bindings.ChromeOverlayMode?.SetValue((int)_activeOverlayMode);
+            if (_activeOverlayMode != ItemOverlayMode.None)
+            {
+                bindings.ChromeOverlayColor?.SetValue(_activeOverlayColor);
+                bindings.ChromeOverlayUvOffset?.SetValue(_activeOverlayUvOffset);
+                bindings.ChromeOverlayAlpha?.SetValue(_activeOverlayAlpha);
+                if (_activeOverlayTexture != null)
+                {
+                    switch (_activeOverlayMode)
+                    {
+                        case ItemOverlayMode.Chrome:
+                            bindings.Chrome01Texture?.SetValue(_activeOverlayTexture);
+                            break;
+                        case ItemOverlayMode.Metal:
+                            bindings.Shiny01Texture?.SetValue(_activeOverlayTexture);
+                            break;
+                        case ItemOverlayMode.Chrome6:
+                        case ItemOverlayMode.ClampedTexture:
+                            bindings.Chrome02Texture?.SetValue(_activeOverlayTexture);
+                            break;
+                        case ItemOverlayMode.Chrome7:
+                        case ItemOverlayMode.Texture:
+                            bindings.DiffuseTexture?.SetValue(_activeOverlayTexture);
+                            break;
+                    }
+                }
+            }
+        }
+
+        private bool CanUseFastItemUpgradeShader() =>
+            Constants.ENABLE_FAST_MATERIAL_SHADERS && _activeOverlayMode == ItemOverlayMode.None &&
+            (EffectiveItemLevel & 0x0F) >= 7 && !HasExcellentGlow && !IsAncientItem;
+
+        private bool CanUseFastMonsterMaterialShader() =>
+            Constants.ENABLE_FAST_MATERIAL_SHADERS &&
+            GlowIntensity <= 0.0f &&
+            !SimpleColorMode;
+
+        private void ResolveItemMaterialTechniqueNames(out string baseTechnique, out string skinnedTechnique)
+        {
+            if (CanUseFastItemUpgradeShader())
+            {
+                baseTechnique = "BasicColorDrawing_UpgradeFast";
+                skinnedTechnique = "BasicColorDrawing_UpgradeFast_Skinned";
+                return;
+            }
+
+            baseTechnique = "BasicColorDrawing";
+            skinnedTechnique = "BasicColorDrawing_Skinned";
+        }
+
+        private void ResolveMonsterMaterialTechniqueNames(out string baseTechnique, out string skinnedTechnique)
+        {
+            if (CanUseFastMonsterMaterialShader())
+            {
+                baseTechnique = "MonsterMaterialDrawing_Basic";
+                skinnedTechnique = "MonsterMaterialDrawing_Basic_Skinned";
+                return;
+            }
+
+            baseTechnique = "MonsterMaterialDrawing";
+            skinnedTechnique = "MonsterMaterialDrawing_Skinned";
+        }
+
+        private Effect PrepareItemMaterialGpuBatch(Texture2D texture, int boneCount)
+        {
+            Effect effect = GraphicsManager.Instance.ItemMaterialEffect;
+            ModelEffectBindings bindings = GetModelEffectBindings(effect);
+            bool fastItemShader = CanUseFastItemUpgradeShader();
+            string skinnedTechniqueName = fastItemShader
+                ? "BasicColorDrawing_UpgradeFast_Skinned"
+                : "BasicColorDrawing_Skinned";
+            EffectTechnique technique = bindings?.GetTechnique(skinnedTechniqueName);
+            if (effect == null || bindings == null || technique == null ||
+                !TryUploadGpuSkinBoneMatrices(effect, bindings, boneCount))
+            {
+                return null;
+            }
+
+            effect.CurrentTechnique = technique;
+            GraphicsManager.Instance.ShadowMapRenderer?.ApplyShadowParameters(effect);
+
+            var camera = Camera.Instance;
+            Matrix world = WorldPosition;
+            bindings.WorldViewProjection?.SetValue(world * camera.ViewProjection);
+            bindings.World?.SetValue(world);
+
+            Vector3 sunDir = GraphicsManager.Instance.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
+            if (sunDir.LengthSquared() < 0.0001f)
+                sunDir = new Vector3(1f, 0f, -0.6f);
+            sunDir = Vector3.Normalize(sunDir);
+            bool worldAllowsSun = World is WorldControl wc ? wc.IsSunWorld : true;
+            bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
+            bindings.LightDirection?.SetValue(sunDir);
+            bindings.ShadowStrength?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
+            bindings.DiffuseTexture?.SetValue(texture);
+            ApplyItemMaterialUpgradeBindings(bindings);
+            bindings.Alpha?.SetValue(TotalAlpha);
+            return effect;
+        }
+
+        private Effect PrepareMonsterMaterialGpuBatch(Texture2D texture, int boneCount)
+        {
+            Effect effect = GraphicsManager.Instance.MonsterMaterialEffect;
+            ModelEffectBindings bindings = GetModelEffectBindings(effect);
+            bool fastMonsterShader = CanUseFastMonsterMaterialShader();
+            string skinnedTechniqueName = fastMonsterShader
+                ? "MonsterMaterialDrawing_Basic_Skinned"
+                : "MonsterMaterialDrawing_Skinned";
+            EffectTechnique technique = bindings?.GetTechnique(skinnedTechniqueName);
+            if (effect == null || bindings == null || technique == null ||
+                !TryUploadGpuSkinBoneMatrices(effect, bindings, boneCount))
+            {
+                return null;
+            }
+
+            effect.CurrentTechnique = technique;
+            GraphicsManager.Instance.ShadowMapRenderer?.ApplyShadowParameters(effect);
+
+            var camera = Camera.Instance;
+            Matrix world = WorldPosition;
+            bindings.WorldViewProjection?.SetValue(world * camera.ViewProjection);
+            bindings.World?.SetValue(world);
+
+            Vector3 sunDir = GraphicsManager.Instance.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
+            if (sunDir.LengthSquared() < 0.0001f)
+                sunDir = new Vector3(1f, 0f, -0.6f);
+            sunDir = Vector3.Normalize(sunDir);
+            bool worldAllowsSun = World is WorldControl wc ? wc.IsSunWorld : true;
+            bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
+            bindings.LightDirection?.SetValue(sunDir);
+            bindings.ShadowStrength?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
+            bindings.DiffuseTexture?.SetValue(texture);
+            if (!fastMonsterShader)
+            {
+                bindings.GlowColor?.SetValue(GlowColor);
+                bindings.GlowIntensity?.SetValue(GlowIntensity);
+                bindings.EnableGlow?.SetValue(GlowIntensity > 0f && !SimpleColorMode);
+                bindings.SimpleColorMode?.SetValue(SimpleColorMode);
+                GraphicsManager.Instance.SetMonsterAnimation(GetShaderTimeSeconds());
+            }
+            bindings.Alpha?.SetValue(TotalAlpha);
+            return effect;
+        }
+
+        private bool TryDrawFastAlphaMeshBatch(MeshStateKey stateKey, List<int> meshIndices, bool isAfterDraw)
+        {
+            if (!Constants.ENABLE_BMD_MESH_BATCHING ||
+                isAfterDraw ||
+                meshIndices == null ||
+                meshIndices.Count <= 1 ||
+                Model?.Meshes == null ||
+                RequiresPerFrameAnimation ||
+                HasAnimatedCurrentAction() ||
+                GetVertexDeformer() != null ||
+                UsesMutableMeshData)
+            {
+                return false;
+            }
+
+            if (!CanBatchFastAlphaMeshes(stateKey, meshIndices))
+                return false;
+
+            Matrix[] bones = GetCachedBoneTransforms();
+            bones = GetRenderBoneTransforms(bones) ?? bones;
+            if (bones == null || bones.Length == 0)
+                return false;
+
+            if (!TryResolveOpaqueBodyColor(out Color bodyColor))
+                return false;
+
+            int meshHash = CalculateMeshListHash(meshIndices);
+            if (!_fastMeshBatchBuffers.TryGetValue(stateKey, out var batch))
+            {
+                batch = new FastMeshBatchBuffer();
+                _fastMeshBatchBuffers[stateKey] = batch;
+            }
+
+            if (!batch.IsValid ||
+                batch.MeshHash != meshHash ||
+                batch.PoseVersion != _animationPoseVersion ||
+                batch.Color.PackedValue != bodyColor.PackedValue ||
+                batch.VertexBuffer == null ||
+                batch.VertexBuffer.IsDisposed ||
+                batch.IndexBuffer == null ||
+                batch.IndexBuffer.IsDisposed)
+            {
+                if (!BMDLoader.Instance.GetModelBatchBuffers(
+                    Model,
+                    meshIndices,
+                    bodyColor,
+                    bones,
+                    ref batch.VertexBuffer,
+                    ref batch.IndexBuffer,
+                    ref batch.IndexBufferIs16Bit))
+                {
+                    batch.IsValid = false;
+                    return false;
+                }
+
+                batch.PrimitiveCount = batch.IndexBuffer.IndexCount / 3;
+                batch.MeshHash = meshHash;
+                batch.PoseVersion = _animationPoseVersion;
+                batch.Color = bodyColor;
+                batch.IsValid = true;
+            }
+
+            var gd = GraphicsDevice;
+            gd.SetVertexBuffer(batch.VertexBuffer);
+            gd.Indices = batch.IndexBuffer;
+            gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, batch.PrimitiveCount);
+            RegisterModelFallbackDrawCall();
+            return true;
+        }
+
+        private bool CanBatchFastAlphaMeshes(MeshStateKey stateKey, List<int> meshIndices)
+        {
+            for (int i = 0; i < meshIndices.Count; i++)
+            {
+                int meshIndex = meshIndices[i];
+                if ((uint)meshIndex >= (uint)Model.Meshes.Length ||
+                    IsHiddenMesh(meshIndex) ||
+                    IsStaticMapMeshQueuedForInstancing(meshIndex) ||
+                    IsBlendMesh(meshIndex) ||
+                    NeedsSpecialShaderForMesh(meshIndex) ||
+                    _meshes != null && (uint)meshIndex < (uint)_meshes.Length && _meshes[meshIndex].IsRgba ||
+                    _meshes == null ||
+                    (uint)meshIndex >= (uint)_meshes.Length ||
+                    !ReferenceEquals(_meshes[meshIndex].Texture, stateKey.Texture))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool TryResolveOpaqueBodyColor(out Color bodyColor)
+        {
+            Vector3 meshLight = Light;
+            Vector3 worldTranslation = WorldPosition.Translation;
+            if (LightEnabled && World?.Terrain != null)
+                meshLight = EvaluateCombinedTerrainLight(worldTranslation.X, worldTranslation.Y) + Light;
+
+            float r = MathF.Min(Color.R * (meshLight.X * TotalAlpha), 255f);
+            float g = MathF.Min(Color.G * (meshLight.Y * TotalAlpha), 255f);
+            float b = MathF.Min(Color.B * (meshLight.Z * TotalAlpha), 255f);
+            bodyColor = new Color((byte)r, (byte)g, (byte)b);
+            return true;
+        }
+
+        private static int CalculateMeshListHash(List<int> meshIndices)
+        {
+            unchecked
+            {
+                int hash = 17;
+                for (int i = 0; i < meshIndices.Count; i++)
+                    hash = hash * 31 + meshIndices[i];
+                return hash;
+            }
+        }
+
+        private void ReleaseFastMeshBatchBuffers()
+        {
+            foreach (var batch in _fastMeshBatchBuffers.Values)
+            {
+                DynamicBufferPool.ReturnVertexBuffer(batch.VertexBuffer);
+                DynamicBufferPool.ReturnIndexBuffer(batch.IndexBuffer);
+                batch.VertexBuffer = null;
+                batch.IndexBuffer = null;
+                batch.IsValid = false;
+            }
+
+            _fastMeshBatchBuffers.Clear();
         }
 
         // Fast path draw for standard alpha-tested meshes (no special shaders)
         private void DrawMeshFastAlpha(int mesh)
         {
-            if (_boneVertexBuffers == null || _boneIndexBuffers == null || _boneTextures == null)
+            if (_meshes == null || mesh >= _meshes.Length)
                 return;
-            if (mesh < 0 ||
-                mesh >= _boneVertexBuffers.Length ||
-                mesh >= _boneIndexBuffers.Length ||
-                mesh >= _boneTextures.Length ||
-                _boneVertexBuffers[mesh] == null ||
-                _boneIndexBuffers[mesh] == null ||
-                _boneTextures[mesh] == null ||
+            if (_meshes[mesh].CpuVertexBuffer == null ||
+                _meshes[mesh].CpuIndexBuffer == null ||
+                _meshes[mesh].Texture == null ||
                 IsHiddenMesh(mesh))
                 return;
 
+            if (IsStaticMapMeshQueuedForInstancing(mesh))
+                return;
+
             var gd = GraphicsDevice;
-            gd.SetVertexBuffer(_boneVertexBuffers[mesh]);
-            gd.Indices = _boneIndexBuffers[mesh];
+            gd.SetVertexBuffer(_meshes[mesh].CpuVertexBuffer);
+            gd.Indices = _meshes[mesh].CpuIndexBuffer;
             int primitiveCount = gd.Indices.IndexCount / 3;
             gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
         }
 
-        private void GroupMeshesByState(bool isAfterDraw)
+        private Dictionary<MeshStateKey, List<int>> GroupMeshesByState(bool isAfterDraw)
         {
-            // Release previous frame state to avoid retaining textures/blend states longer than needed
-            ReleaseMeshGroups();
-
-            if (Model?.Meshes == null)
-                return;
-
-            int meshCount = Model.Meshes.Length;
-
-            for (int i = 0; i < meshCount; i++)
-            {
-                if (IsHiddenMesh(i) || IsSpecialItemOverlayOnlyMesh(i) || IsOverlayOnlyMesh(i)) continue;
-
-                bool isBlend = IsBlendMesh(i);
-                bool isRGBA = _meshIsRGBA != null && i < _meshIsRGBA.Length && _meshIsRGBA[i];
-
-                // Skip based on pass and low quality settings
-                if (LowQuality && isBlend) continue;
-                bool shouldDraw = isAfterDraw ? (isRGBA || isBlend) : (!isRGBA && !isBlend);
-                if (!shouldDraw) continue;
-
-                if (_boneTextures == null || i >= _boneTextures.Length)
-                    continue;
-
-                var tex = _boneTextures[i];
-                bool twoSided = IsMeshTwoSided(i, isBlend);
-                BlendState blend = GetMeshBlendState(i, isBlend);
-
-                var key = new MeshStateKey(tex, blend, twoSided);
-                if (!_meshGroups.TryGetValue(key, out var list))
-                {
-                    list = RentMeshList();
-                    _meshGroups[key] = list;
-                }
-
-                list.Add(i);
-            }
+            return GetMeshRenderPlan(isAfterDraw);
         }
 
-        private void DrawMeshesShadow(List<int> meshIndices, Matrix shadowMatrix, Matrix view, Matrix projection, float shadowOpacity)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool ShouldUseBlobShadowForCurrentPass()
         {
-            for (int n = 0; n < meshIndices.Count; n++)
-                DrawShadowMesh(meshIndices[n], view, projection, shadowMatrix, shadowOpacity);
+            var root = GetShadowActorRoot();
+            if (root is PlayerObject)
+                return ReferenceEquals(root, this) && UsesSimplifiedPlayerShadow();
+            if (root is NPCObject)
+                return false;
+
+            if (this is not WalkerObject)
+                return false;
+
+            // Keep the existing explicit compatibility switch for users who prefer the
+            // legacy full-mesh monster shadow when shadow mapping is disabled.
+            if (this is MonsterObject && MuGame.AppSettings?.Graphics?.ForceMonsterMeshShadows == true)
+                return false;
+
+            // A projected animated mesh forces a second CPU-skinned copy even when the
+            // main pass uses GPU skinning. A single blob quad preserves grounding without
+            // duplicating animation, uploads and draw calls for every walker.
+            return true;
+        }
+
+        private int _simplePlayerShadowFrame = int.MinValue;
+        private bool _simplePlayerShadow;
+
+        private bool UsesSimplifiedPlayerShadow()
+        {
+            if (!Constants.ENABLE_REMOTE_PLAYER_SHADOW_LOD || this is not PlayerObject { IsMainWalker: false } ||
+                World is not WalkableWorldControl || !s_blobShadowBatchActive || !RenderShadow ||
+                GraphicsManager.Instance.ShadowEffect == null)
+                return false;
+
+            if (_simplePlayerShadowFrame != MuGame.FrameIndex)
+            {
+                _simplePlayerShadowFrame = MuGame.FrameIndex;
+                var camera = Camera.Instance;
+                var offset = WorldPosition.Translation - camera.Target;
+                bool crowded = World.HasCrowdedPlayers;
+                float detailTiles = crowded ? 2.5f : 5f;
+                float distance = (detailTiles - (_simplePlayerShadow ? 1f : 0f)) * Constants.TERRAIN_SCALE;
+                // Hysteresis keeps the detailed shadow stable while the camera or actor moves near the cutoff.
+                float maxDiameter = (crowded ? 185f : 140f) + (_simplePlayerShadow ? 15f : 0f);
+                _simplePlayerShadow = !IsMouseHover &&
+                    offset.X * offset.X + offset.Y * offset.Y > distance * distance &&
+                    IsSmallOnScreen(camera, maxDiameter);
+            }
+
+            return _simplePlayerShadow;
+        }
+
+        /// <summary>Size of the world's bounding sphere, in pixels at the reference screen height.</summary>
+        protected bool IsSmallOnScreen(Camera camera, float maxDiameter)
+        {
+            var bounds = BoundingBoxWorld;
+            var center = (bounds.Min + bounds.Max) * 0.5f;
+            float radius = (bounds.Max - bounds.Min).Length() * 0.5f;
+            float nearDepth = Vector4.Transform(new Vector4(center, 1f), camera.ViewProjection).W - radius;
+            return radius > 0f && nearDepth > 0f &&
+                radius * camera.Projection.M22 * Constants.BASE_UI_HEIGHT < maxDiameter * nearDepth;
         }
 
         private void DrawMeshesHighlight(List<int> meshIndices, Matrix highlightMatrix, Vector3 highlightColor)
@@ -573,15 +1577,11 @@ namespace Client.Main.Objects
             for (int n = 0; n < meshIndices.Count; n++)
             {
                 int mi = meshIndices[n];
-                if (_boneVertexBuffers == null || _boneIndexBuffers == null || _boneTextures == null)
+                if (_meshes == null || mi >= _meshes.Length)
                     return;
-                if (mi < 0 ||
-                    mi >= _boneVertexBuffers.Length ||
-                    mi >= _boneIndexBuffers.Length ||
-                    mi >= _boneTextures.Length)
-                {
+                if (mi < 0 || IsStaticMapMeshQueuedForInstancing(mi))
                     continue;
-                }
+
                 DrawMeshHighlight(mi, highlightMatrix, highlightColor);
             }
         }
@@ -590,10 +1590,37 @@ namespace Client.Main.Objects
         {
             if (Model?.Meshes == null || mesh < 0 || mesh >= Model.Meshes.Length)
                 return;
-            if (_boneVertexBuffers?[mesh] == null ||
-                _boneIndexBuffers?[mesh] == null ||
-                _boneTextures?[mesh] == null ||
-                IsHiddenMesh(mesh))
+            if (_meshes?[mesh]?.Texture == null || IsHiddenMesh(mesh))
+                return;
+
+            if (IsStaticMapMeshQueuedForInstancing(mesh))
+                return;
+
+            var shaderSelection = DetermineShaderForMesh(mesh);
+
+            // Route every skinned-capable shader before checking CPU buffers. GPU-only
+            // objects intentionally release their CPU copy, especially after crowd instancing.
+            if (shaderSelection.UseItemMaterial)
+            {
+                DrawMeshWithItemMaterial(mesh);
+                return;
+            }
+
+            if (shaderSelection.UseMonsterMaterial)
+            {
+                DrawMeshWithMonsterMaterial(mesh);
+                return;
+            }
+
+            if (shaderSelection.UseDynamicLighting)
+            {
+                DrawMeshWithDynamicLighting(mesh);
+                return;
+            }
+
+            bool hasCpuBuffers = _meshes?[mesh]?.CpuVertexBuffer != null &&
+                                 _meshes?[mesh]?.CpuIndexBuffer != null;
+            if (!hasCpuBuffers)
                 return;
 
             try
@@ -604,51 +1631,21 @@ namespace Client.Main.Objects
 
                 try
                 {
-                    // Apply small depth bias based on object type to reduce Z-fighting
+                    // Small depth bias based on object type to reduce Z-fighting
                     var prevRasterizer = gd.RasterizerState;
                     var depthBias = GetDepthBias();
-                    if (depthBias != 0f)
-                    {
-                        // PERFORMANCE: Use cached RasterizerState to avoid per-mesh allocation
-                        gd.RasterizerState = GraphicsManager.GetCachedRasterizerState(depthBias, prevRasterizer.CullMode, prevRasterizer);
-                    }
-
-                    // Determine which shader to use (if any)
-                    var shaderSelection = DetermineShaderForMesh(mesh);
-
-                    if (shaderSelection.UseItemMaterial)
-                    {
-                        DrawMeshWithItemMaterial(mesh);
-                        return;
-                    }
-
-                    if (shaderSelection.UseMonsterMaterial)
-                    {
-                        DrawMeshWithMonsterMaterial(mesh);
-                        return;
-                    }
-
-                    if (shaderSelection.UseDynamicLighting)
-                    {
-                        DrawMeshWithDynamicLighting(mesh);
-                        return;
-                    }
 
                     var alphaEffect = GraphicsManager.Instance.AlphaTestEffect3D;
 
                     // Cache frequently used values
                     bool isBlendMesh = IsBlendMesh(mesh);
                     BlendState blendState = GetMeshBlendState(mesh, isBlendMesh);
-                    // Always use AlphaTestEffect - it has ReferenceAlpha=2 which discards very low alpha
-                    // pixels similar to DynamicLightingEffect's clip(finalAlpha - 0.01), preventing
-                    // black outlines and depth buffer issues with semi-transparent meshes
-                    var vertexBuffer = _boneVertexBuffers[mesh];
-                    var indexBuffer = _boneIndexBuffers[mesh];
-                    var texture = _boneTextures[mesh];
+                    // Preserve alpha rejection for transparent meshes; additive RGB textures
+                    // also need source-color coverage rejection below.
+                    var vertexBuffer = _meshes[mesh].CpuVertexBuffer;
+                    var indexBuffer = _meshes[mesh].CpuIndexBuffer;
+                    var texture = _meshes[mesh].Texture;
 
-                    // Batch state changes - save current states
-                    var originalRasterizer = gd.RasterizerState;
-                    var prevBlend = gd.BlendState;
                     float prevAlpha = alphaEffect?.Alpha ?? 1f;
 
                     // Get mesh rendering states using helper methods
@@ -659,11 +1656,11 @@ namespace Client.Main.Objects
                     {
                         // PERFORMANCE: Use cached RasterizerState to avoid per-mesh allocation
                         CullMode cullMode = isTwoSided ? CullMode.None : CullMode.CullClockwiseFace;
-                        gd.RasterizerState = GraphicsManager.GetCachedRasterizerState(depthBias, cullMode, originalRasterizer);
+                        SetMeshRasterizerState(gd, GraphicsManager.GetCachedRasterizerState(depthBias, cullMode, prevRasterizer));
                     }
                     else
                     {
-                        gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;
+                        SetMeshRasterizerState(gd, isTwoSided ? _cullNone : _cullClockwise);
                     }
 
                     if (isBlendMesh)
@@ -671,8 +1668,16 @@ namespace Client.Main.Objects
                         gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
                         depthStateChanged = true;
                     }
+                    else if (!ReferenceEquals(gd.DepthStencilState, DepthStencilState.Default))
+                    {
+                        // Opaque meshes must write depth even when their object rides the
+                        // transparent list (e.g. Valkyrie body + blend veil). Otherwise
+                        // geometry drawn later behind them would cover the whole object.
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        depthStateChanged = true;
+                    }
 
-                    gd.BlendState = blendState;
+                    SetMeshBlendState(gd, blendState);
 
                     // Set buffers once
                     gd.SetVertexBuffer(vertexBuffer);
@@ -681,13 +1686,41 @@ namespace Client.Main.Objects
                     // Draw with optimized primitive count calculation
                     int primitiveCount = indexBuffer.IndexCount / 3;
 
-                    // Always use AlphaTestEffect - it discards very low alpha pixels (ReferenceAlpha=2)
-                    // similar to DynamicLightingEffect's clip(finalAlpha - 0.01), preventing black
-                    // outlines and depth issues while still allowing proper alpha blending
-                    if (alphaEffect != null)
+                    // RGB light textures need a source-color mask: ordinary alpha testing
+                    // cannot remove their dark background because their alpha is always 1.
+                    var additiveEffect = GraphicsManager.Instance.DynamicLightingEffect;
+                    var additiveTechnique = GetAdditiveAlphaCutoff(blendState) > 0f
+                        ? TryGetTechnique(additiveEffect, "AdditiveAlphaTest") : null;
+                    if (additiveTechnique != null)
+                    {
+                        var bindings = GetModelEffectBindings(additiveEffect);
+                        var previousTechnique = additiveEffect.CurrentTechnique;
+                        try
+                        {
+                            additiveEffect.CurrentTechnique = additiveTechnique;
+                            bindings.World?.SetValue(WorldPosition);
+                            bindings.WorldViewProjection?.SetValue(WorldPosition * Camera.Instance.ViewProjection);
+                            bindings.DiffuseTexture?.SetValue(texture);
+                            bindings.Alpha?.SetValue(TotalAlpha);
+                            bindings.TextureCoordinateOffset?.SetValue(Vector2.Zero);
+                            bindings.AdditiveAlphaCutoff?.SetValue(GetAdditiveAlphaCutoff(blendState));
+                            additiveTechnique.Passes[0].Apply();
+                            ApplyQualityModelSampler(gd);
+                            gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+                        }
+                        finally
+                        {
+                            bindings.AdditiveAlphaCutoff?.SetValue(0f);
+                            additiveEffect.CurrentTechnique = previousTechnique;
+                        }
+                    }
+                    else if (alphaEffect != null)
                     {
                         alphaEffect.Texture = texture;
                         alphaEffect.Alpha = TotalAlpha;
+                        int previousReference = alphaEffect.ReferenceAlpha;
+                        if (IsDepthWritingCutout(mesh, isBlendMesh))
+                            alphaEffect.ReferenceAlpha = Math.Max(previousReference, (int)(255 * CutoutDepthAlpha));
 
                         var technique = alphaEffect.CurrentTechnique;
                         var passes = technique.Passes;
@@ -696,14 +1729,29 @@ namespace Client.Main.Objects
                         for (int p = 0; p < passCount; p++)
                         {
                             passes[p].Apply();
+                            ApplyQualityModelSampler(gd);
                             gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
                         }
 
-                        alphaEffect.Alpha = prevAlpha;
-                    }
+                        if (IsDepthWritingCutout(mesh, isBlendMesh))
+                        {
+                            // Soft edges and translucent parts (alpha below the cut), blended without depth writes.
+                            var previousFunction = alphaEffect.AlphaFunction;
+                            var depthBeforeSoftPass = gd.DepthStencilState;
+                            alphaEffect.AlphaFunction = CompareFunction.Less;
+                            gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                            for (int p = 0; p < passCount; p++)
+                            {
+                                passes[p].Apply();
+                                gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+                            }
+                            gd.DepthStencilState = depthBeforeSoftPass;
+                            alphaEffect.AlphaFunction = previousFunction;
+                        }
 
-                    gd.BlendState = prevBlend;
-                    gd.RasterizerState = originalRasterizer;
+                        alphaEffect.Alpha = prevAlpha;
+                        alphaEffect.ReferenceAlpha = previousReference;
+                    }
                 }
                 finally
                 {
@@ -717,14 +1765,85 @@ namespace Client.Main.Objects
             }
         }
 
+        /// <summary>
+        /// Additive RENDER_BRIGHT pass kinds used by SourceMain's RenderPartObjectBody for
+        /// special models (third-level wings etc.).
+        /// </summary>
+        protected enum ItemOverlayMode
+        {
+            None = 0,
+            Chrome = 1,
+            Chrome6 = 2,
+            Texture = 3,
+            ClampedTexture = 4,
+            Metal = 5,
+            Chrome4 = 6,
+            Chrome5 = 7,
+            Chrome7 = 8,
+        }
+
+        /// <summary>Blending of an item overlay pass.</summary>
+        protected enum ItemOverlayBlend
+        {
+            Additive,   // RENDER_BRIGHT: glBlendFunc(GL_ONE, GL_ONE)
+            Opaque,     // no blending, depth writes
+            Alpha,      // EnableAlphaTest: glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        }
+
+        private ItemOverlayMode _activeOverlayMode;
+        private ItemOverlayBlend _activeOverlayBlend;
+        private float _activeOverlayAlpha = 1f;
+        private Vector3 _activeOverlayColor;
+        private Texture2D _activeOverlayTexture;
+        private Vector2 _activeOverlayUvOffset;
+
+        /// <summary>
+        /// Draws one mesh again with glBlendFunc(GL_ONE, GL_ONE) semantics: a chrome texture with
+        /// normal-derived coordinates (Chrome/Chrome6) or the mesh texture shifted by
+        /// <paramref name="uvOffset"/> (Texture), modulated by <paramref name="color"/>.
+        /// </summary>
+        protected void DrawMeshItemOverlay(int mesh, ItemOverlayMode mode, Vector3 color,
+            Texture2D texture = null, Vector2 uvOffset = default, ItemOverlayBlend blend = ItemOverlayBlend.Additive,
+            float alpha = 1f)
+        {
+            if (mode == ItemOverlayMode.None || GraphicsManager.Instance.ItemMaterialEffect == null ||
+                IsAttachedMesh(mesh))
+                return;
+
+            // Overlays are drawn on top of this object's base meshes; submit its queued ones first.
+            FlushOwnDeferredMeshDraws();
+
+            _activeOverlayMode = mode;
+            _activeOverlayBlend = blend;
+            _activeOverlayAlpha = alpha;
+            _activeOverlayColor = color;
+            _activeOverlayTexture = texture;
+            _activeOverlayUvOffset = uvOffset;
+            try
+            {
+                DrawMeshWithItemMaterial(mesh);
+            }
+            finally
+            {
+                _activeOverlayMode = ItemOverlayMode.None;
+                _activeOverlayBlend = ItemOverlayBlend.Additive;
+                _activeOverlayAlpha = 1f;
+                _activeOverlayTexture = null;
+                // The effect is shared with item previews; never leave it in overlay mode.
+                GetModelEffectBindings(GraphicsManager.Instance.ItemMaterialEffect)?.ChromeOverlayMode?.SetValue(0);
+            }
+        }
+
         public virtual void DrawMeshWithItemMaterial(int mesh)
         {
             if (Model?.Meshes == null || mesh < 0 || mesh >= Model.Meshes.Length)
                 return;
-            if (_boneVertexBuffers?[mesh] == null ||
-                _boneIndexBuffers?[mesh] == null ||
-                _boneTextures?[mesh] == null ||
-                IsHiddenMesh(mesh))
+            // Overlay passes may target overlay-only meshes that the base pass skips;
+            // explicit hiding still applies.
+            bool hidden = _activeOverlayMode != ItemOverlayMode.None
+                ? IsMeshExcludedFromBuffers(mesh)
+                : IsHiddenMesh(mesh);
+            if (_meshes?[mesh]?.Texture == null || hidden)
                 return;
 
             try
@@ -733,12 +1852,22 @@ namespace Client.Main.Objects
                 var effect = GraphicsManager.Instance.ItemMaterialEffect;
 
                 if (effect == null)
+                    return;
+
+                ModelEffectBindings bindings = GetModelEffectBindings(effect);
+                ResolveItemMaterialTechniqueNames(out string baseTechniqueName, out string skinnedTechniqueName);
+                if (!TryResolveMaterialMeshBuffers(
+                    mesh,
+                    effect,
+                    baseTechniqueName,
+                    skinnedTechniqueName,
+                    out VertexBuffer vertexBuffer,
+                    out IndexBuffer indexBuffer,
+                    out bool usingGpuSkinning))
                 {
-                    DrawMesh(mesh);
                     return;
                 }
 
-                effect.CurrentTechnique = effect.Techniques[0];
                 GraphicsManager.Instance.ShadowMapRenderer?.ApplyShadowParameters(effect);
 
                 var prevDepthState = gd.DepthStencilState;
@@ -746,138 +1875,84 @@ namespace Client.Main.Objects
 
                 try
                 {
-                    bool isOverlay = _activeOverlayMode != ItemOverlayMode.None;
                     bool isBlendMesh = IsBlendMesh(mesh);
-                    var vertexBuffer = _boneVertexBuffers[mesh];
-                    var indexBuffer = _boneIndexBuffers[mesh];
-                    var texture = _boneTextures[mesh];
-
-                    var prevCull = gd.RasterizerState;
-                    var prevBlend = gd.BlendState;
+                    var texture = _meshes[mesh].Texture;
 
                     // Get mesh rendering states using helper methods
-                    bool isTwoSided = isOverlay || IsMeshTwoSided(mesh, isBlendMesh);
+                    bool isTwoSided = IsMeshTwoSided(mesh, isBlendMesh);
                     BlendState blendState = GetMeshBlendState(mesh, isBlendMesh);
 
-                    gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;
+                    SetMeshRasterizerState(gd, isTwoSided ? _cullNone : _cullClockwise);
 
-                    if (!isOverlay)
+                    if (isBlendMesh)
                     {
-                        if (isBlendMesh)
-                        {
-                            gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                            depthStateChanged = true;
-                        }
-                        gd.BlendState = blendState;
+                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        depthStateChanged = true;
+                    }
+                    else if (!ReferenceEquals(gd.DepthStencilState, DepthStencilState.Default))
+                    {
+                        // Opaque meshes must write depth even when their object rides the
+                        // transparent list (e.g. Valkyrie body + blend veil). Otherwise
+                        // geometry drawn later behind them would cover the whole object.
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        depthStateChanged = true;
                     }
 
-                    var graphics = GraphicsManager.Instance;
-                    graphics.EnsureItemChromeTextures();
-                    Texture2D fallback = graphics.BlackPixel ?? graphics.Pixel;
+                    if (_activeOverlayMode != ItemOverlayMode.None && _activeOverlayBlend == ItemOverlayBlend.Alpha)
+                    {
+                        blendState = BlendState.NonPremultiplied;
+                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        depthStateChanged = true;
+                        gd.RasterizerState = _cullNone;
+                    }
+                    else if (_activeOverlayMode != ItemOverlayMode.None && _activeOverlayBlend == ItemOverlayBlend.Opaque)
+                    {
+                        // Chrome without RENDER_BRIGHT: opaque, depth-writing pass.
+                        blendState = BlendState.Opaque;
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        depthStateChanged = true;
+                    }
+                    else if (_activeOverlayMode != ItemOverlayMode.None)
+                    {
+                        // RENDER_BRIGHT: additive, no depth writes, both faces.
+                        blendState = Blendings.OneOneAdditive;
+                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        depthStateChanged = true;
+                        gd.RasterizerState = _cullNone;
+                    }
 
-                    Vector3 sunDir = graphics.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
+                    SetMeshBlendState(gd, blendState);
+
+                    Vector3 sunDir = GraphicsManager.Instance.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
                     if (sunDir.LengthSquared() < 0.0001f)
                         sunDir = new Vector3(1f, 0f, -0.6f);
                     sunDir = Vector3.Normalize(sunDir);
                     bool worldAllowsSun = World is WorldControl wc ? wc.IsSunWorld : true;
                     bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
 
-                    // Set matrices
-                    Matrix worldViewProjection = WorldPosition * Camera.Instance.View * Camera.Instance.Projection;
-                    effect.Parameters["WorldViewProjection"]?.SetValue(worldViewProjection);
-                    effect.Parameters["World"]?.SetValue(WorldPosition);
-                    effect.Parameters["View"]?.SetValue(Camera.Instance.View);
-                    effect.Parameters["Projection"]?.SetValue(Camera.Instance.Projection);
-                    effect.Parameters["EyePosition"]?.SetValue(Camera.Instance.Position);
-                    effect.Parameters["LightDirection"]?.SetValue(sunDir);
-                    effect.Parameters["ShadowStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
-                    effect.Parameters["RimStrength"]?.SetValue(ResolveRimStrength());
-                    effect.Parameters["AmbientLight"]?.SetValue(_ambientLightVector * SunCycleManager.AmbientMultiplier);
-                    effect.Parameters["SunColor"]?.SetValue(_sunColor);
-                    effect.Parameters["SunStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveSunStrength() : 0f);
+                    // Set world view projection matrix
+                    Matrix worldViewProjection = WorldPosition * Camera.Instance.ViewProjection;
+                    bindings.WorldViewProjection?.SetValue(worldViewProjection);
+                    bindings.World?.SetValue(WorldPosition);
+                    bindings.LightDirection?.SetValue(sunDir);
+                    bindings.ShadowStrength?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
 
-                    // Bind diffuse + chrome/metal reflection textures
-                    effect.Parameters["DiffuseTexture"]?.SetValue(texture);
-                    effect.Parameters["Chrome01Texture"]?.SetValue(graphics.ItemChrome01Texture ?? fallback);
-                    effect.Parameters["Chrome02Texture"]?.SetValue(graphics.ItemChrome02Texture ?? fallback);
-                    effect.Parameters["Shiny01Texture"]?.SetValue(graphics.ItemShiny01Texture ?? fallback);
-
-                    int group = MaterialItemGroup, index = MaterialItemIndex;
-                    effect.Parameters["ItemChromeColor"]?.SetValue(Core.Utilities.ItemVisualRules.GetChromeColor(group, index));
-                    effect.Parameters["ItemChrome2Tint"]?.SetValue(Core.Utilities.ItemVisualRules.GetChrome2Tint(group, index));
-                    effect.Parameters["ItemAncientColor"]?.SetValue(Core.Utilities.ItemVisualRules.GetAncientColor(group, index));
-
-                    // Pack item level, excellent flag, and low-level chrome mode into ItemOptions
-                    int effectiveLevel = EffectiveItemLevel;
-                    bool hasExc = HasExcellentGlow;
-                    int itemOptions = effectiveLevel & 0x0F;
-                    if (hasExc)
-                        itemOptions |= 0x10;
-                    itemOptions |= Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(group, index) << 5;
-
-                    float shaderTime = GetCachedTime();
-                    graphics.SetItemAnimation(shaderTime);
-
-                    // Fallback GlowColor for older prebuilt shaders (until MGCB rebuilds ItemMaterial.fx).
-                    float glowScale = effectiveLevel >= 13 ? 0.42f
-                                    : effectiveLevel >= 10 ? 0.54f
-                                    : effectiveLevel >= 7 ? 0.72f
-                                    : 1.0f;
-                    effect.Parameters["ItemOptions"]?.SetValue(itemOptions);
-                    effect.Parameters["GlowColor"]?.SetValue(GlowColor * glowScale);
-                    effect.Parameters["Time"]?.SetValue(shaderTime);
-                    effect.Parameters["IsAncient"]?.SetValue(IsAncientItem);
-                    effect.Parameters["IsExcellent"]?.SetValue(hasExc);
-                    effect.Parameters["Alpha"]?.SetValue(TotalAlpha);
-
-                    effect.Parameters["ChromeOverlayMode"]?.SetValue((int)_activeOverlayMode);
-                    if (isOverlay)
-                    {
-                        effect.Parameters["ChromeOverlayColor"]?.SetValue(_activeOverlayColor);
-                        effect.Parameters["ChromeOverlayUvOffset"]?.SetValue(_activeOverlayUvOffset);
-                        effect.Parameters["ChromeOverlayAlpha"]?.SetValue(_activeOverlayAlpha);
-                        if (_activeOverlayTexture != null)
-                        {
-                            switch (_activeOverlayMode)
-                            {
-                                case ItemOverlayMode.Chrome:
-                                    effect.Parameters["Chrome01Texture"]?.SetValue(_activeOverlayTexture);
-                                    break;
-                                case ItemOverlayMode.Metal:
-                                    effect.Parameters["Shiny01Texture"]?.SetValue(_activeOverlayTexture);
-                                    break;
-                                case ItemOverlayMode.Chrome6:
-                                case ItemOverlayMode.ClampedTexture:
-                                    effect.Parameters["Chrome02Texture"]?.SetValue(_activeOverlayTexture);
-                                    break;
-                                case ItemOverlayMode.Chrome7:
-                                case ItemOverlayMode.Texture:
-                                    effect.Parameters["DiffuseTexture"]?.SetValue(_activeOverlayTexture);
-                                    break;
-                            }
-                        }
-                    }
+                    // Set texture
+                    bindings.DiffuseTexture?.SetValue(texture);
+                    ApplyItemMaterialUpgradeBindings(bindings);
+                    bindings.Alpha?.SetValue(TotalAlpha);
 
                     gd.SetVertexBuffer(vertexBuffer);
                     gd.Indices = indexBuffer;
 
                     int primitiveCount = indexBuffer.IndexCount / 3;
+                    if (usingGpuSkinning)
+                        RegisterGpuSkinnedMeshDraw();
 
-                    foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-                    {
-                        pass.Apply();
-                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
-                    }
+                    effect.CurrentTechnique.Passes[0].Apply();
+                    ApplyQualityModelSampler(gd);
+                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
 
-                    if (!isOverlay)
-                    {
-                        gd.BlendState = prevBlend;
-                        gd.RasterizerState = prevCull;
-                    }
-                    else
-                    {
-                        gd.RasterizerState = prevCull;
-                    }
                 }
                 finally
                 {
@@ -888,7 +1963,6 @@ namespace Client.Main.Objects
             catch (Exception ex)
             {
                 _logger?.LogDebug("Error in DrawMeshWithItemMaterial: {Message}", ex.Message);
-                DrawMesh(mesh);
             }
         }
 
@@ -896,10 +1970,7 @@ namespace Client.Main.Objects
         {
             if (Model?.Meshes == null || mesh < 0 || mesh >= Model.Meshes.Length)
                 return;
-            if (_boneVertexBuffers?[mesh] == null ||
-                _boneIndexBuffers?[mesh] == null ||
-                _boneTextures?[mesh] == null ||
-                IsHiddenMesh(mesh))
+            if (_meshes?[mesh]?.Texture == null || IsHiddenMesh(mesh))
                 return;
 
             try
@@ -908,12 +1979,23 @@ namespace Client.Main.Objects
                 var effect = GraphicsManager.Instance.MonsterMaterialEffect;
 
                 if (effect == null)
+                    return;
+
+                ModelEffectBindings bindings = GetModelEffectBindings(effect);
+                ResolveMonsterMaterialTechniqueNames(out string baseTechniqueName, out string skinnedTechniqueName);
+                bool fastMonsterShader = CanUseFastMonsterMaterialShader();
+                if (!TryResolveMaterialMeshBuffers(
+                    mesh,
+                    effect,
+                    baseTechniqueName,
+                    skinnedTechniqueName,
+                    out VertexBuffer vertexBuffer,
+                    out IndexBuffer indexBuffer,
+                    out bool usingGpuSkinning))
                 {
-                    DrawMesh(mesh);
                     return;
                 }
 
-                effect.CurrentTechnique = effect.Techniques[0];
                 GraphicsManager.Instance.ShadowMapRenderer?.ApplyShadowParameters(effect);
 
                 var prevDepthState = gd.DepthStencilState;
@@ -922,26 +2004,29 @@ namespace Client.Main.Objects
                 try
                 {
                     bool isBlendMesh = IsBlendMesh(mesh);
-                    var vertexBuffer = _boneVertexBuffers[mesh];
-                    var indexBuffer = _boneIndexBuffers[mesh];
-                    var texture = _boneTextures[mesh];
-
-                    var prevCull = gd.RasterizerState;
-                    var prevBlend = gd.BlendState;
+                    var texture = _meshes[mesh].Texture;
 
                     // Get mesh rendering states using helper methods
                     bool isTwoSided = IsMeshTwoSided(mesh, isBlendMesh);
                     BlendState blendState = GetMeshBlendState(mesh, isBlendMesh);
 
-                    gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;
+                    SetMeshRasterizerState(gd, isTwoSided ? _cullNone : _cullClockwise);
 
                     if (isBlendMesh)
                     {
                         gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
                         depthStateChanged = true;
                     }
+                    else if (!ReferenceEquals(gd.DepthStencilState, DepthStencilState.Default))
+                    {
+                        // Opaque meshes must write depth even when their object rides the
+                        // transparent list (e.g. Valkyrie body + blend veil). Otherwise
+                        // geometry drawn later behind them would cover the whole object.
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        depthStateChanged = true;
+                    }
 
-                    gd.BlendState = blendState;
+                    SetMeshBlendState(gd, blendState);
 
                     Vector3 sunDir = GraphicsManager.Instance.ShadowMapRenderer?.LightDirection ?? Constants.SUN_DIRECTION;
                     if (sunDir.LengthSquared() < 0.0001f)
@@ -951,37 +2036,37 @@ namespace Client.Main.Objects
                     bool sunEnabled = Constants.SUN_ENABLED && worldAllowsSun && UseSunLight && !HasWalkerAncestor();
 
                     // Set matrices
-                    effect.Parameters["World"]?.SetValue(WorldPosition);
-                    effect.Parameters["View"]?.SetValue(Camera.Instance.View);
-                    effect.Parameters["Projection"]?.SetValue(Camera.Instance.Projection);
-                    effect.Parameters["EyePosition"]?.SetValue(Camera.Instance.Position);
-                    effect.Parameters["LightDirection"]?.SetValue(sunDir);
-                    effect.Parameters["ShadowStrength"]?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
+                    bindings.WorldViewProjection?.SetValue(
+                        WorldPosition * Camera.Instance.ViewProjection);
+                    bindings.World?.SetValue(WorldPosition);
+                    bindings.LightDirection?.SetValue(sunDir);
+                    bindings.ShadowStrength?.SetValue(sunEnabled ? SunCycleManager.GetEffectiveShadowStrength() : 0f);
 
                     // Set texture
-                    effect.Parameters["DiffuseTexture"]?.SetValue(texture);
+                    bindings.DiffuseTexture?.SetValue(texture);
 
                     // Set monster-specific properties
-                    effect.Parameters["GlowColor"]?.SetValue(GlowColor);
-                    effect.Parameters["GlowIntensity"]?.SetValue(GlowIntensity);
-                    effect.Parameters["EnableGlow"]?.SetValue(GlowIntensity > 0.0f && !SimpleColorMode);
-                    effect.Parameters["SimpleColorMode"]?.SetValue(SimpleColorMode);
-                    effect.Parameters["Time"]?.SetValue(GetCachedTime());
-                    effect.Parameters["Alpha"]?.SetValue(TotalAlpha);
+                    if (!fastMonsterShader)
+                    {
+                        bindings.GlowColor?.SetValue(GlowColor);
+                        bindings.GlowIntensity?.SetValue(GlowIntensity);
+                        bindings.EnableGlow?.SetValue(GlowIntensity > 0.0f && !SimpleColorMode);
+                        bindings.SimpleColorMode?.SetValue(SimpleColorMode);
+                        GraphicsManager.Instance.SetMonsterAnimation(GetShaderTimeSeconds());
+                    }
+                    bindings.Alpha?.SetValue(TotalAlpha);
 
                     gd.SetVertexBuffer(vertexBuffer);
                     gd.Indices = indexBuffer;
 
                     int primitiveCount = indexBuffer.IndexCount / 3;
+                    if (usingGpuSkinning)
+                        RegisterGpuSkinnedMeshDraw();
 
-                    foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-                    {
-                        pass.Apply();
-                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
-                    }
+                    effect.CurrentTechnique.Passes[0].Apply();
+                    ApplyQualityModelSampler(gd);
+                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
 
-                    gd.BlendState = prevBlend;
-                    gd.RasterizerState = prevCull;
                 }
                 finally
                 {
@@ -992,7 +2077,6 @@ namespace Client.Main.Objects
             catch (Exception ex)
             {
                 _logger?.LogDebug("Error in DrawMeshWithMonsterMaterial: {Message}", ex.Message);
-                DrawMesh(mesh);
             }
         }
 
@@ -1000,10 +2084,7 @@ namespace Client.Main.Objects
         {
             if (Model?.Meshes == null || mesh < 0 || mesh >= Model.Meshes.Length)
                 return;
-            if (_boneVertexBuffers?[mesh] == null ||
-                _boneIndexBuffers?[mesh] == null ||
-                _boneTextures?[mesh] == null ||
-                IsHiddenMesh(mesh))
+            if (_meshes?[mesh]?.Texture == null || IsHiddenMesh(mesh))
                 return;
 
             try
@@ -1012,328 +2093,263 @@ namespace Client.Main.Objects
                 var effect = GraphicsManager.Instance.DynamicLightingEffect;
 
                 if (effect == null)
-                {
-                    DrawMesh(mesh); // Fallback to standard rendering
                     return;
-                }
 
+                ModelEffectBindings bindings = GetModelEffectBindings(effect);
                 var prevDepthState = gd.DepthStencilState;
                 bool depthStateChanged = false;
 
                 try
                 {
                     bool isBlendMesh = IsBlendMesh(mesh);
-                    var vertexBuffer = _boneVertexBuffers[mesh];
-                    var indexBuffer = _boneIndexBuffers[mesh];
-                    var texture = _boneTextures[mesh];
+                    var texture = _meshes[mesh].Texture;
+                    // A monster can leave crowd instancing when an action changes or a
+                    // one-shot starts. Do not trust a stale per-instance flag from the
+                    // previous path; lazily attach the shared GPU geometry for this draw.
+                    bool useGpuSkinning = CanUseGpuSkinningForMesh(mesh) &&
+                                               EnsureGpuSkinnedMeshForMainPass(mesh);
 
-                    var prevCull = gd.RasterizerState;
-                    var prevBlend = gd.BlendState;
+                    VertexBuffer vertexBuffer = useGpuSkinning ? _meshes[mesh].GpuVertexBuffer : _meshes?[mesh]?.CpuVertexBuffer;
+                    IndexBuffer indexBuffer = useGpuSkinning ? _meshes[mesh].GpuIndexBuffer : _meshes?[mesh]?.CpuIndexBuffer;
+                    if (vertexBuffer == null || indexBuffer == null)
+                        return;
 
                     // Get mesh rendering states using helper methods
                     bool isTwoSided = IsMeshTwoSided(mesh, isBlendMesh);
                     BlendState blendState = GetMeshBlendState(mesh, isBlendMesh);
 
-                    gd.RasterizerState = isTwoSided ? _cullNone : _cullClockwise;
+                    SetMeshRasterizerState(gd, isTwoSided ? _cullNone : _cullClockwise);
 
                     if (isBlendMesh)
                     {
                         gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
                         depthStateChanged = true;
                     }
-
-                    gd.BlendState = blendState;
-
-                    if (!ReferenceEquals(s_lastDynamicLightingOwner, this) || s_lastDynamicLightingInvocationId != _drawModelInvocationId)
+                    else if (!ReferenceEquals(gd.DepthStencilState, DepthStencilState.Default))
                     {
-                        PrepareDynamicLightingEffect(effect);
-                        s_lastDynamicLightingOwner = this;
-                        s_lastDynamicLightingInvocationId = _drawModelInvocationId;
+                        // Opaque meshes must write depth even when their object rides the
+                        // transparent list (e.g. Valkyrie body + blend veil). Otherwise
+                        // geometry drawn later behind them would cover the whole object.
+                        gd.DepthStencilState = DepthStencilState.Default;
+                        depthStateChanged = true;
                     }
 
+                    SetMeshBlendState(gd, blendState);
+
+                    int requiredBoneCount = useGpuSkinning &&
+                                            _meshes != null &&
+                                            (uint)mesh < (uint)_meshes.Length
+                        ? _meshes[mesh].GpuBoneCount
+                        : 0;
+
+                    // DynamicLightingEffect is shared by terrain, shadows, hover and all
+                    // objects. Rebind the technique and bone palette unless the previous draw of
+                    // this mesh-draw scope prepared it for this object; invocation-level caching
+                    // allowed another pass to leave Highlight or Terrain active and caused an
+                    // intermittent CPU fallback, which the scope rules out.
+                    PrepareDynamicLightingEffectOncePerScope(effect, useGpuSkinning, requiredBoneCount);
+                    _dynamicLightingPreparedInvocationId = _drawModelInvocationId;
+                    _dynamicLightingPreparedWithGpuSkinning = useGpuSkinning;
+                    _dynamicLightingPreparedGpuBoneCount = useGpuSkinning ? requiredBoneCount : 0;
+
+                    if (useGpuSkinning &&
+                        !IsDynamicLightingSkinnedTechnique(effect.CurrentTechnique))
+                    {
+                        // Do not silently oscillate between GPU and CPU because of leaked
+                        // effect state. Retry the exact skinned binding once.
+                        PrepareDynamicLightingEffect(effect, true, requiredBoneCount);
+                    }
+
+                    if (useGpuSkinning &&
+                        !IsDynamicLightingSkinnedTechnique(effect.CurrentTechnique))
+                    {
+                        vertexBuffer = _meshes?[mesh]?.CpuVertexBuffer;
+                        indexBuffer = _meshes?[mesh]?.CpuIndexBuffer;
+                        if (vertexBuffer == null || indexBuffer == null)
+                            return;
+                        useGpuSkinning = false;
+                    }
+
+                    if (useGpuSkinning)
+                        RegisterGpuSkinnedMeshDraw();
+
+                    // Texture scrolling is mesh-local when index >= 0, or applies to all meshes when index < 0.
+                    Vector2 meshTextureOffset = (TextureCoordinateOffsetMeshIndex < 0 || mesh == TextureCoordinateOffsetMeshIndex)
+                        ? TextureCoordinateOffset
+                        : Vector2.Zero;
+                    bindings.TextureCoordinateOffset?.SetValue(meshTextureOffset);
+                    bindings.AdditiveAlphaCutoff?.SetValue(GetAdditiveAlphaCutoff(blendState));
+                    bindings.DepthAlphaCutoff?.SetValue(IsDepthWritingCutout(mesh, isBlendMesh) ? CutoutDepthAlpha : 0.01f);
+
                     // Set texture
-                    effect.Parameters["DiffuseTexture"]?.SetValue(texture);
+                    bindings.DiffuseTexture?.SetValue(texture);
 
                     gd.SetVertexBuffer(vertexBuffer);
                     gd.Indices = indexBuffer;
 
                     int primitiveCount = indexBuffer.IndexCount / 3;
 
-                    foreach (EffectPass pass in effect.CurrentTechnique.Passes)
-                    {
-                        pass.Apply();
-                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
-                    }
+                    effect.CurrentTechnique.Passes[0].Apply();
+                    ApplyQualityModelSampler(gd);
+                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
 
-                    gd.BlendState = prevBlend;
-                    gd.RasterizerState = prevCull;
+                    if (IsDepthWritingCutout(mesh, isBlendMesh))
+                    {
+                        // Soft edges and translucent parts, blended without depth writes.
+                        bindings.DepthAlphaCutoff?.SetValue(0.01f);
+                        bindings.AlphaCeiling?.SetValue(CutoutDepthAlpha);
+                        var depthBeforeSoftPass = gd.DepthStencilState;
+                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        effect.CurrentTechnique.Passes[0].Apply();
+                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+                        gd.DepthStencilState = depthBeforeSoftPass;
+                    }
                 }
                 finally
                 {
+                    // Never leave a per-mesh UV offset resident in the shared effect.
+                    bindings.TextureCoordinateOffset?.SetValue(Vector2.Zero);
+                    bindings.AdditiveAlphaCutoff?.SetValue(0f);
+                    bindings.DepthAlphaCutoff?.SetValue(0.01f);
+                    bindings.AlphaCeiling?.SetValue(2f);
                     if (depthStateChanged)
                         gd.DepthStencilState = prevDepthState;
                 }
             }
             catch (Exception ex)
             {
-                _logger?.LogDebug("Error in DrawMeshWithDynamicLighting: {Message}", ex.Message);
-                DrawMesh(mesh); // Fallback to standard rendering
+                if (unchecked(MuGame.FrameIndex - _lastDynamicLightingErrorFrame) >= 300)
+                {
+                    _lastDynamicLightingErrorFrame = MuGame.FrameIndex;
+                    _logger?.LogWarning(ex, "Dynamic lighting draw failed for {ObjectType}, mesh {Mesh}", GetType().Name, mesh);
+                }
             }
         }
 
         public virtual void DrawMeshHighlight(int mesh, Matrix highlightMatrix, Vector3 highlightColor)
         {
-            if (IsHiddenMesh(mesh) || _boneVertexBuffers == null || _boneIndexBuffers == null || _boneTextures == null)
-                return;
-
-            // Defensive range checks to avoid races when buffers are swapped during async loads
-            if (mesh < 0 ||
-                mesh >= _boneVertexBuffers.Length ||
-                mesh >= _boneIndexBuffers.Length ||
-                mesh >= _boneTextures.Length)
+            if (IsHiddenMesh(mesh) || _meshes == null ||
+                mesh < 0 || mesh >= _meshes.Length ||
+                _meshes[mesh].Texture == null)
             {
                 return;
             }
 
-            VertexBuffer vertexBuffer = _boneVertexBuffers[mesh];
-            IndexBuffer indexBuffer = _boneIndexBuffers[mesh];
-
-            if (vertexBuffer == null || indexBuffer == null)
-                return;
-
-            int primitiveCount = indexBuffer.IndexCount / 3;
-
-            // Save previous graphics states
             var previousDepthState = GraphicsDevice.DepthStencilState;
             var previousBlendState = GraphicsDevice.BlendState;
 
-            var alphaTestEffect = GraphicsManager.Instance.AlphaTestEffect3D;
-            if (alphaTestEffect == null || alphaTestEffect.CurrentTechnique == null) return;
-
-            float prevAlpha = alphaTestEffect.Alpha;
-
-            alphaTestEffect.World = highlightMatrix;
-            alphaTestEffect.Texture = _boneTextures[mesh];
-            alphaTestEffect.DiffuseColor = highlightColor;
-            alphaTestEffect.Alpha = 1f;
-
-            // Configure depth and blend states for drawing the highlight
-            GraphicsDevice.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-            GraphicsDevice.BlendState = BlendState.Additive;
-
-            // Draw the mesh highlight
-            foreach (EffectPass pass in alphaTestEffect.CurrentTechnique.Passes)
+            try
             {
-                pass.Apply();
+                // Keep hover on the GPU. Hovered walkers leave crowd instancing so they can
+                // be selected independently, but their geometry and bone palette remain skinned.
+                if (EnsureGpuSkinnedMeshForMainPass(mesh))
+                {
+                    var effect = GraphicsManager.Instance.DynamicLightingEffect;
+                    var technique = TryGetTechnique(effect, "Highlight_Skinned");
+                    var state = _meshes[mesh];
+                    ModelEffectBindings bindings = GetModelEffectBindings(effect);
+
+                    if (technique != null && bindings != null &&
+                        state.GpuVertexBuffer != null && !state.GpuVertexBuffer.IsDisposed &&
+                        state.GpuIndexBuffer != null && !state.GpuIndexBuffer.IsDisposed &&
+                        TryUploadGpuSkinBoneMatrices(effect, bindings, state.GpuBoneCount))
+                    {
+                        effect.CurrentTechnique = technique;
+                        bindings.World?.SetValue(highlightMatrix);
+                        bindings.WorldViewProjection?.SetValue(
+                            highlightMatrix * Camera.Instance.ViewProjection);
+                        bindings.TextureCoordinateOffset?.SetValue(Vector2.Zero);
+                        bindings.DiffuseTexture?.SetValue(state.Texture);
+                        bindings.HighlightColor?.SetValue(highlightColor);
+                        bindings.Alpha?.SetValue(1f);
+
+                        GraphicsDevice.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                        GraphicsDevice.BlendState = BlendState.Additive;
+                        GraphicsDevice.SetVertexBuffer(state.GpuVertexBuffer);
+                        GraphicsDevice.Indices = state.GpuIndexBuffer;
+
+                        int primitiveCount = state.GpuIndexBuffer.IndexCount / 3;
+                        technique.Passes[0].Apply();
+                        ApplyQualityModelSampler(GraphicsDevice);
+                        GraphicsDevice.DrawIndexedPrimitives(
+                            PrimitiveType.TriangleList, 0, 0, primitiveCount);
+
+                        // Highlight uses the shared dynamic-lighting effect with another
+                        // technique. Force the following main mesh draw to restore all
+                        // skinned lighting parameters instead of trusting the per-object cache.
+                        _dynamicLightingPreparedInvocationId = -1;
+                        _dynamicLightingPreparedWithGpuSkinning = false;
+                        _dynamicLightingPreparedGpuBoneCount = 0;
+                        return;
+                    }
+                }
+
+                VertexBuffer vertexBuffer = _meshes[mesh].CpuVertexBuffer;
+                IndexBuffer indexBuffer = _meshes[mesh].CpuIndexBuffer;
+                if (vertexBuffer == null || indexBuffer == null)
+                    return;
+
+                var alphaTestEffect = GraphicsManager.Instance.AlphaTestEffect3D;
+                if (alphaTestEffect == null || alphaTestEffect.CurrentTechnique == null)
+                    return;
+
+                float previousAlpha = alphaTestEffect.Alpha;
+                alphaTestEffect.World = highlightMatrix;
+                alphaTestEffect.Texture = _meshes[mesh].Texture;
+                alphaTestEffect.DiffuseColor = highlightColor;
+                alphaTestEffect.Alpha = 1f;
+
+                GraphicsDevice.DepthStencilState = GraphicsManager.ReadOnlyDepth;
+                GraphicsDevice.BlendState = BlendState.Additive;
                 GraphicsDevice.SetVertexBuffer(vertexBuffer);
                 GraphicsDevice.Indices = indexBuffer;
-                GraphicsDevice.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+
+                int cpuPrimitiveCount = indexBuffer.IndexCount / 3;
+                alphaTestEffect.CurrentTechnique.Passes[0].Apply();
+                ApplyQualityModelSampler(GraphicsDevice);
+                GraphicsDevice.DrawIndexedPrimitives(
+                    PrimitiveType.TriangleList, 0, 0, cpuPrimitiveCount);
+
+                alphaTestEffect.Alpha = previousAlpha;
+                alphaTestEffect.World = WorldPosition;
+                alphaTestEffect.DiffuseColor = Vector3.One;
             }
-
-            alphaTestEffect.Alpha = prevAlpha;
-
-            // Restore previous graphics states
-            GraphicsDevice.DepthStencilState = previousDepthState;
-            GraphicsDevice.BlendState = previousBlendState;
-
-            alphaTestEffect.World = WorldPosition;
-            alphaTestEffect.DiffuseColor = Vector3.One;
+            finally
+            {
+                GraphicsDevice.DepthStencilState = previousDepthState;
+                GraphicsDevice.BlendState = previousBlendState;
+            }
         }
 
         public override void DrawAfter(GameTime gameTime)
         {
             if (!Visible) return;
 
-            var gd = GraphicsDevice;
-            var prevCull = gd.RasterizerState;
-            gd.RasterizerState = RasterizerState.CullCounterClockwise;
+            EnsureMeshRenderPlans();
+            if (_transparentMeshPlan.Count > 0 && !IsWalkerCrowdTransparentDrawnThisFrame &&
+                !IsStaticTransparentQueuedThisFrame)
+            {
+                SetDrawShaderTimeSeconds((float)gameTime.TotalGameTime.TotalSeconds);
 
-            GraphicsManager.Instance.AlphaTestEffect3D.View = Camera.Instance.View;
-            GraphicsManager.Instance.AlphaTestEffect3D.Projection = Camera.Instance.Projection;
-            GraphicsManager.Instance.AlphaTestEffect3D.World = WorldPosition;
+                var gd = GraphicsDevice;
+                var prevCull = gd.RasterizerState;
+                gd.RasterizerState = RasterizerState.CullCounterClockwise;
 
-            DrawModel(true);    // RGBA / blend mesh
-            DrawSpecialItemPasses(gameTime);
-            DrawPcRoomPasses();
-            base.DrawAfter(gameTime);
+                GraphicsManager.Instance.AlphaTestEffect3D.View = Camera.Instance.View;
+                GraphicsManager.Instance.AlphaTestEffect3D.Projection = Camera.Instance.Projection;
+                GraphicsManager.Instance.AlphaTestEffect3D.World = WorldPosition;
 
-            var itemEffects = _itemEffects;
-            if (itemEffects != null)
+                DrawModel(true);
+                gd.RasterizerState = prevCull;
+            }
+
+            if (_itemEffects is { } itemEffects)
             {
                 for (int i = 0; i < itemEffects.Count; i++)
-                    Objects.Effects.ItemEffectSystem.Draw(itemEffects[i]);
+                    Client.Main.Objects.Effects.ItemEffectSystem.Draw(itemEffects[i]);
             }
 
-            gd.RasterizerState = prevCull;
-        }
-
-        /// <summary>
-        /// Renders this model's already-skinned cached meshes using an explicit world matrix
-        /// without mutating camera or object transform state. Intended for UI character previews.
-        /// Returns true if at least one visible mesh was drawn.
-        /// </summary>
-        public bool DrawForPreview(GraphicsDevice gd, AlphaTestEffect alphaEffect, BasicEffect basicEffect, Matrix previewWorld)
-        {
-            if (Hidden || !Visible || gd == null || gd.IsDisposed || Model?.Meshes == null ||
-                _boneVertexBuffers == null || _boneIndexBuffers == null || _boneTextures == null)
-            {
-                return false;
-            }
-
-            int meshCount = Model.Meshes.Length;
-            if (meshCount == 0)
-                return false;
-
-            bool drawnAny = false;
-            var prevBlend = gd.BlendState;
-            var prevDepth = gd.DepthStencilState;
-            var prevRaster = gd.RasterizerState;
-            float prevAlpha = alphaEffect != null ? alphaEffect.Alpha : 1f;
-            Vector3 prevDiffuse = alphaEffect != null ? alphaEffect.DiffuseColor : Vector3.One;
-            bool prevAlphaVertexColor = alphaEffect != null && alphaEffect.VertexColorEnabled;
-            float prevBasicAlpha = basicEffect != null ? basicEffect.Alpha : 1f;
-            Vector3 prevBasicDiffuse = basicEffect != null ? basicEffect.DiffuseColor : Vector3.One;
-            bool prevBasicTex = basicEffect != null && basicEffect.TextureEnabled;
-            bool prevBasicVertexColor = basicEffect != null && basicEffect.VertexColorEnabled;
-            bool prevBasicLighting = basicEffect != null && basicEffect.LightingEnabled;
-            float depthBias = GetDepthBias();
-
-            try
-            {
-                if (alphaEffect != null)
-                {
-                    alphaEffect.VertexColorEnabled = true;
-                }
-                if (basicEffect != null)
-                {
-                    basicEffect.TextureEnabled = true;
-                    basicEffect.VertexColorEnabled = true;
-                    basicEffect.LightingEnabled = false;
-                }
-
-                // Pass 1: opaque / alpha-tested meshes
-                for (int i = 0; i < meshCount; i++)
-                {
-                    if (i >= _boneVertexBuffers.Length || i >= _boneIndexBuffers.Length || i >= _boneTextures.Length)
-                        break;
-
-                    var vb = _boneVertexBuffers[i];
-                    var ib = _boneIndexBuffers[i];
-                    var tex = _boneTextures[i];
-                    if (vb == null || vb.IsDisposed || ib == null || ib.IsDisposed || tex == null || tex.IsDisposed || IsHiddenMesh(i))
-                        continue;
-
-                    bool isBlend = IsBlendMesh(i);
-                    BlendState bs = GetMeshBlendState(i, isBlend);
-                    bool isTransparent = isBlend || (bs != null && bs != BlendState.Opaque && bs != BlendState.AlphaBlend);
-                    if (isTransparent)
-                        continue;
-
-                    if (alphaEffect == null)
-                        continue;
-
-                    gd.BlendState = bs ?? BlendState.AlphaBlend;
-                    gd.DepthStencilState = DepthStencilState.Default;
-                    bool twoSided = IsMeshTwoSided(i, false);
-                    if (depthBias != 0f)
-                    {
-                        var cm = twoSided ? CullMode.None : CullMode.CullClockwiseFace;
-                        gd.RasterizerState = GraphicsManager.GetCachedRasterizerState(depthBias, cm);
-                    }
-                    else
-                    {
-                        gd.RasterizerState = twoSided ? RasterizerState.CullNone : RasterizerState.CullClockwise;
-                    }
-
-                    alphaEffect.World = previewWorld;
-                    alphaEffect.Texture = tex;
-                    alphaEffect.Alpha = TotalAlpha;
-                    alphaEffect.DiffuseColor = Vector3.One;
-
-                    gd.SetVertexBuffer(vb);
-                    gd.Indices = ib;
-                    int primCount = ib.IndexCount / 3;
-                    if (primCount <= 0)
-                        continue;
-
-                    var passes = alphaEffect.CurrentTechnique.Passes;
-                    for (int p = 0; p < passes.Count; p++)
-                    {
-                        passes[p].Apply();
-                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primCount);
-                    }
-                    drawnAny = true;
-                }
-
-                // Pass 2: additive / blended meshes (wings, glows, effects)
-                if (basicEffect != null)
-                {
-                    for (int i = 0; i < meshCount; i++)
-                    {
-                        if (i >= _boneVertexBuffers.Length || i >= _boneIndexBuffers.Length || i >= _boneTextures.Length)
-                            break;
-
-                        var vb = _boneVertexBuffers[i];
-                        var ib = _boneIndexBuffers[i];
-                        var tex = _boneTextures[i];
-                        if (vb == null || vb.IsDisposed || ib == null || ib.IsDisposed || tex == null || tex.IsDisposed || IsHiddenMesh(i))
-                            continue;
-
-                        bool isBlend = IsBlendMesh(i);
-                        BlendState bs = GetMeshBlendState(i, isBlend);
-                        bool isTransparent = isBlend || (bs != null && bs != BlendState.Opaque && bs != BlendState.AlphaBlend);
-                        if (!isTransparent)
-                            continue;
-
-                        gd.BlendState = bs ?? BlendState.Additive;
-                        gd.DepthStencilState = GraphicsManager.ReadOnlyDepth;
-                        gd.RasterizerState = depthBias != 0f
-                            ? GraphicsManager.GetCachedRasterizerState(depthBias, CullMode.None)
-                            : RasterizerState.CullNone;
-
-                        basicEffect.World = previewWorld;
-                        basicEffect.Texture = tex;
-                        basicEffect.Alpha = TotalAlpha;
-                        basicEffect.DiffuseColor = Vector3.One;
-
-                        gd.SetVertexBuffer(vb);
-                        gd.Indices = ib;
-                        int primCount = ib.IndexCount / 3;
-                        if (primCount <= 0)
-                            continue;
-
-                        var passes = basicEffect.CurrentTechnique.Passes;
-                        for (int p = 0; p < passes.Count; p++)
-                        {
-                            passes[p].Apply();
-                            gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primCount);
-                        }
-                        drawnAny = true;
-                    }
-                }
-            }
-            finally
-            {
-                if (alphaEffect != null)
-                {
-                    alphaEffect.Alpha = prevAlpha;
-                    alphaEffect.DiffuseColor = prevDiffuse;
-                    alphaEffect.VertexColorEnabled = prevAlphaVertexColor;
-                }
-                if (basicEffect != null)
-                {
-                    basicEffect.Alpha = prevBasicAlpha;
-                    basicEffect.DiffuseColor = prevBasicDiffuse;
-                    basicEffect.TextureEnabled = prevBasicTex;
-                    basicEffect.VertexColorEnabled = prevBasicVertexColor;
-                    basicEffect.LightingEnabled = prevBasicLighting;
-                }
-                gd.BlendState = prevBlend;
-                gd.DepthStencilState = prevDepth;
-                gd.RasterizerState = prevRaster;
-            }
-
-            return drawnAny;
+            DrawChildrenAfterOnly(gameTime);
         }
     }
 }

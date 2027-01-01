@@ -9,6 +9,7 @@ using Client.Main;
 using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Core.Utilities;
+using Client.Main.Core.Client;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Controls.UI.Game;
@@ -20,15 +21,14 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using MUnique.OpenMU.Network.Packets;
+using FruitUsage = MUnique.OpenMU.Network.Packets.ClientToServer.ConsumeItemRequest.FruitUsage;
 using Client.Main.Controls.UI;
+using Client.Main.Controls.UI.Ornate;
 
 namespace Client.Main.Controls.UI.Game.Inventory
 {
     public class InventoryControl : UIControl, IUiTexturePreloadable
     {
-        public const int BaseStorageRows = 8;
-        public static int StorageRows(int expansion) => BaseStorageRows + Math.Max(0, expansion) * 4;
-        public static bool FitsBag(int y, int height, int rows) => y >= 0 && height > 0 && y + height <= rows && (y / 4 == (y + height - 1) / 4);
         private const string LayoutJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryLayout.json";
         private const string TextureRectJsonResource = "Client.Main.Controls.UI.Game.Layouts.InventoryRect.json";
         private const string LayoutTexturePath = "Interface/GFx/NpcShop_I3.ozd";
@@ -50,57 +50,65 @@ namespace Client.Main.Controls.UI.Game.Inventory
         // ═══════════════════════════════════════════════════════════════
         // WINDOW DIMENSIONS - REDESIGNED
         // ═══════════════════════════════════════════════════════════════
-        private const int WINDOW_WIDTH = 396;
-        private const int WINDOW_HEIGHT = 700;
+        private static bool IsSeason6 => UiThemeManager.CurrentId == UiThemeId.Season6;
+        private static int WINDOW_WIDTH => IsSeason6 ? Hud.InventoryLayout.PanelW : 396;
+        private static int WINDOW_HEIGHT => IsSeason6 ? Hud.InventoryLayout.PanelH : 700;
 
-        private const int HEADER_HEIGHT = 52;
+        private static int HEADER_HEIGHT => IsSeason6 ? Hud.InventoryLayout.DragBarH : 52;
         private const int SECTION_SPACING = 16;
         private const int PANEL_PADDING = 12;
         private const int EQUIP_SECTION_HEIGHT = 270;
 
+        // The window is drawn at this fraction of its layout. Layout, item rects and hit tests stay in layout units
+        // around the window's top-left (LayoutRectangle, ToLayout); UiScaler.PushLocalScale shrinks the drawing.
+        private const float WindowScale = 0.85f;
+
         public const int INVENTORY_SQUARE_WIDTH = 34;
         public const int INVENTORY_SQUARE_HEIGHT = 34;
 
-        public const int Columns = 8;
-        public const int Rows = 8;
-        public const int MainInventorySlotCount = Columns * Rows;
-        public const int ExtendedSlotOffsetConstant = InventorySlotOffsetConstant + MainInventorySlotCount;
-        public const string DefaultItemIconTexturePath = "Interface/newui_item_box.tga";
+        public static int Columns => IsSeason6 ? Hud.InventoryLayout.GridCols : 8;
+        public static int Rows => IsSeason6 ? Hud.InventoryLayout.GridRows : 8;
         internal const int InventorySlotOffsetConstant = 12;
+        private const int ExtensionRows = 4;
+        private const int MaxExtensions = 4;
+
+        // A page displays two extensions, but items cannot straddle their storage boundaries.
+        internal static int StorageRows(byte extensions) => Rows + Math.Min((int)extensions, MaxExtensions) * ExtensionRows;
+
+        internal static bool FitsBag(int row, int height, int totalRows) =>
+            row >= 0 && height > 0 && row + height <= totalRows &&
+            (row < Rows ? row + height <= Rows : (row - Rows) % ExtensionRows + height <= ExtensionRows);
+
+        private int _page;
+        private int TotalRows => _itemGrid.GetLength(1);
+        private int FirstRow => _page * Rows;
+        private int PageCount => (TotalRows + Rows - 1) / Rows;
+        private int PageRows => Math.Min(Rows, TotalRows - FirstRow);
 
         // ═══════════════════════════════════════════════════════════════
         // MODERN DARK THEME
         // ═══════════════════════════════════════════════════════════════
         private static class Theme
         {
-            // Background layers
-            public static readonly Color BgDarkest = new(8, 10, 14, 252);
-            public static readonly Color BgDark = new(16, 20, 26, 250);
-            public static readonly Color BgMid = new(24, 30, 38, 248);
-            public static readonly Color BgLight = new(35, 42, 52, 245);
-            public static readonly Color BgLighter = new(48, 56, 68, 240);
-
-            // Accent - Warm Gold
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color AccentBright = new(255, 215, 120);
-            public static readonly Color AccentDim = new(140, 115, 55);
-            public static readonly Color AccentGlow = new(255, 200, 80, 40);
-
-            // Secondary accent - Cool Blue
-            public static readonly Color Secondary = new(90, 140, 200);
-            public static readonly Color SecondaryBright = new(130, 180, 240);
-            public static readonly Color SecondaryDim = new(50, 80, 120);
-
-            // Borders
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color BorderHighlight = new(100, 110, 130, 120);
-
-            // Slots
-            public static readonly Color SlotBg = new(12, 15, 20, 240);
-            public static readonly Color SlotBorder = new(45, 52, 65, 180);
-            public static readonly Color SlotHover = new(70, 85, 110, 150);
-            public static readonly Color SlotSelected = new(212, 175, 85, 100);
+            public static Color BgDarkest => ModernHudTheme.BgDarkest;
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BgMid => ModernHudTheme.BgMid;
+            public static Color BgLight => ModernHudTheme.BgLight;
+            public static Color BgLighter => ModernHudTheme.BgLighter;
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color AccentBright => ModernHudTheme.AccentBright;
+            public static Color AccentDim => ModernHudTheme.AccentDim;
+            public static Color AccentGlow => ModernHudTheme.AccentGlow;
+            public static Color Secondary => ModernHudTheme.Secondary;
+            public static Color SecondaryBright => ModernHudTheme.SecondaryBright;
+            public static Color SecondaryDim => ModernHudTheme.SecondaryDim;
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color BorderHighlight => ModernHudTheme.BorderHighlight;
+            public static Color SlotBg => ModernHudTheme.SlotBg;
+            public static Color SlotBorder => ModernHudTheme.SlotBorder;
+            public static Color SlotHover => ModernHudTheme.SlotHover;
+            public static Color SlotSelected => ModernHudTheme.SlotSelected;
 
             // Item rarity glow
             public static readonly Color GlowNormal = new(150, 150, 150, 25);
@@ -109,16 +117,13 @@ namespace Client.Main.Controls.UI.Game.Inventory
             public static readonly Color GlowAncient = new(80, 200, 255, 70);
             public static readonly Color GlowLegendary = new(255, 180, 80, 70);
 
-            // Text
-            public static readonly Color TextWhite = new(240, 240, 245);
-            public static readonly Color TextGold = new(255, 220, 130);
-            public static readonly Color TextGray = new(160, 165, 175);
-            public static readonly Color TextDark = new(100, 105, 115);
-
-            // Status colors
-            public static readonly Color Success = new(80, 200, 120);
-            public static readonly Color Warning = new(240, 180, 60);
-            public static readonly Color Danger = new(220, 80, 80);
+            public static Color TextWhite => ModernHudTheme.TextWhite;
+            public static Color TextGold => ModernHudTheme.TextGold;
+            public static Color TextGray => ModernHudTheme.TextGray;
+            public static Color TextDark => ModernHudTheme.TextDark;
+            public static Color Success => ModernHudTheme.Success;
+            public static Color Warning => ModernHudTheme.Warning;
+            public static Color Danger => ModernHudTheme.Danger;
         }
 
         private static readonly ItemGlowPalette GlowPalette = new(
@@ -202,6 +207,16 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private Texture2D _texTableLeftPixel;
         private Texture2D _texTableRightPixel;
         private Texture2D _texBackground;
+        private Texture2D _s6Panel;
+        private Texture2D _s6Rect;
+        private Texture2D _s6Circle;
+        private Texture2D _s6GridRow;
+        private Texture2D _s6BottomBar;
+        private Texture2D _s6ButtonDark;
+        private Texture2D _s6ButtonGold;
+        private Texture2D _s6Close;
+        private readonly Dictionary<byte, Texture2D> _s6EquipmentTextures = new();
+        private Task _season6AssetsTask;
 
         private RenderTarget2D _staticSurface;
         private bool _staticSurfaceDirty = true;
@@ -210,13 +225,20 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private InventoryTextEntry _zenText;
 
         private readonly Dictionary<string, Texture2D> _itemTextureCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<(InventoryItem item, int width, int height, bool animated), Texture2D> _bmdPreviewCache = new();
 
         private readonly List<InventoryItem> _items = new();
+        private readonly List<(InventoryItem Item, Rectangle Rect)> _jewelEntries = new();
         private readonly Dictionary<byte, InventoryItem> _equippedItems = new();
+        private bool _showPets;
+        private byte _petSlot = 8;
         private InventoryItem[,] _itemGrid;
 
         private readonly NetworkManager _networkManager;
+        private CharacterState _subscribedState;
+        internal const int StoragePromptDelayMs = 5000;
+        private bool _refreshRequested;
+        private long _nextRefreshPromptAt;
+        private RequestDialog _refreshPrompt;
         private readonly ILogger<InventoryControl> _logger;
 
         private SpriteFont _font;
@@ -240,6 +262,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private Point _pickedItemOriginalGrid = new(-1, -1);
         private Point _pickedAtMousePos;
         private bool _itemDragMoved;
+        private double _touchPickupStarted = -1;
 
         private bool _isDragging;
         private Point _dragOffset;
@@ -252,13 +275,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private bool _rightFooterHovered;
 
         private bool _isRepairMode;
-        private bool _isSelectingForQuickSlot;
         private int _repairEnableLevel = 50;
 
         public bool IsSelfRepairMode => _isRepairMode;
-        public bool IsSelectingForQuickSlot => _isSelectingForQuickSlot;
-        public event Action<byte, byte[]> ItemSelectedForQuickSlot;
-        public event Action QuickSlotSelectionCanceled;
 
         public readonly PickedItemRenderer _pickedItemRenderer;
 
@@ -287,7 +306,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
             Interactive = true;
             Visible = false;
             Align = ControlAlign.VerticalCenter | ControlAlign.Right;
-            Scale = 1f;
+            Scale = WindowScale;
 
             _itemGrid = new InventoryItem[Columns, Rows];
             _pickedItemRenderer = new PickedItemRenderer();
@@ -309,7 +328,16 @@ namespace Client.Main.Controls.UI.Game.Inventory
         }
 
         public IEnumerable<string> GetPreloadTexturePaths()
-            => s_inventoryTexturePaths.Append(LayoutTexturePath);
+            => IsSeason6
+                ? new[]
+                {
+                    "Interface/Imprint/imprint_panel.OZP",
+                    "Interface/Inventory/inv_rect.OZP",
+                    "Interface/Inventory/inv_circle.OZP",
+                    "Interface/Inventory/inv_grid_row.OZP",
+                    "Interface/Inventory/inv_bottom_bar.OZP"
+                }
+                : s_inventoryTexturePaths.Append(LayoutTexturePath);
 
         public long ZenAmount
         {
@@ -328,8 +356,33 @@ namespace Client.Main.Controls.UI.Game.Inventory
         {
             await base.Load();
 
-            var tl = TextureLoader.Instance;
+            if (IsSeason6)
+            {
+                await EnsureSeason6AssetsAsync();
+                _font = GraphicsManager.Instance.Font;
+                UpdateZenFromNetwork();
+                UpdateZenText();
+                InvalidateStaticSurface();
+                return;
+            }
 
+            _ = OrnateAssets.PreloadAsync(OrnateItemUi.PreloadPaths);
+            await EnsureClassicAssetsAsync();
+        }
+
+        private Task _classicAssetsTask;
+
+        private Task EnsureClassicAssetsAsync()
+        {
+            if (_texSquare != null || _classicAssetsTask != null)
+                return _classicAssetsTask ?? Task.CompletedTask;
+
+            return _classicAssetsTask = LoadClassicAssetsAsync();
+        }
+
+        private async Task LoadClassicAssetsAsync()
+        {
+            var tl = TextureLoader.Instance;
             var textureLoadTasks = s_inventoryTexturePaths.Select(path => tl.PrepareAndGetTexture(path)).ToList();
             var loadedTextures = await Task.WhenAll(textureLoadTasks);
 
@@ -346,11 +399,55 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             _layoutTexture = await tl.PrepareAndGetTexture(LayoutTexturePath);
             _slotTexture = _layoutTexture;
-
             _font = GraphicsManager.Instance.Font;
-
             UpdateZenFromNetwork();
             UpdateZenText();
+            InvalidateStaticSurface();
+        }
+
+        public Task EnsureSeason6AssetsAsync()
+        {
+            if (!IsSeason6)
+                return Task.CompletedTask;
+
+            return _season6AssetsTask ??= LoadSeason6AssetsAsync();
+        }
+
+        private async Task LoadSeason6AssetsAsync()
+        {
+            async Task<Texture2D> Load(UiThemeAsset asset)
+            {
+                string fallback = asset == UiThemeAsset.InventoryPanel
+                    ? LayoutTexturePath
+                    : asset >= UiThemeAsset.InventoryBoxWeapon && asset <= UiThemeAsset.InventoryBoxRing
+                        ? "Interface/newui_item_box.tga"
+                        : null;
+                try { return await UiThemeManager.LoadNativeTextureAsync(asset, fallback); }
+                catch { return null; }
+            }
+
+            _s6Panel = await Load(UiThemeAsset.InventoryPanel);
+            _s6Rect = await Load(UiThemeAsset.InventoryRect);
+            _s6Circle = await Load(UiThemeAsset.InventoryCircle);
+            _s6GridRow = await Load(UiThemeAsset.InventoryGridRow);
+            _s6BottomBar = await Load(UiThemeAsset.InventoryBottomBar);
+            _s6ButtonDark = await Load(UiThemeAsset.InventoryButtonDark);
+            _s6ButtonGold = await Load(UiThemeAsset.InventoryButtonGold);
+            _s6Close = await UiThemeManager.LoadThemeTextureAsync(
+                "Interface/Imprint/imprint_close.OZP", "Interface/newui_exit_00.tga");
+
+            _s6EquipmentTextures[0] = await Load(UiThemeAsset.InventoryBoxWeapon);
+            _s6EquipmentTextures[1] = await Load(UiThemeAsset.InventoryBoxShield);
+            _s6EquipmentTextures[2] = await Load(UiThemeAsset.InventoryBoxHelm);
+            _s6EquipmentTextures[3] = await Load(UiThemeAsset.InventoryBoxArmor);
+            _s6EquipmentTextures[4] = await Load(UiThemeAsset.InventoryBoxPants);
+            _s6EquipmentTextures[5] = await Load(UiThemeAsset.InventoryBoxGloves);
+            _s6EquipmentTextures[6] = await Load(UiThemeAsset.InventoryBoxBoots);
+            _s6EquipmentTextures[7] = await Load(UiThemeAsset.InventoryBoxWings);
+            _s6EquipmentTextures[8] = await Load(UiThemeAsset.InventoryBoxPet);
+            _s6EquipmentTextures[9] = await Load(UiThemeAsset.InventoryBoxPend);
+            _s6EquipmentTextures[10] = await Load(UiThemeAsset.InventoryBoxRing);
+            _s6EquipmentTextures[11] = _s6EquipmentTextures[10];
             InvalidateStaticSurface();
         }
 
@@ -366,66 +463,21 @@ namespace Client.Main.Controls.UI.Game.Inventory
             // Force correct position BEFORE first draw to prevent flash on wrong side
             ForceAlignNow();
             Align = ControlAlign.None; // Prevent auto-realignment
-            _networkManager?.GetCharacterState()?.ClearPendingInventoryMove(); // ensure no stale hides
             UpdateZenFromNetwork();
+            ReleasePickedItem();
             RefreshInventoryContent();
 
             Visible = true;
             BringToFront();
             Scene.FocusControl = this;
 
-            _zenText.Visible = true;
+            _zenText.Visible = IsSeason6; // the Modern theme draws the amount inside its ornate Zen field
             UpdateZenText();
 
-            _pickedItemRenderer.Visible = false;
-
-            // Reset repair and quick-slot selection modes when reopening inventory normally
+            // Reset repair mode when reopening inventory
             _isRepairMode = false;
-            _isSelectingForQuickSlot = false;
 
             InvalidateStaticSurface();
-        }
-
-        public void BeginQuickSlotSelection()
-        {
-            Show();
-            _isSelectingForQuickSlot = true;
-        }
-
-        public void ConsumeInventorySlot(byte itemSlot, ItemDefinition definition)
-        {
-            string itemName = definition?.Name?.ToLowerInvariant() ?? string.Empty;
-            if (itemName.Contains("apple"))
-            {
-                SoundController.Instance.PlayBuffer("Sound/pEatApple.wav");
-            }
-            else
-            {
-                SoundController.Instance.PlayBuffer("Sound/pDrink.wav");
-            }
-
-            if (_networkManager != null)
-            {
-                var svc = _networkManager.GetCharacterService();
-                if (MuGame.AppSettings?.OfflineMode == true)
-                {
-                    _ = svc.SendConsumeItemRequestAsync(itemSlot);
-                    _networkManager.GetCharacterState()?.RaiseInventoryChanged();
-                    return;
-                }
-
-                _ = Task.Run(async () =>
-                {
-                    await svc.SendConsumeItemRequestAsync(itemSlot);
-                    await Task.Delay(300);
-
-                    var state = _networkManager.GetCharacterState();
-                    if (state != null)
-                    {
-                        MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
-                    }
-                });
-            }
         }
 
         /// <summary>
@@ -456,12 +508,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
         public void Hide()
         {
-            if (_pickedItemRenderer.Item != null)
-            {
-                InventoryItem itemToReturn = _pickedItemRenderer.Item;
-                AddItem(itemToReturn);
-                ReleasePickedItem();
-            }
+            _showPets = false;
+            RestorePickedItemToOriginalLocation();
 
             Visible = false;
             if (Scene?.FocusControl == this)
@@ -470,24 +518,111 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
 
             _zenText.Visible = false;
-
-            if (_isSelectingForQuickSlot)
-            {
-                _isSelectingForQuickSlot = false;
-                QuickSlotSelectionCanceled?.Invoke();
-            }
         }
 
         public void HookEvents()
         {
-            if (_networkManager == null)
+            if (_networkManager == null || _subscribedState != null || Status == GameControlStatus.Disposed)
+                return;
+
+            _subscribedState = _networkManager.GetCharacterState();
+            _subscribedState.InventoryChanged += OnInventoryChanged;
+            _subscribedState.MoneyChanged += OnMoneyChanged;
+        }
+
+        private void OnInventoryChanged() => MuGame.ScheduleOnMainThread(() =>
+        {
+            if (_subscribedState != null) RefreshInventoryContent();
+        });
+
+        private void OnMoneyChanged() => MuGame.ScheduleOnMainThread(() =>
+        {
+            if (_subscribedState != null) ZenAmount = _subscribedState.InventoryZen;
+        });
+
+        internal static bool CanShowStoragePrompt(Client.Main.Scenes.GameScene scene)
+            => ReferenceEquals(MuGame.Instance?.ActiveScene, scene) && !scene.IsWorldTransitionInProgress &&
+               scene.PauseMenu?.Visible != true &&
+               !scene.Controls.GetSnapshotArray().Any(control => control is DialogControl { Visible: true });
+
+        private void CheckInventoryRefresh()
+        {
+            var state = _subscribedState;
+            if (state == null || !state.InventoryRefreshRequired)
             {
+                _refreshRequested = false;
+                _nextRefreshPromptAt = 0;
+                if (_refreshPrompt is { Parent: not null }) _refreshPrompt.Close();
+                _refreshPrompt = null;
                 return;
             }
 
-            var state = _networkManager.GetCharacterState();
-            state.InventoryChanged += () => MuGame.ScheduleOnMainThread(RefreshInventoryContent);
-            state.MoneyChanged += () => MuGame.ScheduleOnMainThread(() => ZenAmount = state.InventoryZen);
+            // The mix result has its own recovery prompt. A bag snapshot cannot settle it.
+            if (ChaosMixControl.IsMixPending) return;
+
+            long now = Environment.TickCount64;
+            // Wait and replacement by another dialog both dispose the prompt.
+            if (_refreshPrompt is { Parent: null } or { Status: GameControlStatus.Disposed })
+            {
+                _refreshPrompt = null;
+                _refreshRequested = false;
+                _nextRefreshPromptAt = now + StoragePromptDelayMs;
+            }
+
+            // An inventory snapshot cannot resolve the external half of a transfer.
+            var pending = state.PendingStorageMove;
+            bool trading = state.IsTradeActive;
+            if (trading || pending?.IsExternal == true)
+            {
+                _refreshRequested = false;
+            }
+            else if (!_refreshRequested)
+            {
+                _refreshRequested = true;
+                _nextRefreshPromptAt = now + StoragePromptDelayMs;
+                if (_refreshPrompt is { Parent: not null }) _refreshPrompt.Close();
+                _refreshPrompt = null;
+                state.RequireInventoryRefresh();
+                _ = _networkManager.GetCharacterService().RequestInventoryRefreshAsync();
+                return;
+            }
+
+            if (_refreshPrompt != null || now < _nextRefreshPromptAt ||
+                Scene is not Client.Main.Scenes.GameScene scene || !CanShowStoragePrompt(scene)) return;
+
+            if (trading)
+            {
+                _refreshPrompt = RequestDialog.Show("Still waiting for the item move. Cancel the trade to refresh your inventory?",
+                    onAccept: () =>
+                    {
+                        if (_subscribedState == state && state.IsTradeActive && state.InventoryRefreshRequired &&
+                            ReferenceEquals(state.PendingStorageMove, pending))
+                            Client.Main.Controls.UI.Game.Trade.TradeControl.Instance.CancelTrade();
+                    }, acceptText: "Cancel trade", rejectText: "Wait");
+            }
+            else if (pending?.ExternalStorage == ItemStorageKind.Vault)
+            {
+                _refreshPrompt = RequestDialog.Show("Still waiting for the item move. Close the vault and reopen it to reload its contents?",
+                    onAccept: () =>
+                    {
+                        if (_subscribedState != state || !ReferenceEquals(state.PendingStorageMove, pending)) return;
+                        if (VaultControl.Instance.Visible) VaultControl.Instance.CloseWindow();
+                        else state.ClearVaultItems();
+                    }, acceptText: "Close vault", rejectText: "Wait");
+            }
+            else
+            {
+                _refreshPrompt = RequestDialog.Show("Item synchronization timed out. Return to character selection to reload your items?",
+                    onAccept: () =>
+                    {
+                        if (_subscribedState == state && state.InventoryRefreshRequired && ReferenceEquals(state.PendingStorageMove, pending))
+                        {
+                            _refreshPrompt = null;
+                            _nextRefreshPromptAt = Environment.TickCount64 + StoragePromptDelayMs;
+                            _ = scene.PauseMenu?.ReturnToCharacterSelectAsync();
+                        }
+                    }, acceptText: "Return", rejectText: "Wait");
+            }
         }
 
         public bool AddItem(InventoryItem item)
@@ -502,25 +637,60 @@ namespace Client.Main.Controls.UI.Game.Inventory
             return false;
         }
 
-        public Point GetSlotAtScreenPositionPublic(Point screenPos) => GetSlotAtScreenPosition(screenPos);
+        public Point GetSlotAtScreenPositionPublic(Point screenPos) => GetSlotAtScreenPosition(ToLayout(screenPos));
+
+        /// <summary>The window in layout units (the drawn window is <see cref="WindowScale"/> of it).</summary>
+        private Rectangle LayoutRectangle => new(DisplayRectangle.Location, ViewSize);
+
+        /// <summary>A screen (virtual UI) position in the window's layout units.</summary>
+        private Point ToLayout(Point screen)
+        {
+            Point origin = DisplayRectangle.Location;
+            float scale = MathF.Max(Scale, 0.01f);
+            return new Point(
+                origin.X + (int)MathF.Floor((screen.X - origin.X) / scale),
+                origin.Y + (int)MathF.Floor((screen.Y - origin.Y) / scale));
+        }
+
+        /// <summary>A rectangle in the window's layout units on screen.</summary>
+        private Rectangle ToScreen(Rectangle layout)
+        {
+            Point origin = DisplayRectangle.Location;
+            return new Rectangle(
+                origin.X + (int)MathF.Round((layout.X - origin.X) * Scale),
+                origin.Y + (int)MathF.Round((layout.Y - origin.Y) * Scale),
+                (int)MathF.Round(layout.Width * Scale),
+                (int)MathF.Round(layout.Height * Scale));
+        }
 
         public bool CanPlaceAt(Point gridSlot, InventoryItem item) => CanPlaceItem(item, gridSlot);
 
         public override void Update(GameTime gameTime)
         {
             _currentGameTime = gameTime;
+            CheckInventoryRefresh();
 
-            if (MuGame.Instance.Keyboard.IsKeyDown(Keys.Escape) &&
-                MuGame.Instance.PrevKeyboard.IsKeyUp(Keys.Escape))
+            if (Scene is Scenes.GameScene { PauseMenu.Visible: true }) return;
+            bool isTyping = Scene?.IsTextInputActive == true;
+
+            if (Visible && TryConsumeEscape())
             {
                 Hide();
                 return;
             }
 
-            if (MuGame.Instance.Keyboard.IsKeyDown(Keys.L) &&
+            if (!isTyping &&
+                MuGame.Instance.Keyboard.IsKeyDown(Keys.L) &&
                 MuGame.Instance.PrevKeyboard.IsKeyUp(Keys.L))
             {
                 ToggleRepairMode();
+            }
+
+            // Inventory open in a safe zone: the camera moves in to show off the character's equipment.
+            if (Scene is Client.Main.Scenes.GameScene { Hero: { } hero })
+            {
+                var heroState = _networkManager?.GetCharacterState();
+                hero.CameraShowcase = Constants.INVENTORY_CAMERA_SHOWCASE && Visible && heroState != null && IsHeroInSafeZone(heroState);
             }
 
             if (!Visible)
@@ -531,15 +701,36 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             base.Update(gameTime);
 
-            Point mousePos = MuGame.Instance.UiMouseState.Position;
+            // Window dragging works in screen units; hit tests in layout units.
+            Point screenMousePos = MuGame.Instance.UiMouseState.Position;
+            Point mousePos = ToLayout(screenMousePos);
             _hoveredItem = null;
             _hoveredSlot = new Point(-1, -1);
-            _hoveredEquipSlot = GetEquipSlotAtScreenPosition(mousePos);
+            _hoveredEquipSlot = GetEquipSlotAtScreenPosition(PointerForHitTest(mousePos));
             UpdateChromeHover(mousePos);
 
             bool leftPressed = MuGame.Instance.UiMouseState.LeftButton == ButtonState.Pressed;
             bool leftJustPressed = leftPressed && MuGame.Instance.PrevUiMouseState.LeftButton == ButtonState.Released;
             bool leftJustReleased = !leftPressed && MuGame.Instance.PrevUiMouseState.LeftButton == ButtonState.Pressed;
+
+            if (leftJustPressed && !_isDragging && PageCount > 1)
+            {
+                for (int page = 0; page < PageCount; page++)
+                {
+                    if (!PageButton(page).Contains(PointerForHitTest(mousePos))) continue;
+                    _page = page;
+                    // A carried item can change pages without being dropped on the ground.
+                    _itemDragMoved = false;
+                    _touchPickupStarted = -1;
+                    _pickedAtMousePos = mousePos;
+                    Scene?.SetMouseInputConsumed();
+                    return;
+                }
+            }
+
+            if (leftJustPressed && !_isDragging && _pickedItemRenderer.Item == null &&
+                HandlePetClick(PointerForHitTest(mousePos)))
+                return;
 
             if (leftJustPressed && HandleChromeClick())
             {
@@ -557,7 +748,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 else
                 {
                     _isDragging = true;
-                    _dragOffset = new Point(mousePos.X - X, mousePos.Y - Y);
+                    _dragOffset = new Point(screenMousePos.X - X, screenMousePos.Y - Y);
                     Align = ControlAlign.None;
                     _lastClickTime = now;
                 }
@@ -568,13 +759,35 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
             else if (_isDragging && leftPressed)
             {
-                X = mousePos.X - _dragOffset.X;
-                Y = mousePos.Y - _dragOffset.Y;
+                X = Math.Clamp(screenMousePos.X - _dragOffset.X, 0, Math.Max(0, UiScaler.VirtualSize.X - DisplaySize.X));
+                Y = Math.Clamp(screenMousePos.Y - _dragOffset.Y, 0, Math.Max(0, UiScaler.VirtualSize.Y - DisplaySize.Y));
+            }
+
+            // Releasing outside the inventory can also send a move, sale or ground drop.
+            var state = _networkManager?.GetCharacterState();
+            if (state?.IsStorageMovePending == true || ChaosMixControl.IsMixPending)
+            {
+                RestorePickedItemToOriginalLocation();
+                return;
+            }
+
+            if (_pickedItemRenderer.Item is { } picked && state != null &&
+                (GetPickedItemSlotIndex() is not byte source || !state.GetInventorySlot(source).SequenceEqual(picked.RawData)))
+            {
+                ReleasePickedItem();
+                RefreshInventoryContent();
+                return;
             }
 
             if (IsMouseOver && !_isDragging)
             {
-                HandleInventoryInteraction(mousePos, leftJustPressed, leftJustReleased);
+                bool useHeldItem = leftJustReleased && _touchPickupStarted >= 0 && !_itemDragMoved &&
+                    gameTime.TotalGameTime.TotalSeconds - _touchPickupStarted >= 0.5 &&
+                    Vector2.DistanceSquared(mousePos.ToVector2(), _pickedAtMousePos.ToVector2()) <= 100f &&
+                    GetSlotAtScreenPosition(mousePos) == GetSlotAtScreenPosition(_pickedAtMousePos);
+                if (useHeldItem)
+                    RestorePickedItemToOriginalLocation();
+                HandleInventoryInteraction(mousePos, leftJustPressed, useHeldItem);
             }
 
             if (_hoveredItem == null && _hoveredEquipSlot >= 0 && _equippedItems.TryGetValue((byte)_hoveredEquipSlot, out var hoveredEquip))
@@ -582,6 +795,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 _hoveredItem = hoveredEquip;
             }
 
+            if (leftJustReleased) _touchPickupStarted = -1;
             if (leftJustReleased && _pickedItemRenderer.Item != null && !_isDragging)
             {
                 // Simple click without moving should keep the item picked up; only place after a drag.
@@ -590,11 +804,19 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     return;
                 }
 
+                if (_showPets && Translate(_paperdollPanelRect).Contains(mousePos))
+                {
+                    RestorePickedItemToOriginalLocation();
+                    return;
+                }
+
                 if (_hoveredEquipSlot >= 0 && TryPlacePickedItemIntoEquipSlot((byte)_hoveredEquipSlot))
                 {
                     return;
                 }
 
+                if (PageCount > 1 && Enumerable.Range(0, PageCount).Any(page => PageButton(page).Contains(mousePos)))
+                    return;
                 if (!IsMouseOverGrid() && _itemDragMoved)
                 {
                     HandleDropOutsideInventory();
@@ -603,8 +825,10 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             if (_pickedItemRenderer.Item != null && !_itemDragMoved)
             {
-                var current = MuGame.Instance.UiMouseState.Position;
-                if (Vector2.Distance(current.ToVector2(), _pickedAtMousePos.ToVector2()) > 2f)
+                // _pickedAtMousePos is in layout units (hit-test space): compare in the same space, otherwise a
+                // scaled window counts a plain click as a drag and drops an equipped item straight back.
+                var current = ToLayout(MuGame.Instance.UiMouseState.Position);
+                if (Vector2.Distance(current.ToVector2(), _pickedAtMousePos.ToVector2()) > (_touchPickupStarted >= 0 ? 10f : 2f))
                 {
                     _itemDragMoved = true;
                 }
@@ -621,7 +845,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return;
             }
             _isRepairMode = !_isRepairMode;
-            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
+            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
         }
 
         public override void Draw(GameTime gameTime)
@@ -637,52 +861,111 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return;
             }
 
-            EnsureStaticSurface();
+            if (IsSeason6)
+                EnsureStaticSurface();
 
             var spriteBatch = graphicsManager.Sprite;
-            SpriteBatchScope? scope = null;
-            if (!SpriteBatchScope.BatchIsBegun)
-            {
-                scope = new SpriteBatchScope(
-                    spriteBatch,
-                    SpriteSortMode.Deferred,
-                    BlendState.AlphaBlend,
-                    GraphicsManager.GetQualityLinearSamplerState(),
-                    transform: UiScaler.SpriteTransform);
-            }
 
-            try
+            // The window at WindowScale; the tooltip after it at full size.
+            using (UiScaler.PushLocalScale(DisplayRectangle.Location.ToVector2(), Scale))
+            using (new SpriteBatchScope(
+                       spriteBatch,
+                       SpriteSortMode.Deferred,
+                       BlendState.AlphaBlend,
+                       GraphicsManager.GetQualityLinearSamplerState(),
+                       transform: UiScaler.SpriteTransform))
             {
-                if (_staticSurface != null && !_staticSurface.IsDisposed)
+                if (!IsSeason6)
                 {
-                    spriteBatch.Draw(_staticSurface, DisplayRectangle, Color.White * Alpha);
+                    // Ornate frame drawn directly: its corner ornaments and title wings reach past the window edge.
+                    DrawOrnateFrame(spriteBatch);
                 }
+                else if (_staticSurface != null && !_staticSurface.IsDisposed)
+                {
+                    spriteBatch.Draw(_staticSurface, LayoutRectangle, Color.White * Alpha);
+                }
+
+                if (PageCount > 1)
+                    DrawBagPages(spriteBatch);
 
                 // Draw overlays beneath items (consistent with vault/NPC shop)
                 DrawGridOverlays(spriteBatch);
-                DrawEquipHighlights(spriteBatch);
+                if (IsSeason6)
+                    DrawEquipHighlights(spriteBatch);
                 DrawInventoryItems(spriteBatch);
-                DrawEquippedItems(spriteBatch);
+                if (_showPets)
+                    DrawPetPanel(spriteBatch);
+                else
+                    DrawEquippedItems(spriteBatch);
                 DrawChrome(spriteBatch);
+                if (CanShowPets || _showPets)
+                {
+                    var hovered = PetButton.Contains(PointerForHitTest(ToLayout(MuGame.Instance.UiMouseState.Position)));
+                    OrnateWidgets.Button(spriteBatch, PetButton, _showPets ? "Gear" : "Pets", new WidgetState(Hover: hovered), Alpha, 0.1f);
+                }
                 DrawTexts(spriteBatch);
-                DrawTooltip(spriteBatch);
             }
-            finally
+
+            using (new SpriteBatchScope(
+                       spriteBatch,
+                       SpriteSortMode.Deferred,
+                       BlendState.AlphaBlend,
+                       GraphicsManager.GetQualityLinearSamplerState(),
+                       transform: UiScaler.SpriteTransform))
             {
-                scope?.Dispose();
+                DrawTooltip(spriteBatch);
             }
         }
 
         public override void Dispose()
         {
+            if (_subscribedState != null)
+            {
+                _subscribedState.InventoryChanged -= OnInventoryChanged;
+                _subscribedState.MoneyChanged -= OnMoneyChanged;
+                _subscribedState = null;
+            }
+            if (ReferenceEquals(_instance, this)) _instance = null;
+            _pickedItemRenderer.Dispose();
             base.Dispose();
-            _staticSurface?.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
             _staticSurface = null;
         }
 
         protected override void OnScreenSizeChanged()
         {
             base.OnScreenSizeChanged();
+            InvalidateStaticSurface();
+        }
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            ControlSize = new Point(WINDOW_WIDTH, WINDOW_HEIGHT);
+            ViewSize = ControlSize;
+            BuildLayoutMetrics();
+            _itemGrid = new InventoryItem[Columns, Rows];
+            RefreshInventoryContent();
+            InitializeTextEntries();
+            if (IsSeason6)
+            {
+                _season6AssetsTask = null;
+                _ = EnsureSeason6AssetsAsync();
+            }
+            else
+            {
+                _s6Panel = null;
+                _s6Rect = null;
+                _s6Circle = null;
+                _s6GridRow = null;
+                _s6BottomBar = null;
+                _s6ButtonDark = null;
+                _s6ButtonGold = null;
+                _s6Close = null;
+                _s6EquipmentTextures.Clear();
+                _season6AssetsTask = null;
+                _ = EnsureClassicAssetsAsync();
+            }
             InvalidateStaticSurface();
         }
 
@@ -721,7 +1004,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
         {
             if (_zenText != null)
             {
-                _zenText.Text = ZenAmount.ToString();
+                _zenText.Text = OrnateItemUi.FormatZen(ZenAmount);
             }
         }
 
@@ -777,6 +1060,39 @@ namespace Client.Main.Controls.UI.Game.Inventory
         {
             BuildEquipSlots();
 
+            if (IsSeason6)
+            {
+                _headerRect = new Rectangle(0, 0, WINDOW_WIDTH, HEADER_HEIGHT);
+                _paperdollPanelRect = new Rectangle(Hud.InventoryLayout.EquipmentX,
+                    Hud.InventoryLayout.EquipmentY, Hud.InventoryLayout.EquipmentW,
+                    Hud.InventoryLayout.EquipmentH);
+                _gridRect = new Rectangle(Hud.InventoryLayout.GridX, Hud.InventoryLayout.GridY,
+                    Columns * Hud.InventoryLayout.GridCellSize,
+                    Rows * Hud.InventoryLayout.GridCellSize);
+                _gridFrameRect = new Rectangle(Hud.InventoryLayout.GridFrameX,
+                    Hud.InventoryLayout.GridFrameY, Hud.InventoryLayout.GridFrameW,
+                    Hud.InventoryLayout.GridFrameH);
+                _footerRect = new Rectangle(PANEL_PADDING, Hud.InventoryLayout.FooterY,
+                    WINDOW_WIDTH - PANEL_PADDING * 2, WINDOW_HEIGHT - Hud.InventoryLayout.FooterY - 8);
+                _zenIconRect = new Rectangle(32, Hud.InventoryLayout.MoneyY, 26, 26);
+                _zenFieldRect = new Rectangle(57, Hud.InventoryLayout.MoneyY, 143, 30);
+                _closeButtonRect = new Rectangle(Hud.InventoryLayout.CloseX, Hud.InventoryLayout.CloseY,
+                    Hud.InventoryLayout.CloseW, Hud.InventoryLayout.CloseH);
+                const int footerButtonSize = 32;
+                _footerRightButtonRect = new Rectangle(
+                    _footerRect.Right - footerButtonSize - 8,
+                    _footerRect.Y + 9,
+                    footerButtonSize,
+                    footerButtonSize);
+                _footerLeftButtonRect = new Rectangle(
+                    _footerRightButtonRect.X - footerButtonSize - 10,
+                    _footerRightButtonRect.Y,
+                    footerButtonSize,
+                    footerButtonSize);
+                _beamRect = Rectangle.Empty;
+                return;
+            }
+
             // Header
             _headerRect = new Rectangle(0, 0, WINDOW_WIDTH, HEADER_HEIGHT);
 
@@ -789,7 +1105,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
             int gridTotalWidth = Columns * INVENTORY_SQUARE_WIDTH;
             int gridTotalHeight = Rows * INVENTORY_SQUARE_HEIGHT;
             int gridX = (WINDOW_WIDTH - gridTotalWidth) / 2;
-            int minGridY = _paperdollPanelRect.Bottom + Math.Max(SECTION_SPACING / 2, 4);
+            int minGridY = _paperdollPanelRect.Bottom + 20; // room for the divider between the sections
             int gridY = minGridY;
 
             int footerHeight = 50;
@@ -811,15 +1127,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
             _footerRect = new Rectangle(PANEL_PADDING, footerTop,
                                          WINDOW_WIDTH - PANEL_PADDING * 2, footerHeight);
 
-            // Zen display
-            _zenIconRect = new Rectangle(_footerRect.X + 12, _footerRect.Y + 14, 22, 22);
-            _zenFieldRect = new Rectangle(_zenIconRect.Right + 10, _footerRect.Y + 10, 160, 30);
+            // Zen display (coin drawn inside the field)
+            _zenFieldRect = new Rectangle(_footerRect.X, _footerRect.Y + 10, 112, 30);
+            _zenIconRect = Rectangle.Empty;
 
-            // Buttons
-            int btnSize = 38;
-            _closeButtonRect = new Rectangle(WINDOW_WIDTH - btnSize - 12, 10, btnSize, btnSize);
-            _footerLeftButtonRect = new Rectangle(_footerRect.Right - btnSize * 2 - 20, _footerRect.Y + 6, btnSize, btnSize);
-            _footerRightButtonRect = new Rectangle(_footerRect.Right - btnSize - 8, _footerRect.Y + 6, btnSize, btnSize);
+            // Buttons: close in the header, personal shop and repair as labelled buttons in the footer
+            _closeButtonRect = new Rectangle(WINDOW_WIDTH - 50, 14, 32, 32);
+            const int buttonWidth = 124, buttonHeight = 32;
+            _footerRightButtonRect = new Rectangle(_footerRect.Right - buttonWidth, _footerRect.Y + 9, buttonWidth, buttonHeight);
+            _footerLeftButtonRect = new Rectangle(_footerRightButtonRect.X - buttonWidth - 6, _footerRect.Y + 9, buttonWidth, buttonHeight);
 
             // Beam rect not used in new design
             _beamRect = Rectangle.Empty;
@@ -829,38 +1145,64 @@ namespace Client.Main.Controls.UI.Game.Inventory
         {
             _equipSlots.Clear();
 
-            int cell = INVENTORY_SQUARE_WIDTH;
-            int panelCenterX = WINDOW_WIDTH / 2;
-            int baseY = HEADER_HEIGHT + 20;
+            if (!IsSeason6)
+            {
+                int cell = INVENTORY_SQUARE_WIDTH;
+                int panelCenterX = WINDOW_WIDTH / 2;
+                int baseY = HEADER_HEIGHT + 20;
 
-            // Left column (pet, left-hand weapon, gloves)
-            int leftColX = panelCenterX - cell * 4 - 24;
-            AddEquipSlot(8, new Point(leftColX, baseY), new Point(2, 2), "PET");
-            AddEquipSlot(0, new Point(leftColX, baseY + cell * 2 + 8), new Point(2, 3), "L.HAND");
-            AddEquipSlot(5, new Point(leftColX, baseY + cell * 5 + 16), new Point(2, 2), "GLOVES");
+                AddEquipSlot(8, new Rectangle(panelCenterX - cell * 4 - 24, baseY, cell * 2, cell * 2), "PET");
+                AddEquipSlot(0, new Rectangle(panelCenterX - cell * 4 - 24, baseY + cell * 2 + 8, cell * 2, cell * 3), "L.HAND");
+                AddEquipSlot(5, new Rectangle(panelCenterX - cell * 4 - 24, baseY + cell * 5 + 16, cell * 2, cell * 2), "GLOVES");
 
-            // Center column (helm, armor, pants + rings/pendant)
-            int centerColX = panelCenterX - cell;
-            AddEquipSlot(2, new Point(centerColX, baseY), new Point(2, 2), "HELM");
-            AddEquipSlot(3, new Point(centerColX, baseY + cell * 2 + 8), new Point(2, 3), "ARMOR");
-            AddEquipSlot(4, new Point(centerColX, baseY + cell * 5 + 16), new Point(2, 2), "PANTS");
+                int centerColX = panelCenterX - cell;
+                AddEquipSlot(2, new Rectangle(centerColX, baseY, cell * 2, cell * 2), "HELM");
+                AddEquipSlot(3, new Rectangle(centerColX, baseY + cell * 2 + 8, cell * 2, cell * 3), "ARMOR");
+                AddEquipSlot(4, new Rectangle(centerColX, baseY + cell * 5 + 16, cell * 2, cell * 2), "PANTS");
 
-            // Rings and pendant next to the center column
-            int accessoryOffset = 6;
-            AddEquipSlot(9, new Point(centerColX - cell - accessoryOffset, baseY + cell * 2 + 20), new Point(1, 1), "PEND");
-            AddEquipSlot(10, new Point(centerColX - cell - accessoryOffset, baseY + cell * 5 + 28), new Point(1, 1), "RING");
-            AddEquipSlot(11, new Point(centerColX + cell * 2 + accessoryOffset, baseY + cell * 5 + 28), new Point(1, 1), "RING");
+                int accessoryOffset = 6;
+                AddEquipSlot(9, new Rectangle(centerColX - cell - accessoryOffset, baseY + cell * 2 + 20, cell, cell), "PEND");
+                AddEquipSlot(10, new Rectangle(centerColX - cell - accessoryOffset, baseY + cell * 5 + 28, cell, cell), "RING");
+                AddEquipSlot(11, new Rectangle(centerColX + cell * 2 + accessoryOffset, baseY + cell * 5 + 28, cell, cell), "RING");
 
-            // Right column (wings, right-hand weapon, boots)
-            int rightColX = panelCenterX + cell * 2 + 16;
-            AddEquipSlot(7, new Point(rightColX - cell / 2, baseY - 4), new Point(3, 2), "WINGS");
-            AddEquipSlot(1, new Point(rightColX, baseY + cell * 2 + 8), new Point(2, 3), "R.HAND");
-            AddEquipSlot(6, new Point(rightColX, baseY + cell * 5 + 16), new Point(2, 2), "BOOTS");
+                int rightColX = panelCenterX + cell * 2 + 16;
+                AddEquipSlot(7, new Rectangle(rightColX - cell / 2, baseY - 4, cell * 3, cell * 2), "WINGS");
+                AddEquipSlot(1, new Rectangle(rightColX, baseY + cell * 2 + 8, cell * 2, cell * 3), "R.HAND");
+                AddEquipSlot(6, new Rectangle(rightColX, baseY + cell * 5 + 16, cell * 2, cell * 2), "BOOTS");
+                return;
+            }
+
+            AddEquipSlot(8, new Rectangle(Hud.InventoryLayout.PetX, Hud.InventoryLayout.PetY,
+                Hud.InventoryLayout.PetW, Hud.InventoryLayout.PetH), "PET");
+            AddEquipSlot(9, new Rectangle(Hud.InventoryLayout.PendantX, Hud.InventoryLayout.PendantY,
+                Hud.InventoryLayout.PendantW, Hud.InventoryLayout.PendantH), "PEND");
+            AddEquipSlot(2, new Rectangle(Hud.InventoryLayout.HelmetX, Hud.InventoryLayout.HelmetY,
+                Hud.InventoryLayout.HelmetW, Hud.InventoryLayout.HelmetH), "HELM");
+            AddEquipSlot(7, new Rectangle(Hud.InventoryLayout.WingsX, Hud.InventoryLayout.WingsY,
+                Hud.InventoryLayout.WingsW, Hud.InventoryLayout.WingsH), "WINGS");
+            AddEquipSlot(0, new Rectangle(Hud.InventoryLayout.WeaponX, Hud.InventoryLayout.WeaponY,
+                Hud.InventoryLayout.WeaponW, Hud.InventoryLayout.WeaponH), "L.HAND");
+            AddEquipSlot(3, new Rectangle(Hud.InventoryLayout.ArmorX, Hud.InventoryLayout.ArmorY,
+                Hud.InventoryLayout.ArmorW, Hud.InventoryLayout.ArmorH), "ARMOR");
+            AddEquipSlot(1, new Rectangle(Hud.InventoryLayout.ShieldX, Hud.InventoryLayout.ShieldY,
+                Hud.InventoryLayout.ShieldW, Hud.InventoryLayout.ShieldH), "R.HAND");
+            AddEquipSlot(10, new Rectangle(Hud.InventoryLayout.RingLeftX, Hud.InventoryLayout.RingLeftY,
+                Hud.InventoryLayout.RingLeftW, Hud.InventoryLayout.RingLeftH), "RING");
+            AddEquipSlot(11, new Rectangle(Hud.InventoryLayout.RingRightX, Hud.InventoryLayout.RingRightY,
+                Hud.InventoryLayout.RingRightW, Hud.InventoryLayout.RingRightH), "RING");
+            AddEquipSlot(5, new Rectangle(Hud.InventoryLayout.GlovesX, Hud.InventoryLayout.GlovesY,
+                Hud.InventoryLayout.GlovesW, Hud.InventoryLayout.GlovesH), "GLOVES");
+            AddEquipSlot(4, new Rectangle(Hud.InventoryLayout.PantsX, Hud.InventoryLayout.PantsY,
+                Hud.InventoryLayout.PantsW, Hud.InventoryLayout.PantsH), "PANTS");
+            AddEquipSlot(6, new Rectangle(Hud.InventoryLayout.BootsX, Hud.InventoryLayout.BootsY,
+                Hud.InventoryLayout.BootsW, Hud.InventoryLayout.BootsH), "BOOTS");
         }
 
-        private void AddEquipSlot(byte slot, Point origin, Point size, string ghostLabel, bool accentRed = false)
+        private void AddEquipSlot(byte slot, Rectangle rect, string ghostLabel, bool accentRed = false)
         {
-            var rect = new Rectangle(origin.X, origin.Y, size.X * INVENTORY_SQUARE_WIDTH, size.Y * INVENTORY_SQUARE_HEIGHT);
+            var size = new Point(
+                Math.Max(1, (int)MathF.Round(rect.Width / (float)INVENTORY_SQUARE_WIDTH)),
+                Math.Max(1, (int)MathF.Round(rect.Height / (float)INVENTORY_SQUARE_HEIGHT)));
             _equipSlots[slot] = new EquipSlotLayout(slot, rect, size, ghostLabel, accentRed);
         }
 
@@ -892,15 +1234,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return;
             }
 
-            _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(graphicsDevice, WINDOW_WIDTH, WINDOW_HEIGHT, false, SurfaceFormat.Color, DepthFormat.None);
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
+            _staticSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(graphicsDevice, WINDOW_WIDTH, WINDOW_HEIGHT);
 
             var previousTargets = graphicsDevice.GetRenderTargets();
             graphicsDevice.SetRenderTarget(_staticSurface);
             graphicsDevice.Clear(Color.Transparent);
 
             var spriteBatch = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend))
+            using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp))
             {
                 DrawStaticElements(spriteBatch);
             }
@@ -986,269 +1328,262 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
         private void DrawStaticElements(SpriteBatch spriteBatch)
         {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
+            if (GraphicsManager.Instance.Pixel != null && IsSeason6)
+                DrawSeason6StaticElements(spriteBatch);
+        }
 
+        private void DrawSeason6StaticElements(SpriteBatch spriteBatch)
+        {
+            var pixel = GraphicsManager.Instance.Pixel;
             var fullRect = new Rectangle(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
 
-            // ═══════════════════════════════════════════════════════════
-            // 1. MAIN WINDOW BACKGROUND
-            // ═══════════════════════════════════════════════════════════
-            DrawWindowBackground(spriteBatch, fullRect);
+            if (IsUsableTexture(_s6Panel))
+                spriteBatch.Draw(_s6Panel, fullRect, Color.White);
+            else
+                DrawWindowBackground(spriteBatch, fullRect);
 
-            // ═══════════════════════════════════════════════════════════
-            // 2. HEADER
-            // ═══════════════════════════════════════════════════════════
-            DrawModernHeader(spriteBatch);
+            // The panel texture already contains the title bar. Only the text is drawn here.
+            DrawSeason6Title(spriteBatch, "Inventory");
 
-            // ═══════════════════════════════════════════════════════════
-            // 3. EQUIPMENT SECTION
-            // ═══════════════════════════════════════════════════════════
-            DrawModernEquipSection(spriteBatch);
+            if (IsUsableTexture(_s6Rect))
+                DrawNineSlice(spriteBatch, _s6Rect, _paperdollPanelRect);
+            else
+                DrawPanel(spriteBatch, _paperdollPanelRect, Theme.BgMid);
 
-            // ═══════════════════════════════════════════════════════════
-            // 4. INVENTORY GRID SECTION
-            // ═══════════════════════════════════════════════════════════
-            DrawModernGridSection(spriteBatch);
-
-            // ═══════════════════════════════════════════════════════════
-            // 5. FOOTER
-            // ═══════════════════════════════════════════════════════════
-            DrawModernFooter(spriteBatch);
-        }
-
-        private void DrawModernHeader(SpriteBatch spriteBatch)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            // Header background
-            var headerBg = new Rectangle(8, 6, WINDOW_WIDTH - 16, HEADER_HEIGHT - 8);
-            DrawPanel(spriteBatch, headerBg, Theme.BgMid);
-
-            // Gold accent line at very top
-            spriteBatch.Draw(pixel, new Rectangle(20, 8, WINDOW_WIDTH - 40, 2), Theme.Accent * 0.8f);
-            spriteBatch.Draw(pixel, new Rectangle(30, 10, WINDOW_WIDTH - 60, 1), Theme.AccentDim * 0.4f);
-
-            // Title
-            if (_font != null)
+            if (IsUsableTexture(_s6Circle))
             {
-                string title = "INVENTORY";
-                float scale = 0.55f;
-                Vector2 size = _font.MeasureString(title) * scale;
-                Vector2 pos = new((WINDOW_WIDTH - size.X) / 2, (HEADER_HEIGHT - size.Y) / 2 + 2);
-
-                // Glow behind text
-                spriteBatch.Draw(pixel, new Rectangle((int)pos.X - 20, (int)pos.Y - 4, (int)size.X + 40, (int)size.Y + 8),
-                                Theme.AccentGlow * 0.3f);
-
-                // Shadow
-                spriteBatch.DrawString(_font, title, pos + new Vector2(2, 2), Color.Black * 0.5f,
-                                       0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-                // Main text
-                spriteBatch.DrawString(_font, title, pos, Theme.TextWhite,
-                                       0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                spriteBatch.Draw(_s6Circle, new Rectangle(
+                    Hud.InventoryLayout.PaperdollX,
+                    Hud.InventoryLayout.PaperdollY,
+                    Hud.InventoryLayout.PaperdollW,
+                    Hud.InventoryLayout.PaperdollH), Color.White);
             }
 
-            // Bottom separator
-            int separatorY = HEADER_HEIGHT - 2;
-            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(20, separatorY, (WINDOW_WIDTH - 40) / 2, 1),
-                                  Color.Transparent, Theme.BorderInner);
-            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(WINDOW_WIDTH / 2, separatorY, (WINDOW_WIDTH - 40) / 2, 1),
-                                  Theme.BorderInner, Color.Transparent);
-        }
-
-        private void DrawModernEquipSection(SpriteBatch spriteBatch)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            // Section title
-            DrawSectionHeader(spriteBatch, "EQUIPMENT", _paperdollPanelRect.X, _paperdollPanelRect.Y - 18, _paperdollPanelRect.Width);
-
-            // Main panel background
-            DrawPanel(spriteBatch, _paperdollPanelRect, Theme.BgMid);
-
-            // Character silhouette area (center darker region)
-            int silhouetteWidth = INVENTORY_SQUARE_WIDTH * 2 + 20;
-            int silhouetteX = (WINDOW_WIDTH - silhouetteWidth) / 2;
-            var silhouetteRect = new Rectangle(silhouetteX, _paperdollPanelRect.Y + 10,
-                                                silhouetteWidth, _paperdollPanelRect.Height - 20);
-            spriteBatch.Draw(pixel, silhouetteRect, Theme.BgDarkest * 0.5f);
-
-            // Draw vertical divider lines
-            int dividerX1 = silhouetteX - 30;
-            int dividerX2 = silhouetteX + silhouetteWidth + 30;
-            UiDrawHelper.DrawVerticalGradient(spriteBatch,
-                new Rectangle(dividerX1, _paperdollPanelRect.Y + 20, 1, _paperdollPanelRect.Height - 40),
-                Theme.BorderInner * 0.3f, Theme.BorderInner * 0.1f);
-            UiDrawHelper.DrawVerticalGradient(spriteBatch,
-                new Rectangle(dividerX2, _paperdollPanelRect.Y + 20, 1, _paperdollPanelRect.Height - 40),
-                Theme.BorderInner * 0.3f, Theme.BorderInner * 0.1f);
-
-            // Draw each equipment slot
             foreach (var layout in _equipSlots.Values)
             {
-                DrawModernEquipSlot(spriteBatch, layout);
-            }
-        }
-
-        private void DrawModernEquipSlot(SpriteBatch spriteBatch, EquipSlotLayout layout)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            Rectangle rect = layout.Rect;
-            bool hasItem = _equippedItems.ContainsKey(layout.Slot);
-
-            // Slot background
-            Color bgColor = hasItem ? Theme.BgLight : Theme.SlotBg;
-            UiDrawHelper.DrawVerticalGradient(spriteBatch, rect, bgColor, Theme.BgDarkest);
-
-            // Border
-            Color borderColor = layout.AccentRed ? Theme.Danger : Theme.SlotBorder;
-            spriteBatch.Draw(pixel, new Rectangle(rect.X, rect.Y, rect.Width, 1), borderColor * 0.8f);
-            spriteBatch.Draw(pixel, new Rectangle(rect.X, rect.Bottom - 1, rect.Width, 1), Theme.BorderOuter);
-            spriteBatch.Draw(pixel, new Rectangle(rect.X, rect.Y, 1, rect.Height), borderColor * 0.6f);
-            spriteBatch.Draw(pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), Theme.BorderOuter);
-
-            // Inner cell divisions
-            for (int y = 1; y < layout.Size.Y; y++)
-            {
-                int lineY = rect.Y + y * INVENTORY_SQUARE_HEIGHT;
-                spriteBatch.Draw(pixel, new Rectangle(rect.X + 2, lineY, rect.Width - 4, 1), Theme.BorderOuter * 0.5f);
-            }
-            for (int x = 1; x < layout.Size.X; x++)
-            {
-                int lineX = rect.X + x * INVENTORY_SQUARE_WIDTH;
-                spriteBatch.Draw(pixel, new Rectangle(lineX, rect.Y + 2, 1, rect.Height - 4), Theme.BorderOuter * 0.5f);
+                if (IsUsableTexture(GetSeason6EquipmentTexture(layout.Slot)))
+                    spriteBatch.Draw(GetSeason6EquipmentTexture(layout.Slot), layout.Rect, Color.White);
+                else
+                    DrawPanel(spriteBatch, layout.Rect, Theme.SlotBg);
             }
 
-            // Ghost label (only if no item)
-            if (!hasItem)
+            if (IsUsableTexture(_s6Rect))
+                DrawNineSlice(spriteBatch, _s6Rect, _gridFrameRect);
+            else
+                DrawPanel(spriteBatch, _gridFrameRect, Theme.BgMid);
+
+            if (IsUsableTexture(_s6GridRow))
             {
-                DrawSlotGhostLabel(spriteBatch, layout);
-            }
-        }
-
-        private void DrawSlotGhostLabel(SpriteBatch spriteBatch, EquipSlotLayout layout)
-        {
-            if (_font == null || string.IsNullOrEmpty(layout.Label)) return;
-
-            const float scale = 0.26f;
-            Vector2 size = _font.MeasureString(layout.Label) * scale;
-            Vector2 center = new(layout.Rect.X + layout.Rect.Width / 2f, layout.Rect.Y + layout.Rect.Height / 2f);
-            Vector2 pos = center - size / 2f;
-
-            Color textColor = layout.AccentRed ? new Color(100, 60, 60, 120) : Theme.TextDark * 0.6f;
-
-            spriteBatch.DrawString(_font, layout.Label, pos + Vector2.One, Color.Black * 0.3f,
-                                   0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            spriteBatch.DrawString(_font, layout.Label, pos, textColor,
-                                   0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-        }
-
-        private void DrawModernGridSection(SpriteBatch spriteBatch)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            // Section title
-            DrawSectionHeader(spriteBatch, "BACKPACK", _gridFrameRect.X, _gridFrameRect.Y + 4, _gridFrameRect.Width);
-
-            // Outer frame
-            DrawPanel(spriteBatch, _gridFrameRect, Theme.BgMid, withGlow: false);
-
-            // Grid background
-            spriteBatch.Draw(pixel, _gridRect, Theme.SlotBg);
-
-            // Inner shadow
-            spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, _gridRect.Y, _gridRect.Width, 2), Color.Black * 0.4f);
-            spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, _gridRect.Y, 2, _gridRect.Height), Color.Black * 0.3f);
-
-            // Grid lines
-            Color gridLine = new(40, 48, 60, 100);
-            Color gridLineMajor = new(55, 65, 80, 120);
-
-            for (int x = 1; x < Columns; x++)
-            {
-                int lineX = _gridRect.X + x * INVENTORY_SQUARE_WIDTH;
-                bool isMajor = x == Columns / 2;
-                spriteBatch.Draw(pixel, new Rectangle(lineX, _gridRect.Y, 1, _gridRect.Height), isMajor ? gridLineMajor : gridLine);
-            }
-
-            for (int y = 1; y < Rows; y++)
-            {
-                int lineY = _gridRect.Y + y * INVENTORY_SQUARE_HEIGHT;
-                bool isMajor = y == Rows / 2;
-                spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, lineY, _gridRect.Width, 1), isMajor ? gridLineMajor : gridLine);
-            }
-
-            // Border highlight
-            spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, _gridRect.Bottom - 1, _gridRect.Width, 1), Theme.BorderHighlight * 0.2f);
-            spriteBatch.Draw(pixel, new Rectangle(_gridRect.Right - 1, _gridRect.Y, 1, _gridRect.Height), Theme.BorderHighlight * 0.15f);
-        }
-
-        private void DrawModernFooter(SpriteBatch spriteBatch)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            // Top separator line
-            int sepY = _footerRect.Y - 6;
-            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(30, sepY, (WINDOW_WIDTH - 60) / 2, 1),
-                                  Color.Transparent, Theme.Accent * 0.4f);
-            UiDrawHelper.DrawHorizontalGradient(spriteBatch, new Rectangle(WINDOW_WIDTH / 2, sepY, (WINDOW_WIDTH - 60) / 2, 1),
-                                  Theme.Accent * 0.4f, Color.Transparent);
-
-            // Footer panel
-            DrawPanel(spriteBatch, _footerRect, Theme.BgMid);
-
-            // Zen display area
-            DrawZenDisplay(spriteBatch);
-        }
-
-        private void DrawZenDisplay(SpriteBatch spriteBatch)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null) return;
-
-            // Coin icon
-            Rectangle iconRect = _zenIconRect;
-
-            // Coin outer
-            DrawFilledCircle(spriteBatch, iconRect.X + iconRect.Width / 2, iconRect.Y + iconRect.Height / 2,
-                             iconRect.Width / 2, Theme.AccentDim);
-            // Coin inner
-            DrawFilledCircle(spriteBatch, iconRect.X + iconRect.Width / 2, iconRect.Y + iconRect.Height / 2,
-                             iconRect.Width / 2 - 3, Theme.Accent);
-            // Coin highlight
-            DrawFilledCircle(spriteBatch, iconRect.X + iconRect.Width / 2 - 2, iconRect.Y + iconRect.Height / 2 - 2,
-                             iconRect.Width / 4, Theme.AccentBright * 0.6f);
-
-            // Zen field background
-            DrawPanel(spriteBatch, _zenFieldRect, Theme.SlotBg);
-
-            // Inner darker area
-            var innerField = new Rectangle(_zenFieldRect.X + 2, _zenFieldRect.Y + 2,
-                                           _zenFieldRect.Width - 4, _zenFieldRect.Height - 4);
-            spriteBatch.Draw(pixel, innerField, Theme.BgDarkest * 0.7f);
-        }
-
-        private void DrawFilledCircle(SpriteBatch spriteBatch, int centerX, int centerY, int radius, Color color)
-        {
-            var pixel = GraphicsManager.Instance.Pixel;
-            if (pixel == null || radius <= 0) return;
-
-            // Simple filled circle using rectangles
-            for (int y = -radius; y <= radius; y++)
-            {
-                int halfWidth = (int)MathF.Sqrt(radius * radius - y * y);
-                if (halfWidth > 0)
+                int sourceCellWidth = Math.Max(1, _s6GridRow.Width / Columns);
+                for (int row = 0; row < Rows; row++)
                 {
-                    spriteBatch.Draw(pixel, new Rectangle(centerX - halfWidth, centerY + y, halfWidth * 2, 1), color);
+                    for (int column = 0; column < Columns; column++)
+                    {
+                        var cellRect = new Rectangle(
+                            _gridRect.X + column * Hud.InventoryLayout.GridCellSize,
+                            _gridRect.Y + row * Hud.InventoryLayout.GridCellSize,
+                            Hud.InventoryLayout.GridCellSize,
+                            Hud.InventoryLayout.GridCellSize);
+                        var sourceRect = new Rectangle(
+                            column * sourceCellWidth,
+                            0,
+                            sourceCellWidth,
+                            _s6GridRow.Height);
+                        spriteBatch.Draw(_s6GridRow, cellRect, sourceRect, Color.White);
+                    }
                 }
             }
+            else
+            {
+                spriteBatch.Draw(pixel, _gridRect, Theme.SlotBg);
+                for (int x = 1; x < Columns; x++)
+                    spriteBatch.Draw(pixel, new Rectangle(_gridRect.X + x * Hud.InventoryLayout.GridCellSize, _gridRect.Y, 1, _gridRect.Height), Theme.SlotBorder);
+                for (int y = 1; y < Rows; y++)
+                    spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, _gridRect.Y + y * Hud.InventoryLayout.GridCellSize, _gridRect.Width, 1), Theme.SlotBorder);
+            }
+
+            if (IsUsableTexture(_s6BottomBar))
+                spriteBatch.Draw(_s6BottomBar, FitTexture(_s6BottomBar, _footerRect), Color.White);
+            else
+                DrawPanel(spriteBatch, _footerRect, Theme.BgMid);
+
+        }
+
+        private void DrawSeason6Title(SpriteBatch spriteBatch, string title)
+        {
+            if (_font == null)
+                return;
+
+            float scale = 0.52f;
+            Vector2 size = _font.MeasureString(title) * scale;
+            Vector2 pos = new((WINDOW_WIDTH - size.X) / 2f, (HEADER_HEIGHT - size.Y) / 2f + 2f);
+            spriteBatch.DrawString(_font, title, pos + Vector2.One, Color.Black * 0.55f,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_font, title, pos, Theme.TextWhite,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private static bool IsUsableTexture(Texture2D texture)
+            => texture != null && !texture.IsDisposed;
+
+        private static Rectangle FitTexture(Texture2D texture, Rectangle destination)
+        {
+            if (!IsUsableTexture(texture) || destination.Width <= 0 || destination.Height <= 0)
+                return destination;
+
+            float scale = MathF.Min(
+                destination.Width / (float)texture.Width,
+                destination.Height / (float)texture.Height);
+            int width = Math.Max(1, (int)MathF.Round(texture.Width * scale));
+            int height = Math.Max(1, (int)MathF.Round(texture.Height * scale));
+            return new Rectangle(
+                destination.X + (destination.Width - width) / 2,
+                destination.Y + (destination.Height - height) / 2,
+                width,
+                height);
+        }
+
+        private Texture2D GetSeason6EquipmentTexture(byte slot)
+            => _s6EquipmentTextures.TryGetValue(slot, out var texture) ? texture : null;
+
+        private static void DrawNineSlice(SpriteBatch spriteBatch, Texture2D texture, Rectangle destination, int margin = 8)
+        {
+            if (!IsUsableTexture(texture) || destination.Width <= margin * 2 || destination.Height <= margin * 2)
+            {
+                if (IsUsableTexture(texture)) spriteBatch.Draw(texture, destination, Color.White);
+                return;
+            }
+
+            int sourceCenterWidth = texture.Width - margin * 2;
+            int sourceCenterHeight = texture.Height - margin * 2;
+            int destCenterWidth = destination.Width - margin * 2;
+            int destCenterHeight = destination.Height - margin * 2;
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y, margin, margin), new Rectangle(0, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y, margin, margin), new Rectangle(texture.Width - margin, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Bottom - margin, margin, margin), new Rectangle(0, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Bottom - margin, margin, margin), new Rectangle(texture.Width - margin, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y, destCenterWidth, margin), new Rectangle(margin, 0, sourceCenterWidth, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Bottom - margin, destCenterWidth, margin), new Rectangle(margin, texture.Height - margin, sourceCenterWidth, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y + margin, margin, destCenterHeight), new Rectangle(0, margin, margin, sourceCenterHeight), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y + margin, margin, destCenterHeight), new Rectangle(texture.Width - margin, margin, margin, sourceCenterHeight), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y + margin, destCenterWidth, destCenterHeight), new Rectangle(margin, margin, sourceCenterWidth, sourceCenterHeight), Color.White);
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // ORNATE (MODERN THEME) FRAME
+        // ═══════════════════════════════════════════════════════════════
+
+        private const int TitlePlateHeight = 28;
+        private const int TitleCenterY = 30;
+
+        /// <summary>Engraved glyph shown in an empty equipment slot.</summary>
+        private static string EquipGlyph(byte slot) => slot switch
+        {
+            0 => "weapon",
+            1 => "shield",
+            2 => "helm",
+            3 => "armor",
+            4 => "pants",
+            5 => "gloves",
+            6 => "boots",
+            7 => "wings",
+            8 => "pet",
+            9 => "pendant",
+            _ => "ring",
+        };
+
+        /// <summary>Window, title, equipment panel, backpack grid and Zen field of the Modern theme (screen coordinates).</summary>
+        private void DrawOrnateFrame(SpriteBatch spriteBatch)
+        {
+            float alpha = Alpha;
+            Rectangle frame = LayoutRectangle;
+            OrnateDraw.Window(spriteBatch, frame, alpha);
+
+            // Equipment: engraved panel behind the slots.
+            Rectangle paperdoll = Translate(_paperdollPanelRect);
+            Texture2D panel = OrnateAssets.Get("Frame/paperdoll");
+            if (panel != null)
+                spriteBatch.Draw(panel, paperdoll, new Color(200, 196, 190) * alpha);
+            OrnateDraw.Inset(spriteBatch, paperdoll, alpha, panel != null ? 0.2f : 0.5f);
+            UiDrawHelper.DrawBorder(spriteBatch, new Rectangle(paperdoll.X - 1, paperdoll.Y - 1, paperdoll.Width + 2, paperdoll.Height + 2),
+                OrnateItemUi.Rim * (0.9f * alpha));
+
+            foreach (var layout in _equipSlots.Values)
+            {
+                bool empty = !_equippedItems.ContainsKey(layout.Slot);
+                OrnateItemUi.EquipSlot(spriteBatch, Translate(layout.Rect), EquipGlyph(layout.Slot), empty,
+                    _hoveredEquipSlot == layout.Slot, false, alpha);
+            }
+
+            // Backpack: divider, then the slot grid (red rim while repair mode is on).
+            Rectangle grid = Translate(_gridRect);
+            OrnateDraw.Divider(spriteBatch, new Rectangle(frame.X + 40, paperdoll.Bottom + 3, frame.Width - 80, 14), alpha);
+            OrnateItemUi.Grid(spriteBatch, grid, Columns, Rows, INVENTORY_SQUARE_WIDTH, alpha);
+            if (_isRepairMode)
+            {
+                Rectangle well = grid;
+                well.Inflate(6, 6);
+                UiDrawHelper.DrawBorder(spriteBatch, well, OrnateStyle.Danger * (0.8f * alpha), 2);
+            }
+
+            OrnateItemUi.ZenField(spriteBatch, Translate(_zenFieldRect), ZenAmount, alpha);
+
+            OrnateDraw.TitlePlaque(spriteBatch, "Inventory", frame.Center.X, frame.Y + TitleCenterY, TitlePlateHeight, alpha);
+        }
+
+        /// <summary>Rim colour of an item's backing plate by rarity; null for plain items.</summary>
+        private static Color? OrnateRarity(InventoryItem item) =>
+            item.Details.IsExcellent ? new Color(110, 230, 110) :
+            item.Details.IsAncient ? new Color(90, 190, 255) :
+            item.Details.Level >= 7 ? OrnateStyle.Gold :
+            null;
+
+        /// <summary>Close, personal shop and repair buttons of the Modern theme, with hints while hovered.</summary>
+        private void DrawOrnateChrome(SpriteBatch spriteBatch)
+        {
+            float alpha = Alpha;
+            var state = _networkManager?.GetCharacterState();
+            bool shopOpen = state?.IsPlayerShopOpen == true;
+            bool canRepair = state?.Level >= _repairEnableLevel;
+
+            OrnateWidgets.CloseButton(spriteBatch, Translate(_closeButtonRect), _closeHovered, alpha);
+
+            Rectangle shopRect = Translate(_footerLeftButtonRect);
+            Rectangle repairRect = Translate(_footerRightButtonRect);
+            OrnateItemUi.ActionButton(spriteBatch, shopRect, "shop", "Shop", new WidgetState(Hover: _leftFooterHovered, Selected: shopOpen), alpha);
+            OrnateItemUi.ActionButton(spriteBatch, repairRect, "repair", "Repair",
+                new WidgetState(Hover: _rightFooterHovered, Selected: _isRepairMode, Disabled: !canRepair), alpha);
+
+            if (_leftFooterHovered)
+                OrnateItemUi.Hint(spriteBatch, shopRect, shopOpen ? "Personal Shop (open)" : "Personal Shop", alpha);
+            else if (_rightFooterHovered)
+                OrnateItemUi.Hint(spriteBatch, repairRect,
+                    !canRepair ? $"Repair (from level {_repairEnableLevel})" : _isRepairMode ? "Repair mode: ON (L)" : "Repair mode (L)",
+                    alpha, !canRepair ? OrnateStyle.TextMuted : _isRepairMode ? OrnateStyle.Danger : null);
+        }
+
+
+        private Rectangle PageButton(int index) =>
+            Translate(new Rectangle(_gridRect.X - 46, _gridRect.Y + 4 + index * 52, 40, 46));
+
+        private void DrawBagPages(SpriteBatch sb)
+        {
+            var pointer = PointerForHitTest(ToLayout(MuGame.Instance.UiMouseState.Position));
+            for (int i = 0; i < PageCount; i++)
+            {
+                var rect = PageButton(i);
+                PlayerShopUi.DrawButton(sb, rect, (i + 1).ToString(), rect.Contains(pointer), true,
+                    _page == i ? ModernHudTheme.Success : ModernHudTheme.Accent, Alpha, 16f);
+                if (_page == i)
+                    sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(rect.Right - 3, rect.Y, 3, rect.Height), OrnateStyle.Gold * Alpha);
+            }
+
+            if (_page == 0) return;
+            var grid = Translate(_gridRect);
+            int split = grid.Y + ExtensionRows * INVENTORY_SQUARE_HEIGHT;
+            if (PageRows < Rows)
+                sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(grid.X, split, grid.Width, grid.Bottom - split), Theme.BgDarkest * Alpha);
+            sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(grid.X, split - 1, grid.Width, 2), OrnateStyle.GoldDim * Alpha);
         }
 
         private void RefreshInventoryContent()
@@ -1259,14 +1594,22 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
 
             _items.Clear();
-            _itemGrid = new InventoryItem[Columns, Rows];
+            _itemGrid = new InventoryItem[Columns, StorageRows(_networkManager.GetCharacterState().InventoryExpansionState)];
+            _page = Math.Min(_page, PageCount - 1);
             _equippedItems.Clear();
-            _bmdPreviewCache.Clear();
 
-            var characterItems = _network_manager_getitems();
+            var characterItems = _networkManager.GetCharacterState().GetInventoryItems();
+            // A refresh can arrive while a different item is being dragged.
+            var pickedSlot = GetPickedItemSlotIndex();
+            if (pickedSlot is byte source && (!characterItems.TryGetValue(source, out var current) ||
+                !ReferenceEquals(current, _pickedItemRenderer.Item?.RawData)))
+            {
+                ReleasePickedItem();
+                pickedSlot = null;
+            }
             const string defaultItemIconTexturePath = "Interface/newui_item_box.tga";
 
-            foreach (var entry in characterItems.Where(e => e.Key <= 11))
+            foreach (var entry in characterItems.Where(e => e.Key <= 11 && e.Key != pickedSlot))
             {
                 byte slotIndex = entry.Key;
                 byte[] itemData = entry.Value;
@@ -1280,7 +1623,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 _equippedItems[slotIndex] = invItem;
             }
 
-            foreach (var entry in characterItems.Where(e => e.Key >= InventorySlotOffsetConstant))
+            foreach (var entry in characterItems.Where(e => e.Key >= InventorySlotOffsetConstant && e.Key != pickedSlot && !PlayerShopUi.IsShopSlot(e.Key)))
             {
                 byte slotIndex = entry.Key;
                 byte[] itemData = entry.Value;
@@ -1295,7 +1638,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 int gridX = adjustedIndex % Columns;
                 int gridY = adjustedIndex / Columns;
 
-                if (gridX >= Columns || gridY >= Rows)
+                if (gridX >= Columns || gridY >= TotalRows)
                 {
                     string itemName = ItemDatabase.GetItemName(itemData) ?? "Unknown Item";
                     _logger?.LogWarning("Item at slot {SlotIndex} ({ItemName}) has invalid grid position ({GridX},{GridY}). Skipping.", slotIndex, itemName, gridX, gridY);
@@ -1337,13 +1680,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
             InvalidateStaticSurface();
         }
 
-        private Dictionary<byte, byte[]> _network_manager_getitems()
-        {
-            return new Dictionary<byte, byte[]>(_networkManager.GetCharacterState().GetInventoryItems());
-        }
-
         private void UpdateChromeHover(Point mousePos)
         {
+            mousePos = PointerForHitTest(mousePos);
             var closeRect = Translate(_closeButtonRect);
             var leftRect = Translate(_footerLeftButtonRect);
             var rightRect = Translate(_footerRightButtonRect);
@@ -1363,7 +1702,11 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             if (_leftFooterHovered)
             {
-                Hide();
+                if (_networkManager?.TargetVersion != TargetProtocolVersion.Season6)
+                    RequestDialog.ShowInfo("Personal shop is only available with the Season 6 protocol.");
+                else if (Scene is Client.Main.Scenes.GameScene gameScene)
+                    gameScene.OwnPlayerShop?.Toggle();
+                SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                 return true;
             }
 
@@ -1376,8 +1719,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
             return false;
         }
 
-        private void HandleInventoryInteraction(Point mousePos, bool leftJustPressed, bool leftJustReleased)
+        private void HandleInventoryInteraction(Point mousePos, bool leftJustPressed, bool useHeldItem)
         {
+            if (leftJustPressed && _pickedItemRenderer.Item == null &&
+                (VaultControl.Instance.GetDraggedItem() != null || ChaosMixControl.IsDraggingItem ||
+                 Client.Main.Controls.UI.Game.Trade.TradeControl.Instance.GetDraggedItem() != null))
+            {
+                Scene?.SetMouseInputConsumed();
+                return;
+            }
             Point gridSlot = GetSlotAtScreenPosition(mousePos);
             _hoveredSlot = gridSlot;
 
@@ -1387,25 +1737,6 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
                 if (leftJustPressed)
                 {
-                    // Check if there's an item from VaultControl being dragged
-                    var vaultDraggedItem = VaultControl.Instance?.GetDraggedItem();
-                    if (vaultDraggedItem != null && _pickedItemRenderer.Item == null)
-                    {
-                        // VaultControl will handle the drop via its own AttemptDrop logic
-                        // We just need to consume the mouse input to prevent picking up items underneath
-                        Scene?.SetMouseInputConsumed();
-                        return;
-                    }
-
-                    // Check if there's an item from TradeControl being dragged
-                    var tradeDraggedItem = Client.Main.Controls.UI.Game.Trade.TradeControl.Instance?.GetDraggedItem();
-                    if (tradeDraggedItem != null && _pickedItemRenderer.Item == null)
-                    {
-                        // TradeControl will handle the drop via its own AttemptDrop logic
-                        Scene?.SetMouseInputConsumed();
-                        return;
-                    }
-
                     if (_pickedItemRenderer.Item != null)
                     {
                         if (CanPlaceItem(_pickedItemRenderer.Item, gridSlot))
@@ -1431,27 +1762,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
                             byte toSlot = (byte)(InventorySlotOffsetConstant + (gridSlot.Y * Columns) + gridSlot.X);
 
+                            if (!TryMovePickedItem(fromSlot, ItemStorageKind.Inventory, toSlot)) return;
                             itemToPlace.GridPosition = gridSlot;
                             AddItem(itemToPlace);
-
-                            if (_networkManager != null)
-                            {
-                                var svc = _networkManager.GetCharacterService();
-                                var version = _networkManager.TargetVersion;
-                                var raw = itemToPlace.RawData ?? Array.Empty<byte>();
-                                var state = _networkManager.GetCharacterState();
-                                state.StashPendingInventoryMove(fromSlot, toSlot);
-                                _ = Task.Run(async () =>
-                                {
-                                    await svc.SendItemMoveRequestAsync(fromSlot, toSlot, version, raw);
-                                    await Task.Delay(1200);
-                                    if (_networkManager != null && state.IsInventoryMovePending(fromSlot, toSlot))
-                                    {
-                                        MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
-                                    }
-                                });
-                            }
-
                             ReleasePickedItem();
                         }
                         else if (TryUsePickedJewelOnInventory(gridSlot))
@@ -1461,49 +1774,19 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     }
                     else if (_hoveredItem != null)
                     {
-                        if (_isSelectingForQuickSlot)
-                        {
-                            if (_hoveredItem.Definition?.IsConsumable() == true && !_hoveredItem.Definition.IsJewel())
-                            {
-                                byte selectedSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                                byte[] rawData = _hoveredItem.RawData;
-                                _isSelectingForQuickSlot = false;
-                                ItemSelectedForQuickSlot?.Invoke(selectedSlot, rawData);
-                                Hide();
-                            }
-                            else
-                            {
-                                SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
-                            }
-                            return;
-                        }
-
                         // Check if NPC shop is in repair mode
                         var npcShop = NpcShopControl.Instance;
                         if (npcShop != null && npcShop.Visible && npcShop.IsRepairMode)
                         {
-                            // Repair mode - repair offline or send repair request
+                            // Repair mode - send repair request instead of picking up item
                             if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
                             {
                                 byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                                if (MuGame.AppSettings?.OfflineMode == true)
+                                var svc = _networkManager?.GetCharacterService();
+                                if (svc != null)
                                 {
-                                    var state = _networkManager?.GetCharacterState();
-                                    bool ok = ItemPriceCalculator.TryRepairItemOffline(state, itemSlot, isSelfRepair: false, out _, out string msg);
-                                    if (ok && state != null)
-                                        MuGame.OfflineSaveService?.RequestAutoSave(state);
-                                    if (Scene is Scenes.GameScene gs)
-                                        gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
-                                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
-                                }
-                                else
-                                {
-                                    var svc = _networkManager?.GetCharacterService();
-                                    if (svc != null)
-                                    {
-                                        _ = svc.SendRepairItemRequestAsync(itemSlot, false);
-                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
-                                    }
+                                    _ = svc.SendRepairItemRequestAsync(itemSlot, false);
+                                    SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                                 }
                             }
                             return;
@@ -1512,28 +1795,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
                         // Check if in self repair mode
                         else if (_isRepairMode)
                         {
-                            // Self repair mode - repair offline or send repair request
+                            // Self repair mode - send repair request instead of picking up item
                             if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
                             {
                                 byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                                if (MuGame.AppSettings?.OfflineMode == true)
+                                var svc = _networkManager?.GetCharacterService();
+                                if (svc != null)
                                 {
-                                    var state = _networkManager?.GetCharacterState();
-                                    bool ok = ItemPriceCalculator.TryRepairItemOffline(state, itemSlot, isSelfRepair: true, out _, out string msg);
-                                    if (ok && state != null)
-                                        MuGame.OfflineSaveService?.RequestAutoSave(state);
-                                    if (Scene is Scenes.GameScene gs)
-                                        gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
-                                    SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
-                                }
-                                else
-                                {
-                                    var svc = _networkManager?.GetCharacterService();
-                                    if (svc != null)
-                                    {
-                                        _ = svc.SendRepairItemRequestAsync(itemSlot, true);
-                                        SoundController.Instance.PlayBuffer("Sound/iButton.wav");
-                                    }
+                                    _ = svc.SendRepairItemRequestAsync(itemSlot, true);
+                                    SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                                 }
                             }
                             return;
@@ -1543,6 +1813,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                         _pickedItemRenderer.PickUpItem(_hoveredItem);
                         _pickedItemOriginalGrid = _hoveredItem.GridPosition;
                         _pickedAtMousePos = mousePos;
+                        _touchPickupStarted = MuGame.Instance.Touch.Count == 1 ? _currentGameTime.TotalGameTime.TotalSeconds : -1;
                         _itemDragMoved = false;
                         RemoveItemFromGrid(_hoveredItem);
                         _items.Remove(_hoveredItem);
@@ -1554,8 +1825,29 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 bool rightJustPressed = MuGame.Instance.UiMouseState.RightButton == ButtonState.Pressed &&
                                         MuGame.Instance.PrevUiMouseState.RightButton == ButtonState.Released;
 
-                if (rightJustPressed && _hoveredItem != null && _pickedItemRenderer.Item == null)
+                if ((rightJustPressed || useHeldItem) && _hoveredItem != null && _pickedItemRenderer.Item == null)
                 {
+                    // Right-click adds the item to the personal shop while its editor is open.
+                    if (OwnPlayerShopEditor is { } ownShop)
+                    {
+                        byte shopSourceSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
+                        ownShop.QuickAdd(_hoveredItem, shopSourceSlot);
+                        Scene?.SetMouseInputConsumed();
+                        return;
+                    }
+
+                    if (TryUseEventTicket(_hoveredItem))
+                    {
+                        Scene?.SetMouseInputConsumed();
+                        return;
+                    }
+
+                    if (TryUseFruit(_hoveredItem))
+                    {
+                        Scene?.SetMouseInputConsumed();
+                        return;
+                    }
+
                     if (_hoveredItem.Definition?.IsConsumable() == true)
                     {
                         if (_hoveredItem.Definition.IsUpgradeJewel())
@@ -1563,8 +1855,30 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             return;
                         }
 
+                        string itemName = _hoveredItem.Definition?.Name?.ToLowerInvariant() ?? string.Empty;
+                        if (itemName.Contains("apple"))
+                        {
+                            SoundController.Instance.PlayBuffer("Sound/pEatApple.wav");
+                        }
+                        else
+                        {
+                            SoundController.Instance.PlayBuffer("Sound/pDrink.wav");
+                        }
+
                         byte itemSlot = (byte)(InventorySlotOffsetConstant + (_hoveredItem.GridPosition.Y * Columns) + _hoveredItem.GridPosition.X);
-                        ConsumeInventorySlot(itemSlot, _hoveredItem.Definition);
+
+                        if (_networkManager != null)
+                        {
+                            var svc = _networkManager.GetCharacterService();
+                            _ = Task.Run(async () =>
+                            {
+                                await svc.SendConsumeItemRequestAsync(itemSlot);
+                                await Task.Delay(300);
+
+                                var state = _networkManager.GetCharacterState();
+                                MuGame.ScheduleOnMainThread(() => state.RaiseInventoryChanged());
+                            });
+                        }
                     }
                 }
             }
@@ -1587,28 +1901,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             var npcShop = NpcShopControl.Instance;
                             if (npcShop != null && npcShop.Visible && npcShop.IsRepairMode)
                             {
-                                // Repair mode - repair offline or send repair request for equipped item
+                                // Repair mode - send repair request for equipped item
                                 if (Core.Utilities.ItemPriceCalculator.IsRepairable(eqItem))
                                 {
                                     byte equipSlot = (byte)_hoveredEquipSlot;
-                                    if (MuGame.AppSettings?.OfflineMode == true)
+                                    var svc = _networkManager?.GetCharacterService();
+                                    if (svc != null)
                                     {
-                                        var state = _networkManager?.GetCharacterState();
-                                        bool ok = ItemPriceCalculator.TryRepairItemOffline(state, equipSlot, isSelfRepair: false, out _, out string msg);
-                                        if (ok && state != null)
-                                            MuGame.OfflineSaveService?.RequestAutoSave(state);
-                                        if (Scene is Scenes.GameScene gs)
-                                            gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
-                                        SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
-                                    }
-                                    else
-                                    {
-                                        var svc = _networkManager?.GetCharacterService();
-                                        if (svc != null)
-                                        {
-                                            _ = svc.SendRepairItemRequestAsync(equipSlot, false);
-                                            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
-                                        }
+                                        _ = svc.SendRepairItemRequestAsync(equipSlot, false);
+                                        SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                                     }
                                 }
                                 return;
@@ -1617,28 +1918,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
                             // Check if in self repair mode
                             else if (_isRepairMode)
                             {
-                                // Self repair mode - repair offline or send repair request for equipped item
+                                // Self repair mode - send repair request for equipped item
                                 if (Core.Utilities.ItemPriceCalculator.IsRepairable(eqItem))
                                 {
                                     byte equipSlot = (byte)_hoveredEquipSlot;
-                                    if (MuGame.AppSettings?.OfflineMode == true)
+                                    var svc = _networkManager?.GetCharacterService();
+                                    if (svc != null)
                                     {
-                                        var state = _networkManager?.GetCharacterState();
-                                        bool ok = ItemPriceCalculator.TryRepairItemOffline(state, equipSlot, isSelfRepair: true, out _, out string msg);
-                                        if (ok && state != null)
-                                            MuGame.OfflineSaveService?.RequestAutoSave(state);
-                                        if (Scene is Scenes.GameScene gs)
-                                            gs.ChatLog?.AddMessage("Repair", msg, MessageType.System);
-                                        SoundController.Instance?.PlayBuffer("Sound/iButton.wav");
-                                    }
-                                    else
-                                    {
-                                        var svc = _networkManager?.GetCharacterService();
-                                        if (svc != null)
-                                        {
-                                            _ = svc.SendRepairItemRequestAsync(equipSlot, true);
-                                            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
-                                        }
+                                        _ = svc.SendRepairItemRequestAsync(equipSlot, true);
+                                        SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
                                     }
                                 }
                                 return;
@@ -1670,6 +1958,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 ? (byte)_pickedFromEquipSlot
                 : (byte)(InventorySlotOffsetConstant + (item.GridPosition.Y * Columns) + item.GridPosition.X);
 
+            if (Scene is Client.Main.Scenes.GameScene gameScene && gameScene.OwnPlayerShop is { } ownShop &&
+                ownShop.AcceptsDrop(MuGame.Instance.UiMouseState.Position))
+            {
+                var position = MuGame.Instance.UiMouseState.Position;
+                RestorePickedItemToOriginalLocation();
+                ownShop.StageItem(item, slotIndex, position);
+                return;
+            }
+
             var shop = NpcShopControl.Instance;
             if (shop != null && shop.Visible && shop.DisplayRectangle.Contains(MuGame.Instance.UiMouseState.Position))
             {
@@ -1689,33 +1986,12 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 var drop = vault.GetSlotAtScreenPosition(MuGame.Instance.UiMouseState.Position);
                 if (drop.X >= 0 && vault.CanPlaceAt(drop, item))
                 {
-                    byte toSlot = (byte)(drop.Y * 8 + drop.X);
-                    var svc = _networkManager.GetCharacterService();
-                    var raw = item.RawData ?? Array.Empty<byte>();
-                    var state = _networkManager.GetCharacterState();
-                    state.StashPendingInventoryMove(slotIndex, slotIndex);
-
-                    _ = Task.Run(async () =>
-                    {
-                        await svc.SendStorageItemMoveAsync(ItemStorageKind.Inventory, slotIndex, ItemStorageKind.Vault, toSlot, _networkManager.TargetVersion, raw);
-                        await Task.Delay(1200);
-                        if (_networkManager != null && state.IsInventoryMovePending(slotIndex, slotIndex))
-                        {
-                            MuGame.ScheduleOnMainThread(() =>
-                            {
-                                state.RaiseInventoryChanged();
-                                state.RaiseVaultItemsChanged();
-                            });
-                        }
-                    });
-
-                    ReleasePickedItem();
+                    if (TryMovePickedItem(slotIndex, ItemStorageKind.Vault, (byte)vault.GetServerSlotForVisualSlot(drop)))
+                        ReleasePickedItem();
                 }
                 else
                 {
-                    AddItem(item);
-                    _networkManager?.GetCharacterState()?.RaiseInventoryChanged();
-                    ReleasePickedItem();
+                    RestorePickedItemToOriginalLocation();
                 }
             }
             else if (Client.Main.Controls.UI.Game.ChaosMixControl.Instance is { } chaos &&
@@ -1727,32 +2003,12 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 if (drop.X >= 0 && chaos.CanPlaceAt(drop, item))
                 {
                     byte toSlot = (byte)(drop.Y * Client.Main.Controls.UI.Game.ChaosMixControl.Columns + drop.X);
-                    var svc = _networkManager.GetCharacterService();
-                    var raw = item.RawData ?? Array.Empty<byte>();
-                    var state = _networkManager.GetCharacterState();
-                    state.StashPendingInventoryMove(slotIndex, slotIndex);
-
-                    _ = Task.Run(async () =>
-                    {
-                        await svc.SendStorageItemMoveAsync(ItemStorageKind.Inventory, slotIndex, ItemStorageKind.ChaosMachine, toSlot, _networkManager.TargetVersion, raw);
-                        await Task.Delay(1200);
-                        if (_networkManager != null && state.IsInventoryMovePending(slotIndex, slotIndex))
-                        {
-                            MuGame.ScheduleOnMainThread(() =>
-                            {
-                                state.RaiseInventoryChanged();
-                                state.RaiseChaosMachineItemsChanged();
-                            });
-                        }
-                    });
-
-                    ReleasePickedItem();
+                    if (TryMovePickedItem(slotIndex, chaos.GetDropStorage(item), toSlot))
+                        ReleasePickedItem();
                 }
                 else
                 {
-                    AddItem(item);
-                    _networkManager?.GetCharacterState()?.RaiseInventoryChanged();
-                    ReleasePickedItem();
+                    RestorePickedItemToOriginalLocation();
                 }
             }
             else if (Client.Main.Controls.UI.Game.Trade.TradeControl.Instance is { } trade &&
@@ -1761,17 +2017,10 @@ namespace Client.Main.Controls.UI.Game.Inventory
                      _network_manager_exists())
             {
                 var drop = trade.GetSlotAtScreenPosition(MuGame.Instance.UiMouseState.Position);
-                if (drop.X >= 0 && trade.CanPlaceAt(drop, item))
-                {
-                    trade.AcceptItemFromInventory(item, drop, slotIndex);
+                if (drop.X >= 0 && trade.AcceptItemFromInventory(item, drop, slotIndex))
                     ReleasePickedItem();
-                }
                 else
-                {
-                    AddItem(item);
-                    _networkManager?.GetCharacterState()?.RaiseInventoryChanged();
-                    ReleasePickedItem();
-                }
+                    RestorePickedItemToOriginalLocation();
             }
             else if (Scene?.World is Controls.WalkableWorldControl world && _network_manager_exists())
             {
@@ -1794,8 +2043,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
             else
             {
-                AddItem(item);
-                ReleasePickedItem();
+                RestorePickedItemToOriginalLocation();
             }
         }
 
@@ -1856,22 +2104,23 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return true;
             }
 
-            byte srcSlot = jewelSlot.Value;
-            var pickedItem = _pickedItemRenderer.Item;
+            QueueConsumeItemRequest(jewelSlot.Value, targetSlot);
             ReleasePickedItem();
+            return true;
+        }
 
-            if (Configuration.GameSettingsStore.Current.ConfirmJewelUpgrade)
+        private bool TryMovePickedItem(byte fromSlot, ItemStorageKind target, byte toSlot)
+        {
+            if (_networkManager == null) return true;
+            var state = _networkManager.GetCharacterState();
+            if (!state.TryBeginStorageMove(ItemStorageKind.Inventory, fromSlot, target, toSlot))
             {
-                string itemName = pickedItem?.Definition?.Name ?? "Ngọc";
-                RequestDialog.Show(
-                    $"Xác nhận dùng {itemName} để cường hóa trang bị?",
-                    onAccept: () => QueueConsumeItemRequest(srcSlot, targetSlot),
-                    acceptText: "Xác nhận",
-                    rejectText: "Huỷ");
-                return true;
+                RestorePickedItemToOriginalLocation();
+                return false;
             }
 
-            QueueConsumeItemRequest(srcSlot, targetSlot);
+            _ = _networkManager.GetCharacterService().SendStorageItemMoveAsync(
+                ItemStorageKind.Inventory, fromSlot, target, toSlot, _networkManager.TargetVersion, _pickedItemRenderer.Item.RawData);
             return true;
         }
 
@@ -1885,6 +2134,12 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             if (TryUsePickedJewelOnEquipment(equipSlot))
             {
+                return true;
+            }
+
+            if (_equippedItems.ContainsKey(equipSlot))
+            {
+                RestorePickedItemToOriginalLocation();
                 return true;
             }
 
@@ -1908,25 +2163,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return true;
             }
 
-            var charState = _networkManager?.GetCharacterState();
-            if (itemToPlace.Definition != null &&
-                !ItemUiHelper.CanEquipItem(itemToPlace.Definition, itemToPlace.Details, charState, out string reqReason))
-            {
-                if (Scene is Scenes.GameScene gs && !string.IsNullOrWhiteSpace(reqReason))
-                    gs.ChatLog?.AddMessage("System", reqReason, MessageType.System);
-                RestorePickedItemToOriginalLocation();
-                return true;
-            }
-
+            if (!TryMovePickedItem(fromSlot, ItemStorageKind.Inventory, toSlot)) return true;
             _equippedItems[toSlot] = itemToPlace;
-
-            if (_networkManager != null && charState != null)
-            {
-                bool isOffline = MuGame.AppSettings?.OfflineMode == true;
-                var raw = itemToPlace.RawData ?? Array.Empty<byte>();
-                ExecuteInventoryMove(_networkManager, charState, fromSlot, toSlot, raw, isOffline);
-            }
-
             ReleasePickedItem();
             return true;
         }
@@ -1993,9 +2231,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
             return item?.Definition?.IsUpgradeJewel() == true;
         }
 
-        private static bool IsWithinGrid(Point slot)
+        private bool IsWithinGrid(Point slot)
         {
-            return slot.X >= 0 && slot.X < Columns && slot.Y >= 0 && slot.Y < Rows;
+            return slot.X >= 0 && slot.X < Columns && slot.Y >= 0 && slot.Y < TotalRows;
         }
 
         private void PlaceItemOnGrid(InventoryItem item)
@@ -2012,7 +2250,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     int gridX = item.GridPosition.X + x;
                     int gridY = item.GridPosition.Y + y;
 
-                    if (gridX < Columns && gridY < Rows)
+                    if (gridX < Columns && gridY < TotalRows)
                     {
                         _itemGrid[gridX, gridY] = item;
                     }
@@ -2034,7 +2272,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     int gridX = item.GridPosition.X + x;
                     int gridY = item.GridPosition.Y + y;
 
-                    if (gridX < Columns && gridY < Rows)
+                    if (gridX < Columns && gridY < TotalRows)
                     {
                         _itemGrid[gridX, gridY] = null;
                     }
@@ -2051,7 +2289,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
             if (targetSlot.X < 0 || targetSlot.Y < 0 ||
                 targetSlot.X + itemToPlace.Definition.Width > Columns ||
-                targetSlot.Y + itemToPlace.Definition.Height > Rows)
+                !FitsBag(targetSlot.Y, itemToPlace.Definition.Height, TotalRows))
             {
                 return false;
             }
@@ -2063,7 +2301,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     int checkX = targetSlot.X + x;
                     int checkY = targetSlot.Y + y;
 
-                    if (checkX >= Columns || checkY >= Rows)
+                    if (checkX >= Columns || checkY >= TotalRows)
                     {
                         return false;
                     }
@@ -2086,7 +2324,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return false;
             }
 
-            for (int y = 0; y <= Rows - item.Definition.Height; y++)
+            for (int y = 0; y <= TotalRows - item.Definition.Height; y++)
             {
                 for (int x = 0; x <= Columns - item.Definition.Width; x++)
                 {
@@ -2253,7 +2491,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
             if (GraphicsManager.Instance.Pixel == null || GraphicsManager.Instance.Font == null)
                 return;
 
-            var jewelEntries = new List<(InventoryItem Item, Rectangle Rect)>();
+            _jewelEntries.Clear();
 
             Point gridTopLeft = Translate(_gridRect).Location;
             var font = GraphicsManager.Instance.Font;
@@ -2264,7 +2502,8 @@ namespace Client.Main.Controls.UI.Game.Inventory
             for (int i = 0; i < itemCount; i++)
             {
                 var item = _items[i];
-                if (item == _pickedItem_renderer_item())
+                if (item.GridPosition.Y < FirstRow || item.GridPosition.Y >= FirstRow + PageRows ||
+                    item == _pickedItem_renderer_item())
                     continue;
 
                 // Skip items that are in pending move (being transferred to vault/trade)
@@ -2275,15 +2514,22 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
                 Rectangle itemRect = new(
                     gridTopLeft.X + item.GridPosition.X * INVENTORY_SQUARE_WIDTH,
-                    gridTopLeft.Y + item.GridPosition.Y * INVENTORY_SQUARE_HEIGHT,
+                    gridTopLeft.Y + (item.GridPosition.Y - FirstRow) * INVENTORY_SQUARE_HEIGHT,
                     item.Definition.Width * INVENTORY_SQUARE_WIDTH,
                     item.Definition.Height * INVENTORY_SQUARE_HEIGHT);
 
-                // Item glow effect
-                Color glowColor = ItemUiHelper.GetItemGlowColor(item, GlowPalette);
-                if (glowColor.A > 0)
+                if (!IsSeason6)
                 {
-                    ItemUiHelper.DrawItemGlow(spriteBatch, pixel, itemRect, glowColor);
+                    OrnateItemUi.ItemBacking(spriteBatch, itemRect, OrnateRarity(item), Alpha);
+                }
+                else
+                {
+                    // Item glow effect
+                    Color glowColor = ItemUiHelper.GetItemGlowColor(item, GlowPalette);
+                    if (glowColor.A > 0)
+                    {
+                        ItemUiHelper.DrawItemGlow(spriteBatch, pixel, itemRect, glowColor);
+                    }
                 }
 
                 // Item texture
@@ -2295,7 +2541,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
                     if (JewelShineOverlay.ShouldShine(item))
                     {
-                        jewelEntries.Add((item, itemRect));
+                        _jewelEntries.Add((item, itemRect));
                     }
                 }
                 else
@@ -2321,9 +2567,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
                                        new Color(0, 0, 0, 180));
                 }
 
-                if (jewelEntries.Count > 0)
+                if (_jewelEntries.Count > 0)
                 {
-                    JewelShineOverlay.DrawBatch(spriteBatch, jewelEntries, _currentGameTime, Alpha, UiScaler.SpriteTransform);
+                    JewelShineOverlay.DrawBatch(spriteBatch, _jewelEntries, _currentGameTime, Alpha, UiScaler.SpriteTransform);
                 }
             }
         }
@@ -2346,9 +2592,16 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 {
                     spriteBatch.Draw(itemTexture, itemRect, Color.White);
                 }
+                else if (!IsSeason6)
+                {
+                    // Preview not ready yet (model still loading or retried): show what belongs there, dimmed.
+                    int side = Math.Min(itemRect.Width, itemRect.Height) - 12;
+                    var glyphRect = new Rectangle(itemRect.Center.X - side / 2, itemRect.Center.Y - side / 2, side, side);
+                    OrnateItemUi.Glyph(spriteBatch, EquipGlyph(kv.Key), glyphRect, Color.White * 0.45f, Alpha);
+                }
                 else if (GraphicsManager.Instance?.Pixel != null)
                 {
-                    spriteBatch.Draw(GraphicsManager.Instance.Pixel, itemRect, new Color(40, 40, 40, 200));
+                    spriteBatch.Draw(GraphicsManager.Instance.Pixel, itemRect, new Color(40, 40, 40) * 0.8f);
                 }
             }
         }
@@ -2414,21 +2667,11 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 }
             }
 
-            // Use cached static preview
-            var cacheKey = (item, width, height, false);
-            if (_bmdPreviewCache.TryGetValue(cacheKey, out var previewTexture) && previewTexture != null)
-            {
-                return previewTexture;
-            }
-
             try
             {
-                previewTexture = BmdPreviewRenderer.GetPreview(item, width, height);
-                if (previewTexture != null)
-                {
-                    _bmdPreviewCache[cacheKey] = previewTexture;
-                }
-                return previewTexture;
+                // The renderer owns the targets and invalidates them on device loss
+                // and cache eviction. A second cache can retain a freed/reused target.
+                return BmdPreviewRenderer.GetPreview(item, width, height);
             }
             catch
             {
@@ -2453,6 +2696,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
 
             Rectangle gridRect = Translate(_gridRect);
+            gridRect.Y -= FirstRow * INVENTORY_SQUARE_HEIGHT;
             var dragged = _pickedItem_renderer_item() ?? VaultControl.Instance?.GetDraggedItem();
 
             if (dragged != null)
@@ -2468,7 +2712,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                         dragged.Definition.Width * INVENTORY_SQUARE_WIDTH,
                         dragged.Definition.Height * INVENTORY_SQUARE_HEIGHT);
 
-                    spriteBatch.Draw(pixel, dropRect, overlay);
+                    spriteBatch.Draw(pixel, Rectangle.Intersect(dropRect, Translate(_gridRect)), overlay);
                 }
             }
             else
@@ -2477,9 +2721,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 ItemGridRenderHelper.DrawGridOverlays(
                     spriteBatch,
                     pixel,
-                    DisplayRectangle,
-                    _gridRect,
-                    _hoveredItem,
+                    LayoutRectangle,
+                    new Rectangle(_gridRect.X, _gridRect.Y - FirstRow * INVENTORY_SQUARE_HEIGHT, _gridRect.Width, _gridRect.Height),
+                    _hoveredSlot.X >= 0 ? _hoveredItem : null,
                     _hoveredSlot,
                     INVENTORY_SQUARE_WIDTH,
                     INVENTORY_SQUARE_HEIGHT,
@@ -2521,7 +2765,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return;
             }
 
-            Vector2 basePosition = DisplayRectangle.Location.ToVector2();
+            Vector2 basePosition = LayoutRectangle.Location.ToVector2();
             foreach (var entry in _texts)
             {
                 if (entry == null || !entry.Visible || string.IsNullOrEmpty(entry.Text))
@@ -2554,10 +2798,97 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return;
             }
 
-            DrawCloseButton(spriteBatch);
-            DrawFooterButton(spriteBatch, _footerLeftButtonRect, "X", _leftFooterHovered);
+            if (IsSeason6)
+            {
+                DrawSeason6Chrome(spriteBatch);
+                return;
+            }
+
+            DrawOrnateChrome(spriteBatch);
+        }
+
+        private void DrawSeason6Chrome(SpriteBatch spriteBatch)
+        {
+            var closeRect = Translate(_closeButtonRect);
+            if (IsUsableTexture(_s6Close))
+            {
+                spriteBatch.Draw(_s6Close, closeRect, Color.White);
+            }
+            else
+            {
+                DrawCloseButton(spriteBatch);
+            }
+
+            DrawSeason6Button(spriteBatch, _footerLeftButtonRect, "$", _leftFooterHovered, _s6ButtonDark);
+            DrawShopButtonState(spriteBatch);
             string buttonText = (_networkManager?.GetCharacterState()?.Level >= _repairEnableLevel) ? "R" : "+";
-            DrawFooterButton(spriteBatch, _footerRightButtonRect, buttonText, _rightFooterHovered);
+            DrawSeason6Button(spriteBatch, _footerRightButtonRect, buttonText, _rightFooterHovered, _s6ButtonGold);
+        }
+
+        /// <summary>The personal shop editor when it is open and accepts new items, otherwise null.</summary>
+        private OwnPlayerShopControl OwnPlayerShopEditor =>
+            Scene is Client.Main.Scenes.GameScene { OwnPlayerShop: { Visible: true } ownShop } &&
+            _networkManager?.GetCharacterState()?.IsPlayerShopOpen != true
+                ? ownShop
+                : null;
+
+        /// <summary>Marks the personal shop button while the shop is open and labels both footer buttons on hover.</summary>
+        private void DrawShopButtonState(SpriteBatch spriteBatch)
+        {
+            var pixel = GraphicsManager.Instance.Pixel;
+            if (pixel == null) return;
+
+            var shopRect = Translate(_footerLeftButtonRect);
+            if (_networkManager?.GetCharacterState()?.IsPlayerShopOpen == true)
+            {
+                UiDrawHelper.DrawBorder(spriteBatch, shopRect, Theme.Success * Alpha, 2);
+                spriteBatch.Draw(pixel, new Rectangle(shopRect.Right - 7, shopRect.Y + 2, 5, 5), Theme.Success * Alpha);
+            }
+
+            if (_font == null || (!_leftFooterHovered && !_rightFooterHovered)) return;
+
+            string label;
+            Rectangle anchor;
+            if (_leftFooterHovered)
+            {
+                bool open = _networkManager?.GetCharacterState()?.IsPlayerShopOpen == true;
+                label = open ? "Personal Shop (open)" : "Personal Shop";
+                anchor = shopRect;
+            }
+            else
+            {
+                label = _isRepairMode ? "Repair mode: ON (L)" : "Repair mode (L)";
+                anchor = Translate(_footerRightButtonRect);
+            }
+
+            const float scale = 0.36f;
+            Vector2 size = _font.MeasureString(label) * scale;
+            var box = new Rectangle((int)(anchor.Center.X - size.X / 2f) - 6, anchor.Y - (int)size.Y - 10, (int)size.X + 12, (int)size.Y + 6);
+            spriteBatch.Draw(pixel, box, Color.Black * 0.85f * Alpha);
+            UiDrawHelper.DrawBorder(spriteBatch, box, Theme.BorderInner * Alpha);
+            spriteBatch.DrawString(_font, label, new Vector2(box.X + 6, box.Y + 3), Theme.TextWhite * Alpha,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private void DrawSeason6Button(SpriteBatch spriteBatch, Rectangle localRect, string text,
+                                       bool hovered, Texture2D texture)
+        {
+            var rect = Translate(localRect);
+            if (IsUsableTexture(texture))
+                spriteBatch.Draw(texture, FitTexture(texture, rect), Color.White);
+            else
+                DrawFooterButton(spriteBatch, localRect, text, hovered);
+
+            if (_font == null)
+                return;
+
+            float scale = 0.42f;
+            Vector2 size = _font.MeasureString(text) * scale;
+            Vector2 pos = new(rect.X + (rect.Width - size.X) / 2f, rect.Y + (rect.Height - size.Y) / 2f);
+            spriteBatch.DrawString(_font, text, pos + Vector2.One, Color.Black * 0.55f,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_font, text, pos, Theme.TextWhite,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
         private void DrawCloseButton(SpriteBatch spriteBatch)
@@ -2647,40 +2978,226 @@ namespace Client.Main.Controls.UI.Game.Inventory
             }
         }
 
+        // Switch only the equipment pane. The backpack remains usable in both themes.
+        private bool CanShowPets => _networkManager?.GetCharacterState()?.Class is
+            CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor;
+
+        private Rectangle PetButton => Translate(new Rectangle(IsSeason6 ? 34 : 18, _closeButtonRect.Y, 72, 32));
+
+        private Rectangle PetTab(byte slot)
+        {
+            Rectangle panel = Translate(_paperdollPanelRect);
+            int half = panel.Width / 2;
+            return new Rectangle(panel.X + (slot == 8 ? 0 : half) + 10, panel.Y + 10, half - 20, 36);
+        }
+
+        private bool HandlePetClick(Point point)
+        {
+            if ((_showPets || CanShowPets) && PetButton.Contains(point))
+            {
+                _showPets = !_showPets;
+                if (_showPets)
+                    _petSlot = EquippedPet(8) == null && EquippedPet(1) != null ? (byte)1 : (byte)8;
+            }
+            else if (_showPets && PetTab(8).Contains(point))
+                _petSlot = 8;
+            else if (_showPets && PetTab(1).Contains(point))
+                _petSlot = 1;
+            else
+                return false;
+
+            Scene?.SetMouseInputConsumed();
+            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+            return true;
+        }
+
+        private InventoryItem EquippedPet(byte slot) =>
+            _equippedItems.TryGetValue(slot, out var item) && item.Definition?.Group == 13 &&
+            item.Definition.Id == (slot == 8 ? 4 : 5) ? item : null;
+
+        private void DrawPetPanel(SpriteBatch sb)
+        {
+            Rectangle panel = Translate(_paperdollPanelRect);
+            sb.Draw(GraphicsManager.Instance.Pixel, panel, Theme.BgDarkest);
+            UiDrawHelper.DrawBorder(sb, panel, Theme.BorderOuter);
+            Point point = PointerForHitTest(ToLayout(MuGame.Instance.UiMouseState.Position));
+
+            void Tab(byte slot, string title)
+            {
+                Rectangle tab = PetTab(slot);
+                OrnateWidgets.Button(sb, tab, title, new WidgetState(Hover: tab.Contains(point)), Alpha, 0.15f);
+                if (_petSlot == slot)
+                    sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(tab.X + 8, tab.Bottom + 3, tab.Width - 16, 2), OrnateStyle.Gold * Alpha);
+            }
+
+            Tab(8, "Dark Horse");
+            Tab(1, "Dark Raven");
+            var item = EquippedPet(_petSlot);
+            var state = _networkManager?.GetCharacterState();
+            var pet = GetPetInfo(item, _petSlot);
+            if (pet == null || state == null)
+            {
+                OrnateDraw.TextCentered(sb, item == null ? "Not equipped" : "Waiting for pet information...", panel, 14f, OrnateStyle.TextMuted, Alpha);
+                return;
+            }
+
+            Core.Utilities.ItemTooltip.SourceItemTooltip.CalcPetInfo(pet, state.TotalLeadership, state.TotalStrength);
+            int rowHeight = (panel.Height - 64) / 6;
+            Rectangle row = new(panel.X + 20, panel.Y + 56, panel.Width - 40, rowHeight);
+            void Stat(string label, string value)
+            {
+                OrnateDraw.TextLeft(sb, label, row, 14f, OrnateStyle.TextMuted, Alpha);
+                OrnateDraw.TextRight(sb, value, row, 14f, OrnateStyle.TextLight, Alpha);
+                row.Y += rowHeight;
+            }
+
+            Stat("Level", pet.m_wLevel.ToString());
+            Stat("Life", $"{pet.m_wLife} / 255");
+            Stat("Experience", $"{pet.m_dwExp1:N0} / {pet.m_dwExp2:N0}");
+            Stat("Base damage", $"{pet.m_wDamageMin} - {pet.m_wDamageMax}");
+            Stat("Attack speed", pet.m_wAttackSpeed.ToString());
+            Stat("Attack rating", pet.m_wAttackSuccess.ToString());
+        }
+
+        /// <summary>
+        /// Event entry items used from the inventory (NewUIMyInventory.cpp): Armor of Guardsman (13,29) and the
+        /// Chaos Castle free ticket (13,121) ask for the Chaos Castle opening state (0x91) and enter after the
+        /// confirmation; the Devil Square / Blood Castle / Illusion Temple free tickets (13,46 / 13,47 / 13,61) show the
+        /// opening state of their event.
+        /// </summary>
+        private bool TryUseEventTicket(InventoryItem item)
+        {
+            if (item?.Definition == null || item.Definition.Group != 13) return false;
+            byte type = item.Definition.Id switch
+            {
+                29 or 121 => 4,
+                46 => 1,
+                47 => 2,
+                61 => 5,
+                _ => 0,
+            };
+            if (type == 0) return false;
+
+            var state = _networkManager?.GetCharacterState();
+            var service = _networkManager?.GetCharacterService();
+            if (state == null || service == null) return true;
+
+            if (type == 4 && !IsHeroInSafeZone(state))
+            {
+                RequestDialog.ShowInfo("You can only use this item in a safe zone.");
+                return true;
+            }
+
+            byte slot = (byte)(InventorySlotOffsetConstant + item.GridPosition.Y * Columns + item.GridPosition.X);
+            // OpenMU falls back to the definition with GameLevel == level when the character is out of range; levels start at 1.
+            byte level = (byte)Math.Clamp(item.Details.Level, 1, 255);
+            state.PendingEventTicket = (type, level, slot);
+            _ = service.SendMiniGameOpeningStateRequestAsync(type, level);
+            return true;
+        }
+
+        private static bool IsHeroInSafeZone(Core.Client.CharacterState state)
+        {
+            if (MuGame.Instance?.ActiveScene?.World is not WorldControl world || world.Terrain == null) return true;
+            return world.Terrain.RequestTerrainFlag(state.PositionX, state.PositionY).HasFlag(Client.Data.ATT.TWFlags.SafeZone);
+        }
+
+        /// <summary>
+        /// Dark Raven (13,5) and Dark Horse (13,4): level, experience and health from PetInfoResponse (0xA9),
+        /// requested on hover like giPetManager::RequestPetInfo in the original client.
+        /// </summary>
+        /// <summary>
+        /// giPetManager::RequestPetInfo (GIPetManager.cpp:258): asks the server for the Dark Horse / Dark Raven info (0xA9)
+        /// and returns the received PET_INFO for the tooltip (RenderPetItemInfo), or null while it is not known yet.
+        /// </summary>
+        private Core.Utilities.ItemTooltip.SourcePetInfo GetPetInfo(InventoryItem item)
+        {
+            if (item == null) return null;
+            byte slot = _hoveredEquipSlot >= 0
+                ? (byte)_hoveredEquipSlot
+                : (byte)(12 + item.GridPosition.Y * Columns + item.GridPosition.X);
+            return GetPetInfo(item, slot);
+        }
+
+        private Core.Utilities.ItemTooltip.SourcePetInfo GetPetInfo(InventoryItem item, byte slot)
+        {
+            if (item?.Definition == null || item.Definition.Group != 13 || item.Definition.Id is not (4 or 5)) return null;
+            var state = _networkManager?.GetCharacterState();
+            if (state == null) return null;
+
+            if (state.ShouldRequestPetInfo(0, slot))
+                _ = _networkManager.GetCharacterService()?.SendPetInfoRequestAsync(item.Definition.Id == 5 ? (byte)0 : (byte)1, 0, slot);
+
+            if (!state.TryGetPetInfo(0, slot, out var info)) return null;
+            return new Core.Utilities.ItemTooltip.SourcePetInfo
+            {
+                m_dwPetType = item.Definition.Id == 5 ? Core.Utilities.ItemTooltip.SourcePetInfo.PET_TYPE_DARK_SPIRIT : Core.Utilities.ItemTooltip.SourcePetInfo.PET_TYPE_DARK_HORSE,
+                m_wLevel = info.Level,
+                m_dwExp1 = info.Experience,
+                m_wLife = info.Health,
+            };
+        }
+
+        private void AppendPetInfo(List<(string text, Color color)> lines, InventoryItem item)
+        {
+            if (item?.Definition == null || item.Definition.Group != 13 || item.Definition.Id is not (4 or 5)) return;
+            byte slot = _hoveredEquipSlot >= 0
+                ? (byte)_hoveredEquipSlot
+                : (byte)(12 + item.GridPosition.Y * Columns + item.GridPosition.X);
+            var state = _networkManager?.GetCharacterState();
+            if (state == null) return;
+
+            if (state.ShouldRequestPetInfo(0, slot))
+                _ = _networkManager.GetCharacterService()?.SendPetInfoRequestAsync(item.Definition.Id == 5 ? (byte)0 : (byte)1, 0, slot);
+
+            if (state.TryGetPetInfo(0, slot, out var info))
+            {
+                lines.Add(($"Pet Level: {info.Level}", new Color(255, 210, 120)));
+                lines.Add(($"Pet Experience: {info.Experience:N0}", new Color(200, 200, 200)));
+                lines.Add(($"Pet Life: {info.Health} / 255", info.Health < 77 ? new Color(255, 100, 100) : new Color(140, 230, 140)));
+            }
+        }
+
         private void DrawTooltip(SpriteBatch spriteBatch)
         {
             if (_pickedItem_renderer_item() != null || _hoveredItem == null || _font == null)
                 return;
 
-            var lines = ItemUiHelper.BuildTooltipLines(_hoveredItem);
-            if (NpcShopControl.IsOpen)
+            var tooltipContext = new Core.Utilities.ItemTooltip.ItemTooltipContext
             {
-                int sellPrice = ItemPriceCalculator.CalculateSellPrice(_hoveredItem);
-                if (sellPrice > 0)
-                {
-                    lines.Add(($"Sell Price: {sellPrice} Zen", Theme.TextGold));
-                }
-            }
-            else if (_isRepairMode)
+                Type = Core.Utilities.ItemTooltip.ItemTooltipType.Inventory,
+                NpcShopOpen = NpcShopControl.IsOpen,
+                IsEquipped = _hoveredEquipSlot >= 0,
+                PetInfo = GetPetInfo(_hoveredItem),
+            };
+            // Self repair (inventory repair button): TOOLTIP_TYPE_REPAIR -> RenderRepairInfo; otherwise RenderItemInfo.
+            var lines = _isRepairMode && !NpcShopControl.IsOpen
+                ? ItemUiHelper.BuildRepairTooltipLines(_hoveredItem, npcRepairShop: false, tooltipContext)
+                : ItemUiHelper.BuildTooltipLines(_hoveredItem, tooltipContext);
+            if (lines.Count == 0)
+                return;
+            if (_isRepairMode || NpcShopControl.IsOpen)
             {
-                if (Core.Utilities.ItemPriceCalculator.IsRepairable(_hoveredItem))
-                {
-                    // npcDiscount=false already includes the 2.5x self-repair multiplier.
-                    int repairCost = Core.Utilities.ItemPriceCalculator.CalculateRepairPrice(_hoveredItem, false);
-                    if (repairCost > 0)
-                    {
-                        lines.Add(($"Self Repair Cost: {repairCost} Zen", Theme.TextGold));
-                    }
-                }
-                else
-                {
-                    lines.Add(("Cannot be repaired", new Color(255, 100, 100)));
-                }
+                // Prices and repair costs are part of the original tooltip rows.
             }
-            const float scale = 0.44f;
-            const int lineSpacing = 4;
-            const int paddingX = 14;
-            const int paddingY = 12;
+            else if (_hoveredEquipSlot < 0 && OwnPlayerShopEditor != null)
+            {
+                lines.Add(("Right-click or drag: add to personal shop", Theme.TextGold));
+            }
+            byte tooltipSlot = (byte)(_hoveredEquipSlot >= 0
+                ? _hoveredEquipSlot
+                : InventorySlotOffsetConstant + _hoveredItem.GridPosition.Y * Columns + _hoveredItem.GridPosition.X);
+            if (_networkManager?.GetCharacterState()?.TryGetItemExpiration(tooltipSlot, out DateTime expiresAt) == true)
+            {
+                string expirationText = expiresAt <= DateTime.UtcNow
+                    ? "Expired"
+                    : $"Expires: {expiresAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+                lines.Add((expirationText, Theme.TextGold));
+            }
+            const float scale = 0.37f;
+            const int lineSpacing = 3;
+            const int paddingX = 10;
+            const int paddingY = 9;
 
             // Calculate tooltip size
             int maxWidth = 0;
@@ -2712,9 +3229,22 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 Point gridTopLeft = Translate(_gridRect).Location;
                 hoveredItemRect = new Rectangle(
                     gridTopLeft.X + _hoveredItem.GridPosition.X * INVENTORY_SQUARE_WIDTH,
-                    gridTopLeft.Y + _hoveredItem.GridPosition.Y * INVENTORY_SQUARE_HEIGHT,
+                    gridTopLeft.Y + (_hoveredItem.GridPosition.Y - FirstRow) * INVENTORY_SQUARE_HEIGHT,
                     _hoveredItem.Definition.Width * INVENTORY_SQUARE_WIDTH,
                     _hoveredItem.Definition.Height * INVENTORY_SQUARE_HEIGHT);
+            }
+
+            // The tooltip is drawn at full size outside the scaled window.
+            hoveredItemRect = ToScreen(hoveredItemRect);
+
+            if (!IsSeason6)
+            {
+                Color rarity = _hoveredItem.Details.IsExcellent ? Theme.GlowExcellent :
+                               _hoveredItem.Details.IsAncient ? Theme.GlowAncient :
+                               _hoveredItem.Details.Level >= 7 ? OrnateStyle.Gold :
+                               OrnateStyle.TextLight;
+                OrnateItemUi.Tooltip(spriteBatch, lines, rarity, hoveredItemRect, mousePosition);
+                return;
             }
 
             // Tooltip positioning
@@ -2761,8 +3291,15 @@ namespace Client.Main.Controls.UI.Game.Inventory
             // Main background
             UiDrawHelper.DrawVerticalGradient(spriteBatch, tooltipRect, new Color(20, 24, 32, 252), new Color(12, 14, 18, 254));
 
-            // Border and title color based on item rarity/state (broken, ancient, excellent, +level, normal)
-            Color borderColor = lines.Count > 0 ? lines[0].color : Theme.TextWhite;
+            // Border color based on item rarity
+            bool isExcellent = _hoveredItem.Details.IsExcellent;
+            bool isAncient = _hoveredItem.Details.IsAncient;
+            bool isHighLevel = _hoveredItem.Details.Level >= 7;
+
+            Color borderColor = isExcellent ? Theme.GlowExcellent :
+                                isAncient ? Theme.GlowAncient :
+                                isHighLevel ? Theme.Accent :
+                                Theme.TextWhite;
 
             // Uniform border all around
             const int borderThickness = 2;
@@ -2778,8 +3315,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
             int textY = tooltipRect.Y + paddingY;
             bool isFirstLine = true;
 
-            foreach (var (text, color) in lines)
+            for (int row = 0; row < lines.Count; row++)
             {
+                var (text, color) = lines[row];
                 Vector2 textSize = _font.MeasureString(text) * scale;
                 int textX = tooltipRect.X + (tooltipRect.Width - (int)textSize.X) / 2;
 
@@ -2787,9 +3325,9 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 spriteBatch.DrawString(_font, text, new Vector2(textX + 1, textY + 1), Color.Black * 0.7f,
                                        0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
                 // Text
-                Color lineColor = isFirstLine ? borderColor : color;
-                spriteBatch.DrawString(_font, text, new Vector2(textX, textY), lineColor,
-                                       0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                Color lineColor = color;
+                ItemUiHelper.DrawTooltipRow(spriteBatch, _font, lines, row, text, new Vector2(textX, textY), lineColor, scale,
+                    new Rectangle(tooltipRect.X + 4, textY, tooltipRect.Width - 8, (int)MathF.Ceiling(textSize.Y)));
 
                 textY += (int)textSize.Y + lineSpacing;
 
@@ -2806,7 +3344,7 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
         private Rectangle Translate(Rectangle rect)
         {
-            return new Rectangle(DisplayRectangle.X + rect.X, DisplayRectangle.Y + rect.Y, rect.Width, rect.Height);
+            return new Rectangle(LayoutRectangle.X + rect.X, LayoutRectangle.Y + rect.Y, rect.Width, rect.Height);
         }
 
         private void ReleasePickedItem()
@@ -2820,29 +3358,76 @@ namespace Client.Main.Controls.UI.Game.Inventory
             _pickedItemOriginalGrid = new Point(-1, -1);
             _pickedFromEquipSlot = -1;
             _itemDragMoved = false;
+            _touchPickupStarted = -1;
         }
 
         private bool IsMouseOverGrid()
         {
-            Point mousePos = MuGame.Instance.UiMouseState.Position;
+            Point mousePos = ToLayout(MuGame.Instance.UiMouseState.Position);
             Rectangle gridScreenRect = Translate(_gridRect);
 
-            return gridScreenRect.Contains(mousePos);
+            return gridScreenRect.Contains(PointerForHitTest(mousePos));
         }
 
         private bool IsMouseOverDragArea()
         {
-            Point mousePos = MuGame.Instance.UiMouseState.Position;
-            return Translate(_headerRect).Contains(mousePos);
+            Point mousePos = ToLayout(MuGame.Instance.UiMouseState.Position);
+            return Translate(_headerRect).Contains(PointerForHitTest(mousePos));
         }
 
         private Point GetSlotAtScreenPosition(Point screenPos)
         {
-            return ItemGridRenderHelper.GetSlotAtScreenPosition(DisplayRectangle, _gridRect, Columns, Rows, INVENTORY_SQUARE_WIDTH, INVENTORY_SQUARE_HEIGHT, screenPos);
+            Point slot = ItemGridRenderHelper.GetSlotAtScreenPosition(LayoutRectangle, _gridRect, Columns, PageRows,
+                INVENTORY_SQUARE_WIDTH, INVENTORY_SQUARE_HEIGHT, screenPos);
+            return slot.X < 0 ? slot : new Point(slot.X, slot.Y + FirstRow);
+        }
+
+        /// <summary>
+        /// The free equipment slot under the mouse, for items dropped from another window (vault, chaos machine),
+        /// or -1. Whether the item may be worn there is decided by the server.
+        /// </summary>
+        internal int GetFreeEquipSlotAtScreenPosition(Point screenPos)
+        {
+            if (!Visible) return -1;
+            int slot = GetEquipSlotAtScreenPosition(ToLayout(screenPos));
+            return slot >= 0 && !_equippedItems.ContainsKey((byte)slot) ? slot : -1;
+        }
+
+        private bool TryUseFruit(InventoryItem item)
+        {
+            if (item.Definition is not { Group: 13, Id: 15 } ||
+                _networkManager?.GetCharacterService() is not { } service)
+                return false;
+
+            var keyboard = MuGame.Instance.Keyboard;
+            bool remove = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
+            byte slot = (byte)(InventorySlotOffsetConstant + item.GridPosition.Y * Columns + item.GridPosition.X);
+
+            void UseFruit()
+            {
+                var inventory = _networkManager.GetCharacterState().GetInventoryItems();
+                if (!inventory.TryGetValue(slot, out var current) || !current.AsSpan().SequenceEqual(item.RawData))
+                    return;
+
+                SoundController.Instance.PlayBuffer("Sound/pEatApple.wav");
+                _ = service.SendConsumeItemRequestAsync(slot, fruitUsage: remove ? FruitUsage.RemovePoints : FruitUsage.AddPoints);
+            }
+
+            if (remove)
+            {
+                RequestDialog.Show("Use this fruit to remove stat points?", onAccept: UseFruit,
+                    acceptText: "Remove", rejectText: "Cancel");
+            }
+            else
+            {
+                UseFruit();
+            }
+            return true;
         }
 
         private int GetEquipSlotAtScreenPosition(Point screenPos)
         {
+            if (_showPets) return -1;
             foreach (var layout in _equipSlots.Values)
             {
                 var slotRect = Translate(layout.Rect);
@@ -2852,650 +3437,6 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 }
             }
             return -1;
-        }
-
-        // ═══════════════════════════════════════════════════════════════
-        // SHARED HELPERS (reused by MobileCharacterWindow)
-        // ═══════════════════════════════════════════════════════════════
-
-        public static ItemGlowPalette SharedGlowPalette => GlowPalette;
-
-        public Texture2D SlotBoxTexture => _texSquare;
-
-        public Texture2D BackgroundTexture => _texBackground;
-
-        public static Color GetLevelBadgeColor(int level)
-            => level >= 9 ? Theme.Danger :
-               level >= 7 ? Theme.Accent :
-               level >= 4 ? Theme.Secondary :
-               Theme.TextGray;
-
-        public Texture2D ResolveItemTextureForUi(InventoryItem item, int width, int height, GameTime gameTime = null, bool isHovered = false)
-        {
-            if (gameTime != null)
-            {
-                _currentGameTime = gameTime;
-            }
-
-            if (item == null)
-                return null;
-
-            string texturePath = item.Definition?.TexturePath;
-            if (string.IsNullOrEmpty(texturePath))
-                return null;
-
-            if (!texturePath.EndsWith(".bmd", StringComparison.OrdinalIgnoreCase))
-            {
-                if (_itemTextureCache.TryGetValue(texturePath, out var cachedTexture) && cachedTexture != null && !cachedTexture.IsDisposed)
-                    return cachedTexture;
-
-                var texture = TextureLoader.Instance.GetTexture2D(texturePath);
-                if (texture != null)
-                {
-                    _itemTextureCache[texturePath] = texture;
-                }
-                else
-                {
-                    _ = TextureLoader.Instance.Prepare(texturePath);
-                }
-                return texture;
-            }
-
-            InventoryItem prevHover = _hoveredItem;
-            _hoveredItem = isHovered ? item : null;
-            try
-            {
-                return ResolveItemTexture(item, Math.Max(1, width), Math.Max(1, height));
-            }
-            finally
-            {
-                _hoveredItem = prevHover;
-            }
-        }
-
-        /// <summary>
-        /// Returns a cached item texture (2D or pre-rendered BMD preview) without switching render targets.
-        /// Kicks off async asset preparation if not yet loaded. Safe to call during Draw on DiscardContents targets.
-        /// </summary>
-        public Texture2D TryGetCachedItemTextureForUi(InventoryItem item, int width, int height, GameTime gameTime = null, bool isHovered = false)
-        {
-            if (gameTime != null)
-            {
-                _currentGameTime = gameTime;
-            }
-
-            if (item == null)
-                return null;
-
-            string texturePath = item.Definition?.TexturePath;
-            if (string.IsNullOrEmpty(texturePath))
-                return null;
-
-            if (!texturePath.EndsWith(".bmd", StringComparison.OrdinalIgnoreCase))
-            {
-                if (_itemTextureCache.TryGetValue(texturePath, out var cachedTexture) && cachedTexture != null && !cachedTexture.IsDisposed)
-                    return cachedTexture;
-
-                var texture = TextureLoader.Instance.GetTexture2D(texturePath);
-                if (texture != null)
-                {
-                    _itemTextureCache[texturePath] = texture;
-                }
-                else
-                {
-                    _ = TextureLoader.Instance.Prepare(texturePath);
-                }
-                return texture;
-            }
-
-            int w = Math.Max(1, width);
-            int h = Math.Max(1, height);
-            var cacheKey = (item, w, h, false);
-            if (_bmdPreviewCache.TryGetValue(cacheKey, out var cachedBmd) && cachedBmd != null && !cachedBmd.IsDisposed)
-            {
-                return cachedBmd;
-            }
-
-            var preview = BmdPreviewRenderer.TryGetCachedPreview(item, w, h);
-            if (preview != null && !preview.IsDisposed)
-            {
-                return preview;
-            }
-
-            _ = BMDLoader.Instance.Prepare(texturePath);
-            return null;
-        }
-
-        public static void BuildInventoryPageGrid(
-            IReadOnlyDictionary<byte, byte[]> allItems,
-            int pageOffset,
-            List<InventoryItem> outItems,
-            InventoryItem[,] outGrid)
-        {
-            outItems.Clear();
-            Array.Clear(outGrid, 0, outGrid.Length);
-
-            if (allItems == null)
-                return;
-
-            int endExclusive = pageOffset + MainInventorySlotCount;
-            foreach (var entry in allItems)
-            {
-                int slotIndex = entry.Key;
-                byte[] itemData = entry.Value;
-                if (itemData == null || slotIndex < pageOffset || slotIndex >= endExclusive)
-                    continue;
-
-                int adjusted = slotIndex - pageOffset;
-                int gridX = adjusted % Columns;
-                int gridY = adjusted / Columns;
-                if (gridX < 0 || gridX >= Columns || gridY < 0 || gridY >= Rows)
-                    continue;
-
-                string itemName = ItemDatabase.GetItemName(itemData) ?? "Unknown Item";
-                ItemDefinition itemDef = ItemDatabase.GetItemDefinition(itemData)
-                    ?? new ItemDefinition(0, itemName, 1, 1, DefaultItemIconTexturePath);
-
-                var invItem = new InventoryItem(itemDef, new Point(gridX, gridY), itemData)
-                {
-                    Durability = ItemDatabase.GetItemDurability(itemData)
-                };
-
-                if (CanPlaceInGrid(outGrid, invItem, invItem.GridPosition))
-                {
-                    outItems.Add(invItem);
-                    PlaceInGrid(outGrid, invItem);
-                }
-            }
-        }
-
-        public static void BuildEquippedMap(
-            IReadOnlyDictionary<byte, byte[]> allItems,
-            Dictionary<byte, InventoryItem> outEquipped)
-        {
-            outEquipped.Clear();
-            if (allItems == null)
-                return;
-
-            foreach (var entry in allItems)
-            {
-                if (entry.Key > 11 || entry.Value == null)
-                    continue;
-
-                byte slotIndex = entry.Key;
-                byte[] itemData = entry.Value;
-                ItemDefinition itemDef = ItemDatabase.GetItemDefinition(itemData)
-                    ?? new ItemDefinition(0, ItemDatabase.GetItemName(itemData) ?? "Unknown Item", 1, 1, DefaultItemIconTexturePath);
-
-                var invItem = new InventoryItem(itemDef, Point.Zero, itemData)
-                {
-                    Durability = ItemDatabase.GetItemDurability(itemData)
-                };
-
-                outEquipped[slotIndex] = invItem;
-            }
-        }
-
-        private static bool CanPlaceInGrid(InventoryItem[,] grid, InventoryItem item, Point targetSlot)
-        {
-            if (item?.Definition == null)
-                return false;
-
-            int w = Math.Max(1, item.Definition.Width);
-            int h = Math.Max(1, item.Definition.Height);
-            if (targetSlot.X < 0 || targetSlot.Y < 0 || targetSlot.X + w > Columns || targetSlot.Y + h > Rows)
-                return false;
-
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    if (grid[targetSlot.X + x, targetSlot.Y + y] != null)
-                        return false;
-                }
-            }
-            return true;
-        }
-
-        private static void PlaceInGrid(InventoryItem[,] grid, InventoryItem item)
-        {
-            int w = Math.Max(1, item.Definition.Width);
-            int h = Math.Max(1, item.Definition.Height);
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    int gx = item.GridPosition.X + x;
-                    int gy = item.GridPosition.Y + y;
-                    if (gx >= 0 && gx < Columns && gy >= 0 && gy < Rows)
-                    {
-                        grid[gx, gy] = item;
-                    }
-                }
-            }
-        }
-
-        public static bool CanClassDualWield(CharacterClassNumber cls)
-            => cls is CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster
-                or CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster
-                or CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster;
-
-        public static bool TryResolveEquipSlot(
-            ItemDefinition def,
-            IReadOnlyDictionary<byte, InventoryItem> equippedItems,
-            CharacterClassNumber characterClass,
-            out byte targetSlot)
-        {
-            targetSlot = 0;
-            if (def == null)
-                return false;
-
-            string nameLower = def.Name?.ToLowerInvariant() ?? string.Empty;
-
-            switch (def.Group)
-            {
-                case 0: // Swords
-                case 1: // Axes
-                case 2: // Maces / Scepters
-                case 3: // Spears
-                    if (!def.TwoHanded &&
-                        CanClassDualWield(characterClass) &&
-                        equippedItems != null &&
-                        equippedItems.ContainsKey(0) &&
-                        !equippedItems.ContainsKey(1))
-                    {
-                        targetSlot = 1;
-                    }
-                    else
-                    {
-                        targetSlot = 0;
-                    }
-                    return true;
-
-                case 4: // Bows, Crossbows, Arrows, Bolts
-                    if (def.Id == 15) // Arrows
-                    {
-                        targetSlot = 0;
-                    }
-                    else if (def.Id == 7) // Bolts
-                    {
-                        targetSlot = 1;
-                    }
-                    else if (nameLower.Contains("crossbow"))
-                    {
-                        targetSlot = 0;
-                    }
-                    else
-                    {
-                        targetSlot = 1;
-                    }
-                    return true;
-
-                case 5: // Staffs / Sticks / Books
-                    targetSlot = (def.Id >= 21 && def.Id <= 23) || nameLower.Contains("book of") ? (byte)1 : (byte)0;
-                    return true;
-
-                case 6: // Shields
-                    targetSlot = 1;
-                    return true;
-
-                case 7: // Helm
-                    targetSlot = 2;
-                    return true;
-
-                case 8: // Armor
-                    targetSlot = 3;
-                    return true;
-
-                case 9: // Pants
-                    targetSlot = 4;
-                    return true;
-
-                case 10: // Gloves
-                    targetSlot = 5;
-                    return true;
-
-                case 11: // Boots
-                    targetSlot = 6;
-                    return true;
-
-                case 12: // Wings / Capes
-                    if (ItemDatabase.IsWingItem(12, def.Id) ||
-                        nameLower.Contains("wing") ||
-                        nameLower.Contains("cape") ||
-                        nameLower.Contains("cloak"))
-                    {
-                        targetSlot = 7;
-                        return true;
-                    }
-                    return false;
-
-                case 13: // Pets, Pendants, Rings
-                    if (def.Id == 5 || nameLower.Contains("dark raven"))
-                    {
-                        targetSlot = 1;
-                        return true;
-                    }
-                    if (def.Id is 12 or 13 or 25 or 26 or 27 or 28 or 109 ||
-                        nameLower.Contains("pendant") || nameLower.Contains("necklace"))
-                    {
-                        targetSlot = 9;
-                        return true;
-                    }
-                    if (def.Id is 8 or 9 or 10 or 20 or 21 or 22 or 23 or 24 or 38 or 39 or 40 or 41 or 42
-                        or 68 or 76 or 107 or 122 or 163 or 164 or 165 or 166 or 167 or 168 or 169 or 170 or 171 or 172 or 173 ||
-                        nameLower.Contains("ring"))
-                    {
-                        if (equippedItems == null || !equippedItems.ContainsKey(10))
-                            targetSlot = 10;
-                        else if (!equippedItems.ContainsKey(11))
-                            targetSlot = 11;
-                        else
-                            targetSlot = 10;
-                        return true;
-                    }
-                    if (def.Id is 0 or 1 or 2 or 3 or 4 or 37 or 64 or 65 or 67 or 80 or 106 or 123 ||
-                        nameLower.Contains("horn of") || nameLower.Contains("angel") || nameLower.Contains("imp") ||
-                        nameLower.Contains("uniria") || nameLower.Contains("dinorant") || nameLower.Contains("dark horse") ||
-                        nameLower.Contains("fenrir") || nameLower.Contains("rudolf") || nameLower.Contains("panda") ||
-                        nameLower.Contains("skeleton") || nameLower.Contains("demon"))
-                    {
-                        targetSlot = 8;
-                        return true;
-                    }
-                    return false;
-
-                default:
-                    return false;
-            }
-        }
-
-        private static int GetUnlockedRowsForPage(int pageOffset, byte expansionState)
-        {
-            if (pageOffset == InventorySlotOffsetConstant)
-                return Rows;
-            if (pageOffset == ExtendedSlotOffsetConstant)
-                return Math.Clamp(expansionState * 4, 0, Rows);
-            return 0;
-        }
-
-        private static bool TryFindFirstFreeSlotInPage(
-            IReadOnlyDictionary<byte, byte[]> allItems,
-            int pageOffset,
-            int maxRows,
-            int itemWidth,
-            int itemHeight,
-            byte ignoreSlot,
-            out byte freeSlot)
-        {
-            freeSlot = 0;
-            if (maxRows <= 0 || itemWidth <= 0 || itemHeight <= 0 || itemWidth > Columns || itemHeight > maxRows)
-                return false;
-
-            var grid = new bool[Columns, Rows];
-            int endExclusive = pageOffset + MainInventorySlotCount;
-
-            foreach (var entry in allItems)
-            {
-                if (entry.Key == ignoreSlot || entry.Value == null)
-                    continue;
-                int slotIdx = entry.Key;
-                if (slotIdx < pageOffset || slotIdx >= endExclusive)
-                    continue;
-
-                int adj = slotIdx - pageOffset;
-                int gx = adj % Columns;
-                int gy = adj / Columns;
-                var def = ItemDatabase.GetItemDefinition(entry.Value);
-                int w = Math.Max(1, def?.Width ?? 1);
-                int h = Math.Max(1, def?.Height ?? 1);
-
-                for (int dy = 0; dy < h; dy++)
-                {
-                    for (int dx = 0; dx < w; dx++)
-                    {
-                        int cx = gx + dx;
-                        int cy = gy + dy;
-                        if (cx >= 0 && cx < Columns && cy >= 0 && cy < Rows)
-                            grid[cx, cy] = true;
-                    }
-                }
-            }
-
-            for (int y = 0; y <= maxRows - itemHeight; y++)
-            {
-                for (int x = 0; x <= Columns - itemWidth; x++)
-                {
-                    bool fits = true;
-                    for (int dy = 0; dy < itemHeight && fits; dy++)
-                    {
-                        for (int dx = 0; dx < itemWidth; dx++)
-                        {
-                            if (grid[x + dx, y + dy])
-                            {
-                                fits = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (fits)
-                    {
-                        freeSlot = (byte)(pageOffset + y * Columns + x);
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
-
-        private static bool CanPlaceRawItemAtSlot(
-            IReadOnlyDictionary<byte, byte[]> allItems,
-            byte targetSlot,
-            int maxRows,
-            int pageOffset,
-            int itemWidth,
-            int itemHeight,
-            byte ignoreSlot)
-        {
-            int adj = targetSlot - pageOffset;
-            if (adj < 0 || adj >= MainInventorySlotCount)
-                return false;
-
-            int tx = adj % Columns;
-            int ty = adj / Columns;
-            if (tx + itemWidth > Columns || ty + itemHeight > maxRows)
-                return false;
-
-            var grid = new bool[Columns, Rows];
-            int endExclusive = pageOffset + MainInventorySlotCount;
-            foreach (var entry in allItems)
-            {
-                if (entry.Key == ignoreSlot || entry.Value == null)
-                    continue;
-                int slotIdx = entry.Key;
-                if (slotIdx < pageOffset || slotIdx >= endExclusive)
-                    continue;
-
-                int oAdj = slotIdx - pageOffset;
-                int ox = oAdj % Columns;
-                int oy = oAdj / Columns;
-                var def = ItemDatabase.GetItemDefinition(entry.Value);
-                int w = Math.Max(1, def?.Width ?? 1);
-                int h = Math.Max(1, def?.Height ?? 1);
-
-                for (int dy = 0; dy < h; dy++)
-                {
-                    for (int dx = 0; dx < w; dx++)
-                    {
-                        int cx = ox + dx;
-                        int cy = oy + dy;
-                        if (cx >= 0 && cx < Columns && cy >= 0 && cy < Rows)
-                            grid[cx, cy] = true;
-                    }
-                }
-            }
-
-            for (int dy = 0; dy < itemHeight; dy++)
-            {
-                for (int dx = 0; dx < itemWidth; dx++)
-                {
-                    if (grid[tx + dx, ty + dy])
-                        return false;
-                }
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Equips an inventory item (slot >= 12) or unequips an equipped item (slot 0..11) on single tap.
-        /// Reuses InventoryControl's move request flow in online mode and safely updates CharacterState in offline mode.
-        /// </summary>
-        public bool TryToggleEquipItem(byte sourceSlot, int preferredPageOffset, out string statusMessage)
-        {
-            statusMessage = null;
-            var network = _networkManager ?? MuGame.Network;
-            var state = network?.GetCharacterState();
-            if (state == null)
-            {
-                statusMessage = "Không tìm thấy dữ liệu nhân vật.";
-                return false;
-            }
-
-            var allItems = state.GetInventoryItems();
-            if (!allItems.TryGetValue(sourceSlot, out var rawData) || rawData == null)
-                return false;
-
-            var def = ItemDatabase.GetItemDefinition(rawData);
-            string displayName = def?.Name ?? ItemDatabase.GetItemName(rawData) ?? "vật phẩm";
-            bool isOffline = MuGame.AppSettings?.OfflineMode == true;
-
-            if (sourceSlot < InventorySlotOffsetConstant)
-            {
-                // Unequip to first free inventory slot (preferred page first, then alternate page)
-                int w = Math.Max(1, def?.Width ?? 1);
-                int h = Math.Max(1, def?.Height ?? 1);
-                int otherPageOffset = preferredPageOffset == ExtendedSlotOffsetConstant
-                    ? InventorySlotOffsetConstant
-                    : ExtendedSlotOffsetConstant;
-
-                byte destSlot;
-                int prefRows = GetUnlockedRowsForPage(preferredPageOffset, state.InventoryExpansionState);
-                int otherRows = GetUnlockedRowsForPage(otherPageOffset, state.InventoryExpansionState);
-
-                if (!TryFindFirstFreeSlotInPage(allItems, preferredPageOffset, prefRows, w, h, sourceSlot, out destSlot) &&
-                    !TryFindFirstFreeSlotInPage(allItems, otherPageOffset, otherRows, w, h, sourceSlot, out destSlot))
-                {
-                    statusMessage = "Túi đồ đã đầy.";
-                    return false;
-                }
-
-                ExecuteInventoryMove(network, state, sourceSlot, destSlot, rawData, isOffline);
-                statusMessage = $"Đã tháo: {displayName}";
-                return true;
-            }
-
-            // Equip inventory item -> resolve equipment slot (0..11)
-            var equippedMap = new Dictionary<byte, InventoryItem>();
-            BuildEquippedMap(allItems, equippedMap);
-            if (!TryResolveEquipSlot(def, equippedMap, state.Class, out byte equipSlot))
-            {
-                statusMessage = $"Không thể mặc: {displayName}";
-                return false;
-            }
-
-            if (def != null && !Client.Main.Controls.UI.Game.Common.ItemUiHelper.CanEquipItem(
-                    def, ItemDatabase.ParseItemDetails(rawData), state, out string reqReason))
-            {
-                statusMessage = reqReason;
-                return false;
-            }
-
-            if (isOffline)
-            {
-                if (allItems.TryGetValue(equipSlot, out var existingRaw) && existingRaw != null)
-                {
-                    var existingDef = ItemDatabase.GetItemDefinition(existingRaw);
-                    int ew = Math.Max(1, existingDef?.Width ?? 1);
-                    int eh = Math.Max(1, existingDef?.Height ?? 1);
-
-                    int sourcePage = sourceSlot >= ExtendedSlotOffsetConstant
-                        ? ExtendedSlotOffsetConstant
-                        : InventorySlotOffsetConstant;
-                    int sourceMaxRows = GetUnlockedRowsForPage(sourcePage, state.InventoryExpansionState);
-                    byte existingDestSlot = sourceSlot;
-
-                    if (!CanPlaceRawItemAtSlot(allItems, sourceSlot, sourceMaxRows, sourcePage, ew, eh, sourceSlot))
-                    {
-                        int mainRows = GetUnlockedRowsForPage(InventorySlotOffsetConstant, state.InventoryExpansionState);
-                        int extRows = GetUnlockedRowsForPage(ExtendedSlotOffsetConstant, state.InventoryExpansionState);
-                        if (!TryFindFirstFreeSlotInPage(allItems, InventorySlotOffsetConstant, mainRows, ew, eh, sourceSlot, out existingDestSlot) &&
-                            !TryFindFirstFreeSlotInPage(allItems, ExtendedSlotOffsetConstant, extRows, ew, eh, sourceSlot, out existingDestSlot))
-                        {
-                            statusMessage = "Túi đồ không đủ chỗ để đổi.";
-                            return false;
-                        }
-                    }
-
-                    state.RemoveInventoryItem(sourceSlot);
-                    state.RemoveInventoryItem(equipSlot);
-                    state.AddOrUpdateInventoryItem(equipSlot, rawData);
-                    state.AddOrUpdateInventoryItem(existingDestSlot, existingRaw);
-                    MuGame.OfflineSaveService?.RequestAutoSave(state);
-                }
-                else
-                {
-                    state.RemoveInventoryItem(sourceSlot);
-                    state.AddOrUpdateInventoryItem(equipSlot, rawData);
-                    MuGame.OfflineSaveService?.RequestAutoSave(state);
-                }
-
-                statusMessage = $"Đã mặc: {displayName}";
-                return true;
-            }
-
-            ExecuteInventoryMove(network, state, sourceSlot, equipSlot, rawData, isOffline: false);
-            statusMessage = $"Đã mặc: {displayName}";
-            return true;
-        }
-
-        private static void ExecuteInventoryMove(
-            NetworkManager network,
-            Core.Client.CharacterState state,
-            byte fromSlot,
-            byte toSlot,
-            byte[] rawData,
-            bool isOffline)
-        {
-            if (isOffline)
-            {
-                state.RemoveInventoryItem(fromSlot);
-                state.AddOrUpdateInventoryItem(toSlot, rawData);
-                MuGame.OfflineSaveService?.RequestAutoSave(state);
-                return;
-            }
-
-            if (network == null)
-                return;
-
-            var svc = network.GetCharacterService();
-            if (svc == null)
-                return;
-
-            var version = network.TargetVersion;
-            var raw = rawData ?? Array.Empty<byte>();
-            state.StashPendingInventoryMove(fromSlot, toSlot);
-            _ = Task.Run(async () =>
-            {
-                await svc.SendItemMoveRequestAsync(fromSlot, toSlot, version, raw);
-                await Task.Delay(1200);
-                if (state.IsInventoryMovePending(fromSlot, toSlot))
-                {
-                    MuGame.ScheduleOnMainThread(state.RaiseInventoryChanged);
-                }
-            });
         }
     }
 }

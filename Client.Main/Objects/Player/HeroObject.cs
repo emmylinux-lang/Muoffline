@@ -1,4 +1,4 @@
-using Client.Main.Models;
+﻿using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
@@ -8,7 +8,6 @@ namespace Client.Main.Objects.Player
 {
     public sealed class HeroObject : PlayerObject
     {
-        internal void SnapToTerrainHeight() { }
         public HeroObject(AppearanceData appearance) : base(appearance)
         {
         }

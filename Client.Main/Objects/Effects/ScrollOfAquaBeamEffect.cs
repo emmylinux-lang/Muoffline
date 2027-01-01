@@ -42,6 +42,7 @@ namespace Client.Main.Objects.Effects
         private Texture2D _beamTexture = null!;
 
         private readonly DynamicLight _beamLight;
+        private TerrainControl? _lightTerrain;
         private bool _lightAdded;
 
         public ScrollOfAquaBeamEffect(WalkerObject caster, Vector3? targetPosition = null)
@@ -75,13 +76,7 @@ namespace Client.Main.Objects.Effects
             _ = await TextureLoader.Instance.Prepare(BeamTexturePath);
 
             _spriteBatch = GraphicsManager.Instance.Sprite;
-            _beamTexture = TextureLoader.Instance.GetTexture2D(BeamTexturePath) ?? GraphicsManager.Instance.Pixel;
-
-            if (World?.Terrain != null && !_lightAdded)
-            {
-                World.Terrain.AddDynamicLight(_beamLight);
-                _lightAdded = true;
-            }
+            _beamTexture = await TextureLoader.Instance.PrepareAndGetTexture(BeamTexturePath) ?? GraphicsManager.Instance.Pixel;
         }
 
         public override void Update(GameTime gameTime)
@@ -93,6 +88,8 @@ namespace Client.Main.Objects.Effects
 
             if (Status != GameControlStatus.Ready)
                 return;
+
+            EnsureDynamicLightAttached();
 
             if (_caster.Status == GameControlStatus.Disposed || _caster.World == null)
             {
@@ -245,13 +242,30 @@ namespace Client.Main.Objects.Effects
 
         public override void Dispose()
         {
-            if (_lightAdded && World?.Terrain != null)
+            if (_lightAdded)
             {
-                World.Terrain.RemoveDynamicLight(_beamLight);
+                TerrainControl? terrain = _lightTerrain ?? World?.Terrain;
+                terrain?.RemoveDynamicLight(_beamLight);
+                terrain?.RemoveDynamicLightsByOwner(this);
                 _lightAdded = false;
+                _lightTerrain = null;
             }
 
             base.Dispose();
+        }
+
+        private void EnsureDynamicLightAttached()
+        {
+            if (_lightAdded || Status != GameControlStatus.Ready)
+                return;
+
+            TerrainControl? terrain = World?.Terrain;
+            if (terrain == null)
+                return;
+
+            _lightTerrain = terrain;
+            _lightTerrain.AddDynamicLight(_beamLight);
+            _lightAdded = true;
         }
     }
 }

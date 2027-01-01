@@ -17,173 +17,37 @@ namespace Client.Main.Core.Utilities
             Repair = 2
         }
 
+        /// <summary>ItemValue(ip, 0): NPC purchase price (SourceMain5.2 ZzzInfomation.cpp:1592).</summary>
         public static int CalculateBuyPrice(InventoryItem item)
         {
-            if (item == null) return 0;
-            return (int)CalculatePrice(item, PriceMode.Buy);
+            var ip = ItemTooltip.SourceItemTooltip.CreateSourceItem(item);
+            if (ip == null) return 0;
+            return (int)Math.Clamp(ItemTooltip.SourceItemValue.ItemValue(ip, 0), 0, int.MaxValue);
         }
 
+        /// <summary>ItemValue(ip, 1): NPC selling price.</summary>
         public static int CalculateSellPrice(InventoryItem item)
         {
-            if (item == null) return 0;
-            return (int)CalculatePrice(item, PriceMode.Sell);
+            var ip = ItemTooltip.SourceItemTooltip.CreateSourceItem(item);
+            if (ip == null) return 0;
+            return (int)Math.Clamp(ItemTooltip.SourceItemValue.ItemValue(ip, 1), 0, int.MaxValue);
         }
 
+        /// <summary>
+        /// Repair price: CalcRepairCost(ItemValue(ip, 2), ...) (ZzzInventory.cpp:1205). npcDiscount = NPC repair shop,
+        /// otherwise the inventory self-repair price (x2.5 included, as in the original).
+        /// </summary>
         public static int CalculateRepairPrice(InventoryItem item, bool npcDiscount = true)
         {
-            if (item == null) return 0;
-            if (!IsRepairable(item)) return 0;
-            return (int)CalculateRepairPriceInternal(item, npcDiscount);
+            var ip = ItemTooltip.SourceItemTooltip.CreateSourceItem(item);
+            if (ip == null || ItemTooltip.SourceItemTooltip.IsRepairBan(ip)) return 0;
+            long gold = ItemTooltip.SourceItemTooltip.RepairGold(ip, npcDiscount);
+            return gold < 0 ? 0 : (int)Math.Min(gold, int.MaxValue);
         }
 
-        /// <summary>
-        /// Repairs a single inventory or equipment slot in offline mode using <see cref="CalculateRepairPrice"/>.
-        /// Deducts Zen, restores full durability, updates <see cref="Core.Client.CharacterState"/>, and triggers stat recalculation.
-        /// </summary>
-        public static bool TryRepairItemOffline(
-            Core.Client.CharacterState state,
-            byte slot,
-            bool isSelfRepair,
-            out int cost,
-            out string message)
-        {
-            cost = 0;
-            message = string.Empty;
-
-            if (state == null)
-            {
-                message = "Không tìm thấy dữ liệu nhân vật.";
-                return false;
-            }
-
-            if (!state.GetInventoryItems().TryGetValue(slot, out var raw) || raw == null || raw.Length == 0)
-            {
-                message = "Không tìm thấy vật phẩm.";
-                return false;
-            }
-
-            var def = ItemDatabase.GetItemDefinition(raw);
-            if (def == null)
-            {
-                message = "Dữ liệu vật phẩm không hợp lệ.";
-                return false;
-            }
-
-            var details = ItemDatabase.ParseItemDetails(raw);
-            byte currentDur = ItemDatabase.GetItemDurability(raw);
-            var item = new InventoryItem(def, Microsoft.Xna.Framework.Point.Zero, raw, currentDur, details.Level);
-            if (!IsRepairable(item))
-            {
-                message = "Vật phẩm này không thể sửa.";
-                return false;
-            }
-
-            int maxDur = ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
-            if (currentDur >= maxDur)
-            {
-                message = "Độ bền đã đầy.";
-                return false;
-            }
-
-            // Note: npcDiscount=false already includes the 2.5x self-repair multiplier.
-            cost = Math.Max(1, CalculateRepairPrice(item, npcDiscount: !isSelfRepair));
-            if (state.InventoryZen < (uint)cost)
-            {
-                message = $"Không đủ Zen (cần {cost:N0} Zen).";
-                return false;
-            }
-
-            var repairedRaw = (byte[])raw.Clone();
-            if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
-            {
-                message = "Không thể cập nhật độ bền vật phẩm.";
-                return false;
-            }
-
-            state.UpdateInventoryZen(state.InventoryZen - (uint)cost);
-            state.AddOrUpdateInventoryItem(slot, repairedRaw);
-            message = $"Đã sửa {def.Name} ({maxDur}/{maxDur}, -{cost:N0} Zen).";
-            return true;
-        }
-
-        /// <summary>
-        /// Repairs all damaged repairable equipped and bag items in offline mode.
-        /// Stops if Zen runs out, returning total Zen spent and count of repaired items.
-        /// </summary>
-        public static bool TryRepairAllItemsOffline(
-            Core.Client.CharacterState state,
-            bool npcDiscount,
-            out int totalCost,
-            out int repairedCount,
-            out string message)
-        {
-            totalCost = 0;
-            repairedCount = 0;
-            message = string.Empty;
-
-            if (state == null)
-            {
-                message = "Không tìm thấy dữ liệu nhân vật.";
-                return false;
-            }
-
-            var items = state.GetInventoryItems();
-            int skippedDueToZen = 0;
-
-            foreach (var kvp in items)
-            {
-                var raw = kvp.Value;
-                if (raw == null || raw.Length == 0)
-                    continue;
-
-                var def = ItemDatabase.GetItemDefinition(raw);
-                if (def == null)
-                    continue;
-
-                var details = ItemDatabase.ParseItemDetails(raw);
-                byte currentDur = ItemDatabase.GetItemDurability(raw);
-                var item = new InventoryItem(def, Microsoft.Xna.Framework.Point.Zero, raw, currentDur, details.Level);
-                if (!IsRepairable(item))
-                    continue;
-
-                int maxDur = ItemUiHelper.CalculateMaxDurability(def, details, def.Group == 5);
-                if (currentDur >= maxDur)
-                    continue;
-
-                int itemCost = Math.Max(1, CalculateRepairPrice(item, npcDiscount));
-                if (state.InventoryZen < (uint)itemCost)
-                {
-                    skippedDueToZen++;
-                    continue;
-                }
-
-                var repairedRaw = (byte[])raw.Clone();
-                if (!ItemDatabase.TrySetItemDurability(repairedRaw, (byte)Math.Clamp(maxDur, 0, 255)))
-                    continue;
-
-                state.UpdateInventoryZen(state.InventoryZen - (uint)itemCost);
-                state.AddOrUpdateInventoryItem(kvp.Key, repairedRaw);
-                totalCost += itemCost;
-                repairedCount++;
-            }
-
-            if (repairedCount == 0 && skippedDueToZen > 0)
-            {
-                message = "Không đủ Zen để sửa trang bị.";
-                return false;
-            }
-
-            if (repairedCount == 0)
-            {
-                message = "Không có trang bị nào cần sửa.";
-                return false;
-            }
-
-            message = skippedDueToZen > 0
-                ? $"Đã sửa {repairedCount} món (-{totalCost:N0} Zen), còn {skippedDueToZen} món thiếu Zen."
-                : $"Đã sửa tất cả {repairedCount} món (-{totalCost:N0} Zen).";
-            return true;
-        }
+        /// <summary>Legacy approximation kept for reference; the excellent flags now come from the parsed item data.</summary>
+        [Obsolete("Use CalculateBuyPrice / CalculateSellPrice (faithful ItemValue port).")]
+        public static long CalculateLegacyPrice(InventoryItem item, PriceMode mode) => item == null ? 0 : CalculatePrice(item, mode);
 
         /// <summary>
         /// Checks if an item can be repaired based on Season 6 repair ban list from ZzzInventory.cpp RepairAllGold()
@@ -191,44 +55,9 @@ namespace Client.Main.Core.Utilities
         public static bool IsRepairable(InventoryItem item)
         {
             if (item == null) return false;
-
-            var def = item.Definition;
-            if (def == null) return false;
-
-            bool isStaff = def.Group == 5;
-
-            // Items with no durability cannot be repaired
-            // Staffs use MagicDurability, other items use BaseDurability
-            int maxDur = isStaff ? def.MagicDurability : def.BaseDurability;
-            if (maxDur == 0) return false;
-
-            byte group = (byte)def.Group;
-            short id = (short)def.Id;
-
-            // Group 13 (Helpers/Pets/Misc) - most banned except Dark Horse/Raven
-            if (group == 13)
-            {
-                // Dark Horse (4), Dark Raven (5), Horn of Fenrir (37) can be repaired
-                if (id == 4 || id == 5) return true;
-                // Everything else in group 13 is banned
-                return false;
-            }
-
-            // Group 14 (Potions/Scrolls) - all banned
-            if (group == 14) return false;
-
-            // Bolts and Arrows
-            if (group == 4 && (id == 7 || id == 15)) return false;
-
-            // Orbs (group 12, id 7-11 roughly, need exact mapping)
-            // Simplified: ban group 12 id 7-20 (orbs and some other banned items)
-            if (group == 12 && id >= 7 && id <= 20) return false;
-
-            // Wings 130-135 (season items)
-            if (group == 12 && id >= 130 && id <= 135) return false;
-
-            // If not in banned list, item can be repaired
-            return true;
+            var source = ItemTooltip.SourceItemTooltip.CreateSourceItem(item);
+            if (source == null || ItemTooltip.SourceItemTooltip.IsRepairBan(source)) return false; // IsRepairBan (ZzzInventory.cpp:7879)
+            return ItemTooltip.SourceItemAttributes.CalcMaxDurability(source, source.Attribute, source.Level) > 0;
         }
 
         /// <summary>
@@ -302,7 +131,8 @@ namespace Client.Main.Core.Utilities
             short id = (short)def.Id;
             int level = details.Level;
 
-            // Count excellent options (each bit in ExcellentFlags & 0x3F)
+            // Count excellent options (each bit in excByte & 0x3F)
+            // Excellent flags from the parsed item data (works for the extended OpenMU format too).
             int excellentCount = CountBits((byte)(details.ExcellentFlags & 0x3F));
 
             long gold;

@@ -9,7 +9,7 @@ namespace Client.Main.Core.Client
     public static class MuHelperState
     {
         // The server only sends 0xAE when the character has saved data, so a stored blob is only valid for its owner.
-        private static OpenMuHelperConfig _config;
+        private static MuHelperConfig _config;
         private static string _owner;
 
         public static bool IsRunning { get; private set; }
@@ -21,10 +21,10 @@ namespace Client.Main.Core.Client
         /// <summary>Raised after a configuration or status update.</summary>
         public static event Action Changed;
 
-        public static OpenMuHelperConfig GetConfig(string characterName)
-            => _config != null && _owner == characterName ? _config : new OpenMuHelperConfig();
+        public static MuHelperConfig GetConfig(string characterName)
+            => _config != null && _owner == characterName ? _config : new MuHelperConfig();
 
-        public static void SetConfig(string characterName, OpenMuHelperConfig config)
+        public static void SetConfig(string characterName, MuHelperConfig config)
         {
             _owner = characterName;
             _config = config;

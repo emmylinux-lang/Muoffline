@@ -116,8 +116,7 @@ namespace Client.Main.Objects.Effects
             if (Caster is not PlayerObject player)
                 return false;
 
-            if (player.Vehicle is { } horse && !horse.Hidden &&
-                horse.CurrentAction == (horse.Model?.Actions?.Length > 6 ? 6 : 3))
+            if (player.Vehicle is { } horse && !horse.Hidden && horse.CurrentAction == horse.DarkHorseSkillAction)
             {
                 frame = (float)horse.AnimationFramePosition;
                 return true;

@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using Client.Main.Content;
 using Client.Main.Graphics;
+using Microsoft.Extensions.Logging;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
@@ -11,61 +13,79 @@ namespace Client.Main.Controllers
         private GraphicsDevice _graphicsDevice;
         private ContentManager _contentManager;
 
-        private Texture2D _pixelTexture;
-
         public static GraphicsManager Instance { get; private set; } = new GraphicsManager();
 
         public GraphicsDevice GraphicsDevice => _graphicsDevice;
 
         public bool IsFXAAEnabled { get; set; } = false;
-        public bool IsAlphaRGBEnabled { get; set; } = !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid();
+        public bool IsAlphaRGBEnabled { get; set; } = false;
 
         public SpriteBatch Sprite { get; private set; }
         public SpriteFont Font { get; private set; }
-        public RenderTarget2D EffectRenderTarget { get; private set; }
+        public SpriteFont SmallFont { get; private set; }
         public Texture2D Pixel { get; private set; }
         public Texture2D BlackPixel { get; private set; }
-        public Texture2D ItemChrome01Texture { get; private set; }
         public Texture2D ItemChrome02Texture { get; private set; }
         public Texture2D ItemShiny01Texture { get; private set; }
-        public bool HasItemChromeTextures =>
-            ItemChrome01Texture != null &&
+        public Texture2D ItemChrome01Texture { get; private set; }
+        public bool HasItemUpgradeTextures =>
             ItemChrome02Texture != null &&
-            ItemShiny01Texture != null;
+            ItemShiny01Texture != null &&
+            ItemChrome01Texture != null;
         public AlphaTestEffect AlphaTestEffectUI { get; private set; }
         public AlphaTestEffect AlphaTestEffect3D { get; private set; }
         public BasicEffect BasicEffect3D { get; private set; }
         public BasicEffect BoundingBoxEffect3D { get; private set; }
         public Effect AlphaRGBEffect { get; set; }
+        /// <summary>Liquid orb of the Modern HUD (HudOrb.fx); null where the effect could not be loaded.</summary>
+        public Effect HudOrbEffect { get; private set; }
+        public Effect SceneBloomEffect { get; private set; }
+        public Effect SceneWaterEffect { get; private set; }
+        private Texture2D _worldNoise;
+        /// <summary>Terrain grass with the ground shadow mask (GrassShadow.fx); null where it could not be loaded.</summary>
+        public Effect GrassShadowEffect { get; private set; }
         public Effect FXAAEffect { get; private set; }
         public Effect GammaCorrectionEffect { get; private set; }
 
         public RenderTarget2D MainRenderTarget { get; private set; }
+        public RenderTarget2D RecoveryRenderTarget { get; private set; }
+        public bool HasRecoveryFrame { get; private set; }
         public RenderTarget2D TempTarget1 { get; private set; }
         public RenderTarget2D TempTarget2 { get; private set; }
+        private SurfaceFormat _mainRenderTargetFormat;
+        private int _mainRenderTargetSampleCount = -1;
 
         public Effect ShadowEffect { get; private set; }
         public Effect ItemMaterialEffect { get; private set; }
         public Effect MonsterMaterialEffect { get; private set; }
         public Effect DynamicLightingEffect { get; private set; }
-        public Effect SceneBloomEffect { get; private set; }
-        public Effect HudOrbEffect { get; private set; }
-        public Effect GrassShadowEffect { get; private set; }
-        public Effect SceneWaterEffect { get; private set; }
         public ShadowMapRenderer ShadowMapRenderer { get; private set; }
-        private Texture2D _worldNoise;
-        private float _itemTime = float.NaN;
-        private bool _itemChromeTexturesRequested;
         
+        private static readonly SamplerState HighQualityClampSampler = new()
+        {
+            Filter = TextureFilter.Anisotropic,
+            AddressU = TextureAddressMode.Clamp,
+            AddressV = TextureAddressMode.Clamp,
+            AddressW = TextureAddressMode.Clamp,
+            MaxAnisotropy = 8
+        };
+
+        private static readonly SamplerState HighQualityWrapSampler = new()
+        {
+            Filter = TextureFilter.Anisotropic,
+            AddressU = TextureAddressMode.Wrap,
+            AddressV = TextureAddressMode.Wrap,
+            AddressW = TextureAddressMode.Wrap,
+            MaxAnisotropy = 8
+        };
+
         // RasterizerState cache to avoid per-mesh allocations
         private static readonly Dictionary<(float bias, CullMode cull), RasterizerState> _rasterizerCache = new();
         
         // Cached DepthStencilState for highlight rendering to avoid allocations
-        public static readonly DepthStencilState ReadOnlyDepth = new DepthStencilState
-        {
-            DepthBufferEnable = true,
-            DepthBufferWriteEnable = false
-        };
+        // Same state as DepthStencilState.DepthRead (depth test, no writes). Sharing the instance lets the device
+        // skip the switch between blend meshes and the depth-read passes and batches that use the built-in one.
+        public static readonly DepthStencilState ReadOnlyDepth = DepthStencilState.DepthRead;
 
         public void Init(GraphicsDevice graphicsDevice, ContentManager content)
         {
@@ -81,22 +101,29 @@ namespace Client.Main.Controllers
             Pixel.SetData(new[] { Color.White });
 
             BlackPixel = new Texture2D(_graphicsDevice, 1, 1);
-            BlackPixel.SetData(new[] { Color.Black });
+            BlackPixel.SetData(new[] { Color.Transparent });
 
-            InitializeRenderTargets();
+            InitializeItemUpgradeTextures();
+
+            // Full-screen render targets are allocated lazily only when resolution
+            // scaling, MSAA or post-processing actually needs them.
 
             AlphaRGBEffect = LoadEffect("AlphaRGB");
             FXAAEffect = LoadEffect("FXAA");
             ShadowEffect = LoadEffect("Shadow");
             GammaCorrectionEffect = LoadEffect("GammaCorrection");
+            HudOrbEffect = LoadEffect("HudOrb");
+            SceneBloomEffect = LoadEffect("SceneBloom");
+            SceneWaterEffect = LoadEffect("SceneWater");
+            GrassShadowEffect = LoadEffect("GrassShadow");
+            _itemTime = _monsterTime = float.NaN;
             ItemMaterialEffect = LoadEffect("ItemMaterial");
+            ItemMaterialEffect?.Parameters["GlowColor"]?.SetValue(new Vector3(0.6f, 0.5f, 0.0f));
             MonsterMaterialEffect = LoadEffect("MonsterMaterial");
             DynamicLightingEffect = LoadEffect("DynamicLighting");
             BindWorldNoise(DynamicLightingEffect);
-            SceneBloomEffect = LoadEffect("SceneBloom");
-            HudOrbEffect = LoadEffect("HudOrb");
-            GrassShadowEffect = LoadEffect("GrassShadow");
-            SceneWaterEffect = LoadEffect("SceneWater");
+            BindWorldNoise(SceneWaterEffect);
+            DynamicLightingEffect?.Parameters["MaterialTint"]?.SetValue(Vector3.One);
             ShadowMapRenderer = new ShadowMapRenderer(_graphicsDevice);
 
             InitializeFXAAEffect();
@@ -135,22 +162,21 @@ namespace Client.Main.Controllers
 
             Sprite = new SpriteBatch(_graphicsDevice);
             Font = _contentManager.Load<SpriteFont>(Constants.FONT_NAME);
-            if (string.Equals(Constants.FONT_NAME, "Arial", StringComparison.OrdinalIgnoreCase))
-            {
-                try { SmallFont = _contentManager.Load<SpriteFont>("ArialSmall"); } catch { SmallFont = null; }
-                LoadUiFonts();
-            }
-            MuGame.DiagnosticLog?.Invoke($"GraphicsManager.Init complete: Font='{Constants.FONT_NAME}' loaded={(Font != null)}, AlphaRGB={(AlphaRGBEffect != null)}, FXAA={(FXAAEffect != null)}, DynamicLighting={(DynamicLightingEffect != null)}, MainRT={MainRenderTarget?.Width}x{MainRenderTarget?.Height}");
+            SmallFont = string.Equals(Constants.FONT_NAME, "Arial", StringComparison.OrdinalIgnoreCase)
+                ? _contentManager.Load<SpriteFont>("ArialSmall")
+                : null;
+            LoadUiFonts();
         }
 
+        // UI fonts rasterised at several pixel sizes (ArialUi*.spritefont): text is drawn from the one closest to its
+        // size on screen, so glyphs are scaled by almost 1 instead of shrinking or stretching one bitmap.
         private static readonly int[] UiFontSizes = { 9, 10, 11, 13, 15, 17, 19, 22, 26, 30, 35, 42 };
         private SpriteFont[] _uiFonts;
-        public SpriteFont SmallFont { get; private set; }
-        internal IReadOnlyDictionary<string, string> EffectLoadErrors => _effectLoadErrors;
-        private readonly Dictionary<string, string> _effectLoadErrors = new();
 
         private void LoadUiFonts()
         {
+            if (!string.Equals(Constants.FONT_NAME, "Arial", StringComparison.OrdinalIgnoreCase))
+                return;
             try
             {
                 var fonts = new SpriteFont[UiFontSizes.Length];
@@ -158,22 +184,26 @@ namespace Client.Main.Controllers
                     fonts[i] = _contentManager.Load<SpriteFont>("ArialUi" + UiFontSizes[i]);
                 _uiFonts = fonts;
             }
-            catch
+            catch (Exception ex)
             {
-                // On iOS PrebuiltContent currently bundles Arial.xnb only; fall back gracefully.
+                MuGame.AppLoggerFactory?.CreateLogger<GraphicsManager>().LogWarning(ex, "UI font sizes unavailable; using the base font.");
                 _uiFonts = null;
             }
         }
 
+        /// <summary>
+        /// Font for text of <paramref name="desiredSize"/> (virtual UI units) and the scale to draw it with. The font is
+        /// the rasterised size nearest to the text's size in screen pixels (the UI transform scales virtual units).
+        /// </summary>
         public static SpriteFont GetUiFont(float desiredSize, out float scale)
         {
             const float smallFontSize = 14f;
-            var manager = Instance;
+            GraphicsManager manager = Instance;
+
             if (manager?._uiFonts != null)
             {
-                float uiScale = MathF.Max(0.01f, UiScaler.Scale);
-                SpriteFont font = GetScreenFont(desiredSize * uiScale, out float pixelScale);
-                scale = pixelScale / uiScale;
+                SpriteFont font = GetScreenFont(desiredSize * MathF.Max(0.01f, UiScaler.Scale), out float pixelScale);
+                scale = pixelScale / MathF.Max(0.01f, UiScaler.Scale);
                 return font;
             }
 
@@ -187,24 +217,108 @@ namespace Client.Main.Controllers
             return manager?.Font;
         }
 
-        public static SpriteFont GetScreenFont(float pixelSize, out float scale)
+        /// <summary>
+        /// Font for text <paramref name="pixels"/> high on screen, drawn without a UI transform (world nameplates,
+        /// labels over characters), and the scale to draw it with.
+        /// </summary>
+        public static SpriteFont GetScreenFont(float pixels, out float scale)
         {
-            var manager = Instance;
-            if (manager?._uiFonts != null)
+            GraphicsManager manager = Instance;
+            if (manager?._uiFonts is { } fonts)
             {
                 int best = 0;
-                float bestDiff = MathF.Abs(pixelSize - UiFontSizes[0]);
-                for (int i = 1; i < UiFontSizes.Length; i++)
+                float bestError = float.MaxValue;
+                for (int i = 0; i < UiFontSizes.Length; i++)
                 {
-                    float diff = MathF.Abs(pixelSize - UiFontSizes[i]);
-                    if (diff < bestDiff) { bestDiff = diff; best = i; }
+                    // Prefer shrinking slightly over enlarging (enlarged glyphs go soft).
+                    float ratio = pixels / UiFontSizes[i];
+                    float error = ratio > 1f ? (ratio - 1f) * 1.6f : 1f - ratio;
+                    if (error < bestError)
+                    {
+                        bestError = error;
+                        best = i;
+                    }
                 }
-                scale = pixelSize / UiFontSizes[best];
-                return manager._uiFonts[best];
+                scale = pixels / UiFontSizes[best];
+                return fonts[best];
             }
 
-            scale = pixelSize / Constants.BASE_FONT_SIZE;
+            scale = pixels / Constants.BASE_FONT_SIZE;
             return manager?.Font;
+        }
+
+        private void BindWorldNoise(Effect effect)
+        {
+            var parameter = effect?.Parameters["WorldNoiseTexture"] ?? effect?.Parameters["WorldNoiseSampler"];
+            if (parameter == null)
+                return;
+
+            if (_worldNoise == null || _worldNoise.IsDisposed || _worldNoise.GraphicsDevice != _graphicsDevice)
+            {
+                _worldNoise?.Dispose();
+                // Covers the entire terrain at the highest frequency (0.011 * 25600 + 7.3).
+                // Pack the fractional hash into RG to retain precision under bilinear filtering.
+                const int size = 512;
+                var data = new Color[size * size];
+                for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float hash = MathF.Sin(x * 127.1f + y * 311.7f) * 43758.5453f;
+                    int packed = (int)MathF.Round((hash - MathF.Floor(hash)) * 65025f);
+                    data[y * size + x] = new Color(packed / 255, packed % 255, 0, 255);
+                }
+                _worldNoise = new Texture2D(_graphicsDevice, size, size);
+                _worldNoise.SetData(data);
+            }
+
+            parameter.SetValue(_worldNoise);
+        }
+
+        // Previews and instanced batches share the world effects. Only update when the
+        // animation timestamp changes, including when a preview supplies its own time.
+        private float _itemTime = float.NaN;
+        private float _monsterTime = float.NaN;
+
+        internal void SetItemAnimation(float time)
+        {
+            if (_itemTime == time)
+                return;
+
+            var parameters = ItemMaterialEffect.Parameters;
+            parameters["Time"]?.SetValue(time); // Android and prebuilt effects
+            if (parameters["ItemMotion"] is { } motion)
+            {
+                float wave = time * 0.1f;
+                float wave2 = time * 0.2f;
+                float sin2 = MathF.Sin(time * 2f);
+                motion.SetValue(new Vector4(wave - MathF.Floor(wave), (wave2 - MathF.Floor(wave2)) * 1.2f - 0.4f,
+                                            MathF.Cos(time), sin2));
+                parameters["ItemPulse"].SetValue(new Vector3(
+                    MathF.Sin(time * 4f) * 0.15f + 0.6f, sin2 * 0.5f + 0.5f, MathF.Max(0f, MathF.Sin(time) * 0.5f + 0.4f)));
+            }
+            _itemTime = time;
+        }
+
+        internal void SetMonsterAnimation(float time)
+        {
+            if (_monsterTime == time)
+                return;
+
+            var parameters = MonsterMaterialEffect.Parameters;
+            parameters["Time"]?.SetValue(time);
+            if (parameters["GlowMotion"] is { } motion)
+            {
+                float sin4 = MathF.Sin(time * 4f);
+                motion.SetValue(new Vector3((1f + MathF.Sin(time * 1.5f)) * 0.03f + 0.97f, time * 20f,
+                                            (1f + sin4) * 0.1f + 0.8f));
+                parameters["GhostOffsets12"].SetValue(new Vector4(
+                    sin4 * 0.035f, MathF.Cos(time * 3.5f) * 0.035f,
+                    MathF.Sin(time * 5.5f + 2.1f) * 0.025f, MathF.Cos(time * 4.8f + 1.8f) * 0.025f));
+                parameters["GhostOffsets34"].SetValue(new Vector4(
+                    MathF.Sin(time * 6.2f + 4.2f) * 0.02f, MathF.Cos(time * 5.9f + 3.7f) * 0.02f,
+                    MathF.Sin(time * 3.3f + 1.1f) * 0.015f, MathF.Cos(time * 6.7f + 2.3f) * 0.015f));
+            }
+            _monsterTime = time;
         }
 
         private void InitializeFXAAEffect()
@@ -215,26 +329,19 @@ namespace Client.Main.Controllers
 
         public void UpdateRenderScale()
         {
-            if (_graphicsDevice == null)
-                return;
+            DisposeRenderTargets();
 
-            // Dispose old render targets
-            MainRenderTarget?.Dispose();
-            MainRenderTarget = null;
-            TempTarget1?.Dispose();
-            TempTarget2?.Dispose();
-            EffectRenderTarget?.Dispose();
-            EffectRenderTarget = null;
+            // Targets are recreated lazily on the next frame if required.
 
-            // Recreate with new scale
-            InitializeRenderTargets();
-
-            // Update UiScaler with new render scale
+            // Update UiScaler with new render scale (not yet when settings are restored before the device exists:
+            // the scale is picked up when the targets are first created).
             var settings = MuGame.AppSettings?.Graphics;
-            if (settings != null)
+            if (settings != null && _graphicsDevice != null)
             {
                 int actualWidth = Math.Max(1, _graphicsDevice.PresentationParameters.BackBufferWidth);
                 int actualHeight = Math.Max(1, _graphicsDevice.PresentationParameters.BackBufferHeight);
+                // Keep the current mode: Android configures Stretch at startup, and resetting it to the
+                // default Uniform here letterboxed the UI after every quality/scale change.
                 UiScaler.Configure(
                     actualWidth,
                     actualHeight,
@@ -251,9 +358,7 @@ namespace Client.Main.Controllers
         {
             if (Constants.HIGH_QUALITY_TEXTURES)
             {
-                return (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
-                    ? SamplerState.LinearClamp
-                    : SamplerState.AnisotropicClamp;
+                return HighQualityClampSampler;
             }
             return SamplerState.PointClamp;
         }
@@ -263,200 +368,187 @@ namespace Client.Main.Controllers
         /// </summary>
         public static SamplerState GetQualityLinearSamplerState()
         {
-            if (Constants.HIGH_QUALITY_TEXTURES && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+            if (Constants.HIGH_QUALITY_TEXTURES)
             {
-                return SamplerState.AnisotropicClamp;
+                return HighQualityClampSampler;
             }
             return SamplerState.LinearClamp;
         }
 
-        /// <summary>
-        /// Gets the appropriate wrap SamplerState for terrain and repeating world textures.
-        /// Uses LinearWrap on mobile (safe with POT mipmaps on GLES/Metal) and AnisotropicWrap on desktop.
-        /// </summary>
         public static SamplerState GetQualityLinearWrapSamplerState()
         {
-            if (Constants.HIGH_QUALITY_TEXTURES && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+            if (Constants.HIGH_QUALITY_TEXTURES)
             {
-                return SamplerState.AnisotropicWrap;
+                return HighQualityWrapSampler;
             }
             return SamplerState.LinearWrap;
         }
 
-        public int ActualMsaaSamples { get; private set; }
-
-        private void InitializeRenderTargets()
+        public void EnsureRenderTargets(bool requireTempTarget1, bool requireTempTarget2, bool requireRecoveryTarget = false,
+            bool worldGlowHandlesMsaa = false)
         {
             PresentationParameters pp = _graphicsDevice.PresentationParameters;
-
-            int backBufferWidth = Math.Max(1, _graphicsDevice.PresentationParameters.BackBufferWidth);
-            int backBufferHeight = Math.Max(1, _graphicsDevice.PresentationParameters.BackBufferHeight);
-
+            int backBufferWidth = Math.Max(1, pp.BackBufferWidth);
+            int backBufferHeight = Math.Max(1, pp.BackBufferHeight);
             int targetWidth = Math.Max(1, (int)MathF.Round(backBufferWidth * Constants.RENDER_SCALE));
             int targetHeight = Math.Max(1, (int)MathF.Round(backBufferHeight * Constants.RENDER_SCALE));
+            SurfaceFormat renderTargetFormat = Constants.MSAA_ENABLED ? SurfaceFormat.Color : pp.BackBufferFormat;
+            // World glow resolves its own geometry target before writing the colour image here.
+            bool glowCanRender = worldGlowHandlesMsaa && targetWidth >= SceneBloom.MinimumSceneDimension &&
+                                 targetHeight >= SceneBloom.MinimumSceneDimension;
+            int sampleCount = Constants.MSAA_ENABLED && !glowCanRender ? Constants.MSAA_SAMPLES : 0;
 
-            int requestedSamples = Constants.MSAA_ENABLED ? Math.Max(0, pp.MultiSampleCount) : 0;
-            SurfaceFormat renderTargetFormat = requestedSamples > 0 ? SurfaceFormat.Color : pp.BackBufferFormat;
-
-            if (requestedSamples > 0)
+            bool recreateMain = !IsTargetValid(MainRenderTarget, targetWidth, targetHeight) ||
+                                (requireRecoveryTarget && !IsTargetValid(RecoveryRenderTarget, targetWidth, targetHeight)) ||
+                                _mainRenderTargetFormat != renderTargetFormat ||
+                                _mainRenderTargetSampleCount != sampleCount;
+            if (recreateMain)
             {
-                try
+                DisposeRenderTargets();
+                MainRenderTarget = CreateSceneRenderTarget(
+                    targetWidth,
+                    targetHeight,
+                    renderTargetFormat,
+                    sampleCount);
+
+                if (requireRecoveryTarget)
                 {
-                    MainRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                        renderTargetFormat, DepthFormat.Depth24,
-                        requestedSamples,
-                        RenderTargetUsage.DiscardContents);
-
-                    EffectRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                        renderTargetFormat, DepthFormat.Depth24,
-                        requestedSamples,
-                        RenderTargetUsage.DiscardContents);
-
-                    ActualMsaaSamples = MainRenderTarget.MultiSampleCount;
-                    if (ActualMsaaSamples < 2)
-                    {
-                        MainRenderTarget.Dispose();
-                        EffectRenderTarget.Dispose();
-                        ActualMsaaSamples = 0;
-                    }
+                    RecoveryRenderTarget = CreateSceneRenderTarget(
+                        targetWidth,
+                        targetHeight,
+                        renderTargetFormat,
+                        sampleCount);
                 }
-                catch
-                {
-                    MainRenderTarget?.Dispose();
-                    EffectRenderTarget?.Dispose();
-                    MainRenderTarget = null;
-                    EffectRenderTarget = null;
-                    ActualMsaaSamples = 0;
-                }
+
+                InitializeSceneTarget(MainRenderTarget, targetWidth, targetHeight);
+                if (RecoveryRenderTarget != null)
+                    InitializeSceneTarget(RecoveryRenderTarget, targetWidth, targetHeight);
+
+                HasRecoveryFrame = false;
+                _mainRenderTargetFormat = renderTargetFormat;
+                _mainRenderTargetSampleCount = sampleCount;
             }
-            else
+
+            if (requireTempTarget1 && !IsTargetValid(TempTarget1, targetWidth, targetHeight))
             {
-                ActualMsaaSamples = 0;
+                TempTarget1?.Dispose();
+                TempTarget1 = new RenderTarget2D(
+                    _graphicsDevice, targetWidth, targetHeight, false, SurfaceFormat.Color, DepthFormat.None);
             }
 
-            if (MainRenderTarget == null || EffectRenderTarget == null)
+            if (requireTempTarget2 && !IsTargetValid(TempTarget2, targetWidth, targetHeight))
             {
-                Constants.MSAA_ENABLED = false;
-                MainRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                    pp.BackBufferFormat, DepthFormat.Depth24,
-                    0,
-                    RenderTargetUsage.DiscardContents);
-
-                EffectRenderTarget = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                    pp.BackBufferFormat, DepthFormat.Depth24,
-                    0,
-                    RenderTargetUsage.DiscardContents);
+                TempTarget2?.Dispose();
+                TempTarget2 = new RenderTarget2D(
+                    _graphicsDevice, targetWidth, targetHeight, false, SurfaceFormat.Color, DepthFormat.None);
             }
-
-            // Temp targets don't need MSAA
-            TempTarget1 = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                SurfaceFormat.Color, DepthFormat.None);
-            TempTarget2 = new RenderTarget2D(_graphicsDevice, targetWidth, targetHeight, false,
-                SurfaceFormat.Color, DepthFormat.None);
         }
 
-        private void BindWorldNoise(Effect effect)
+
+        private RenderTarget2D CreateSceneRenderTarget(
+            int width,
+            int height,
+            SurfaceFormat format,
+            int sampleCount)
         {
-            var parameter = effect?.Parameters["WorldNoiseTexture"] ?? effect?.Parameters["WorldNoiseSampler"];
-            if (parameter == null)
+            return new RenderTarget2D(
+                _graphicsDevice,
+                width,
+                height,
+                false,
+                format,
+                DepthFormat.Depth24,
+                sampleCount,
+                RenderTargetUsage.PreserveContents);
+        }
+
+        private void InitializeSceneTarget(RenderTarget2D target, int width, int height)
+        {
+            if (target == null)
                 return;
 
-            if (_worldNoise == null || _worldNoise.IsDisposed || _worldNoise.GraphicsDevice != _graphicsDevice)
-            {
-                _worldNoise?.Dispose();
-                const int size = 512;
-                var data = new Color[size * size];
-                for (int y = 0; y < size; y++)
-                {
-                    for (int x = 0; x < size; x++)
-                    {
-                        float hash = MathF.Sin(x * 127.1f + y * 311.7f) * 43758.5453f;
-                        int packed = (int)MathF.Round((hash - MathF.Floor(hash)) * 65025f);
-                        data[y * size + x] = new Color(packed / 255, packed % 255, 0, 255);
-                    }
-                }
-                _worldNoise = new Texture2D(_graphicsDevice, size, size, false, SurfaceFormat.Color);
-                _worldNoise.SetData(data);
-            }
-
-            parameter.SetValue(_worldNoise);
+            RenderTargetBinding[] previousTargets = _graphicsDevice.GetRenderTargets();
+            Viewport previousViewport = _graphicsDevice.Viewport;
+            _graphicsDevice.SetRenderTarget(target);
+            _graphicsDevice.Viewport = new Viewport(0, 0, width, height);
+            _graphicsDevice.Clear(new Color(12, 12, 20));
+            if (previousTargets == null || previousTargets.Length == 0)
+                _graphicsDevice.SetRenderTarget(null);
+            else
+                _graphicsDevice.SetRenderTargets(previousTargets);
+            _graphicsDevice.Viewport = previousViewport;
         }
+
+        public void CommitSceneFrame()
+        {
+            if (MainRenderTarget == null || RecoveryRenderTarget == null)
+                return;
+
+            RenderTarget2D completedFrame = MainRenderTarget;
+            MainRenderTarget = RecoveryRenderTarget;
+            RecoveryRenderTarget = completedFrame;
+            HasRecoveryFrame = true;
+        }
+
+        private static bool IsTargetValid(RenderTarget2D target, int width, int height)
+            => target != null && !target.IsDisposed && target.Width == width && target.Height == height;
+
+        private void DisposeRenderTargets()
+        {
+            MainRenderTarget?.Dispose();
+            RecoveryRenderTarget?.Dispose();
+            TempTarget1?.Dispose();
+            TempTarget2?.Dispose();
+            MainRenderTarget = null;
+            RecoveryRenderTarget = null;
+            HasRecoveryFrame = false;
+            TempTarget1 = null;
+            TempTarget2 = null;
+            _mainRenderTargetFormat = default;
+            _mainRenderTargetSampleCount = -1;
+        }
+
+        /// <summary>Effects that failed to load, with the error (also shown by the stress harness).</summary>
+        public Dictionary<string, string> EffectLoadErrors { get; } = new();
 
         private Effect LoadEffect(string effectName)
         {
             try
             {
+#if ANDROID
+                if (effectName is "DynamicLighting" or "ItemMaterial" or "MonsterMaterial")
+                    return AndroidEffectLoader.Load(_contentManager, effectName);
+#endif
                 return _contentManager.Load<Effect>(effectName);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                Console.WriteLine($"{effectName} could not be loaded!");
+                EffectLoadErrors[effectName] = ex.GetBaseException().Message;
+                MuGame.AppLoggerFactory?.CreateLogger<GraphicsManager>().LogWarning(
+                    ex, "Could not load effect {EffectName}", effectName);
                 return null;
             }
         }
 
-        public void EnsureItemChromeTextures()
+        private void InitializeItemUpgradeTextures()
         {
-            if (_itemChromeTexturesRequested || _graphicsDevice == null)
-                return;
-
-            _itemChromeTexturesRequested = true;
-            _ = LoadItemChromeTexturesAsync();
+            ItemChrome02Texture = LoadRuntimeTexture("Effect/Chrome02.jpg");
+            ItemShiny01Texture = LoadRuntimeTexture("Effect/Shiny01.jpg");
+            ItemChrome01Texture = LoadRuntimeTexture("Effect/Chrome01.jpg");
         }
 
-        private async Task LoadItemChromeTexturesAsync()
+        private static Texture2D LoadRuntimeTexture(string path)
         {
             try
             {
-                Task<Texture2D> c1 = LoadRuntimeTextureAsync("Effect/Chrome01.jpg");
-                Task<Texture2D> c2 = LoadRuntimeTextureAsync("Effect/Chrome02.jpg");
-                Task<Texture2D> s1 = LoadRuntimeTextureAsync("Effect/Shiny01.jpg");
-                await Task.WhenAll(c1, c2, s1).ConfigureAwait(false);
-                ItemChrome01Texture = c1.Result;
-                ItemChrome02Texture = c2.Result;
-                ItemShiny01Texture = s1.Result;
+                TextureLoader.Instance.Prepare(path).GetAwaiter().GetResult();
+                return TextureLoader.Instance.GetTexture2D(path);
             }
-            catch
+            catch (Exception ex)
             {
-                // Missing textures fall back to BlackPixel cleanly.
-            }
-        }
-
-        private static async Task<Texture2D> LoadRuntimeTextureAsync(string path)
-        {
-            try
-            {
-                return await TextureLoader.Instance.PrepareAndGetTexture(path).ConfigureAwait(false);
-            }
-            catch
-            {
+                Console.WriteLine($"Item material texture {path} could not be loaded: {ex.Message}");
                 return null;
             }
-        }
-
-        internal void SetItemAnimation(float time)
-        {
-            if (ItemMaterialEffect == null || _itemTime == time)
-                return;
-
-            var parameters = ItemMaterialEffect.Parameters;
-            parameters["Time"]?.SetValue(time);
-            if (parameters["ItemMotion"] is { } motion)
-            {
-                float wave = time * 0.1f;
-                float wave2 = time * 0.2f;
-                float sin2 = MathF.Sin(time * 2f);
-                motion.SetValue(new Vector4(
-                    wave - MathF.Floor(wave),
-                    (wave2 - MathF.Floor(wave2)) * 1.2f - 0.4f,
-                    MathF.Cos(time),
-                    sin2));
-                parameters["ItemPulse"]?.SetValue(new Vector3(
-                    MathF.Sin(time * 4f) * 0.15f + 0.6f,
-                    sin2 * 0.5f + 0.5f,
-                    MathF.Max(0f, MathF.Sin(time) * 0.5f + 0.4f)));
-            }
-            _itemTime = time;
         }
 
         public void SwapTargets(ref RenderTarget2D source, ref RenderTarget2D destination)
@@ -465,26 +557,12 @@ namespace Client.Main.Controllers
             destination = (destination == TempTarget1) ? TempTarget2 : TempTarget1;
         }
 
-        public Texture2D GetPixelTexture()
-        {
-            if (_pixelTexture == null)
-            {
-                _pixelTexture = new Texture2D(GraphicsDevice, 1, 1);
-                _pixelTexture.SetData(new[] { Color.White });
-            }
-
-            return _pixelTexture;
-        }
-
         public void Dispose()
         {
-            MainRenderTarget?.Dispose();
-            TempTarget1?.Dispose();
-            TempTarget2?.Dispose();
-            EffectRenderTarget?.Dispose();
+            Objects.ModelObject.DisposeEquipmentInstancing();
+            DisposeRenderTargets();
             Pixel?.Dispose();
             BlackPixel?.Dispose();
-            BlackPixel = null;
             _worldNoise?.Dispose();
             _worldNoise = null;
             ShadowMapRenderer?.Dispose();
@@ -493,10 +571,6 @@ namespace Client.Main.Controllers
             FXAAEffect?.Dispose();
             ShadowEffect?.Dispose();
             DynamicLightingEffect?.Dispose();
-            SceneBloomEffect?.Dispose();
-            GrassShadowEffect?.Dispose();
-            SceneWaterEffect?.Dispose();
-            GroundShadowMask.Dispose();
             ItemMaterialEffect?.Dispose();
             MonsterMaterialEffect?.Dispose();
             AlphaTestEffect3D?.Dispose();

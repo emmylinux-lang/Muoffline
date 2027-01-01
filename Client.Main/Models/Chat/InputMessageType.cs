@@ -6,8 +6,6 @@ namespace Client.Main.Models
         Chat,
         Party,
         Guild,
-        Gens,
-        Union,
-        GlobalPost
+        Gens
     }
 }

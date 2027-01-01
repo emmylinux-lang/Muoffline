@@ -1,4 +1,4 @@
-using Client.Main.Controllers;
+﻿using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Models;
 using Client.Main.Objects;
@@ -19,10 +19,16 @@ namespace Client.Main.Controls
     {
         // --- Fields ---
 
+        // The 0x9B owner can enter scope after the packet. Never carry the ID to the next map.
+        internal (ushort Id, byte Weapon)? BloodCastleCarrier { get; set; }
+
         private CursorObject _cursor;
         private float _cursorNextMoveTime;
         private int _previousScrollValue;
         private float _targetCameraDistance;
+        private int _lastMoveTargetX = -1;
+        private int _lastMoveTargetY = -1;
+        private float _cursorIntegrityCheckTimeMs;
 
         // --- Mouse tile caching for performance ---
         private Vector2 _lastMouseInBackBuffer = new Vector2(-1, -1);
@@ -76,7 +82,8 @@ namespace Client.Main.Controls
 
         public override async Task Load()
         {
-            Objects.Add(_cursor = new CursorObject());
+            EnsureSingleCursorObject();
+            _cursorIntegrityCheckTimeMs = 0f;
             await base.Load();
         }
 
@@ -85,8 +92,14 @@ namespace Client.Main.Controls
             if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
-            if (World?.Terrain != null && Walker != null)
-                HeroTile = World.Terrain.GetHeroTile(Walker.Position.X, Walker.Position.Y);
+            _cursorIntegrityCheckTimeMs -= (float)time.ElapsedGameTime.TotalMilliseconds;
+            if (_cursorIntegrityCheckTimeMs <= 0f)
+            {
+                EnsureSingleCursorObject();
+                _cursorIntegrityCheckTimeMs = 1000f;
+            }
+
+            HeroTile = World.Terrain.GetHeroTile(Walker.Position.X, Walker.Position.Y);
 
             // some UI overlay has the mouse, skip click-to-move this frame.
             if (Scene != null && Scene.MouseHoverControl != null && Scene.MouseHoverControl != Scene.World)
@@ -100,24 +113,21 @@ namespace Client.Main.Controls
 
             CalculateMouseTilePos();
 
-            MonsterObject hoveredMonster = Scene.MouseHoverObject as MonsterObject;
-
             // Handle click‐to‐move with a simple cooldown
-            bool blockedByUiGuard = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed ||
-                                    Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
-            bool blockedByJoystick = Scene is Client.Main.Scenes.GameScene gameScene &&
-                                     gameScene.ShouldBlockWorldTouchForJoystick(
-                                         new Vector2(MuGame.Instance.Mouse.X, MuGame.Instance.Mouse.Y));
-            if (!blockedByUiGuard &&
-                Configuration.GameSettingsStore.Current.TapToMove &&
-                !Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
-                !blockedByJoystick &&
+            if (!Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
                 (Scene.MouseControl == this || Scene.MouseControl == World) && // ensure this world or its base is the target
                 MuGame.Instance.Mouse.LeftButton == ButtonState.Pressed &&
                 _cursorNextMoveTime <= 0f)
             {
+                MonsterObject hoveredMonster = Walker is PlayerObject && !WorldHoverSystem.IsAltPressed()
+                    ? WorldHoverSystem.FindBestLiveMonster(
+                        VisibleObjects,
+                        MuGame.Instance.MouseRay,
+                        this)
+                    : null;
+
                 // If an NPC is under the cursor, consume click and don't trigger move
-                if (Scene.MouseHoverObject is NPCObject)
+                if (Scene.MouseHoverObject is NPCObject && hoveredMonster == null)
                 {
                     if (Scene is Client.Main.Scenes.BaseScene bs)
                         bs.SetMouseInputConsumed();
@@ -144,6 +154,12 @@ namespace Client.Main.Controls
                 _cursorNextMoveTime = 250f;
                 var newTile = new Vector2(MouseTileX, MouseTileY);
 
+                // Prevent duplicate move marker placement while the mouse is held on the same tile.
+                int targetX = (int)newTile.X;
+                int targetY = (int)newTile.Y;
+                if (targetX == _lastMoveTargetX && targetY == _lastMoveTargetY)
+                    return;
+
                 if (!IsWalkable(newTile))
                     return;
 
@@ -156,10 +172,21 @@ namespace Client.Main.Controls
                 float height = Terrain.RequestTerrainHeight(worldX, worldY) + ExtraHeight;
                 _cursor.Position = new Vector3(worldX, worldY, height) + new Vector3(50f, 40f, 0);
                 Walker.MoveTo(newTile);
+                _lastMoveTargetX = targetX;
+                _lastMoveTargetY = targetY;
+
+                if (Scene is Client.Main.Scenes.BaseScene baseScene)
+                    baseScene.SetMouseInputConsumed();
             }
             else if (_cursorNextMoveTime > 0f)
             {
                 _cursorNextMoveTime -= (float)time.ElapsedGameTime.TotalMilliseconds;
+            }
+
+            if (MuGame.Instance.Mouse.LeftButton == ButtonState.Released)
+            {
+                _lastMoveTargetX = -1;
+                _lastMoveTargetY = -1;
             }
 
             var mouseState = MuGame.Instance.Mouse;
@@ -176,6 +203,41 @@ namespace Client.Main.Controls
             _previousScrollValue = currentScroll;
 
             base.Update(time);
+        }
+
+        private void EnsureSingleCursorObject()
+        {
+            CursorObject primaryCursor = null;
+            var objects = Objects.GetSnapshotArray();
+
+            for (int i = objects.Length - 1; i >= 0; i--)
+            {
+                if (objects[i] is not CursorObject cursorObj)
+                    continue;
+
+                if (primaryCursor == null)
+                {
+                    primaryCursor = cursorObj;
+                    continue;
+                }
+
+                Objects.Remove(cursorObj);
+                if (cursorObj.Status != GameControlStatus.Disposed)
+                    cursorObj.Dispose();
+            }
+
+            if (primaryCursor == null)
+            {
+                if (_cursor == null || _cursor.Status == GameControlStatus.Disposed)
+                    _cursor = new CursorObject();
+
+                if (!Objects.Contains(_cursor))
+                    Objects.Add(_cursor);
+
+                primaryCursor = _cursor;
+            }
+
+            _cursor = primaryCursor;
         }
 
         // --- Helper Methods ---
@@ -293,8 +355,6 @@ namespace Client.Main.Controls
             }
         }
 
-        public bool AudioSuppressed { get; set; }
-
         /// <summary>
         /// Returns the first <see cref="MonsterObject"/> occupying the given tile, or <c>null</c>.
         /// </summary>
@@ -305,6 +365,7 @@ namespace Client.Main.Controls
             {
                 var m = monsters[i];
                 if (m != null &&
+                    !m.IsDead && !m.IsSummoned &&
                     m.Location.X == tileX &&
                     m.Location.Y == tileY)
                 {

@@ -1,4 +1,4 @@
-using Client.Main.Content;
+﻿using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Helpers;
 using Client.Main.Models;
@@ -9,7 +9,6 @@ using System;
 using System.Text;
 using System.Threading.Tasks;
 using System.Collections.Generic;
-using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Controls.UI
@@ -20,141 +19,9 @@ namespace Client.Main.Controls.UI
         NineSlice
     }
 
-    public readonly struct MobileKeyboardRequest
-    {
-        public string Title { get; }
-        public string Placeholder { get; }
-        public string DefaultText { get; }
-        public bool IsPassword { get; }
-        public bool SubmitOnConfirm { get; }
-        public int MaxLength { get; }
-
-        public MobileKeyboardRequest(
-            string title,
-            string placeholder,
-            string defaultText,
-            bool isPassword,
-            bool submitOnConfirm = false,
-            int maxLength = 0)
-        {
-            Title = title ?? string.Empty;
-            Placeholder = placeholder ?? string.Empty;
-            DefaultText = defaultText ?? string.Empty;
-            IsPassword = isPassword;
-            SubmitOnConfirm = submitOnConfirm;
-            MaxLength = maxLength;
-        }
-    }
-
     public class TextFieldControl : UIControl, IUiTexturePreloadable
     {
-        public int CaretIndex { get; set; }
-        public bool EnableCaretNavigation { get; set; }
-        public void InsertAtCaret(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return;
-            string current = Value ?? string.Empty;
-            int idx = Math.Clamp(CaretIndex, 0, current.Length);
-            Value = current.Insert(idx, text);
-            CaretIndex = idx + text.Length;
-        }
         public static Type ControlType = typeof(TextFieldControl);
-
-        private static int _isMobileKeyboardOpen;
-        private static bool _suppressTouchUntilRelease;
-
-        /// <summary>
-        /// Platform-specific handler invoked on iOS/Android to show a native text input prompt.
-        /// Returns the entered text on OK/Send, or null on Cancel.
-        /// </summary>
-        public static Func<MobileKeyboardRequest, Task<string>> PlatformKeyboardHandler { get; set; }
-
-        /// <summary>
-        /// True while a native mobile keyboard prompt is currently open.
-        /// </summary>
-        public static bool IsMobileKeyboardOpen => Volatile.Read(ref _isMobileKeyboardOpen) != 0;
-
-        /// <summary>
-        /// True while a mobile keyboard is open or until the closing touch/pointer is released.
-        /// </summary>
-        public static bool ShouldBlockGameTouch => IsMobileKeyboardOpen || Volatile.Read(ref _suppressTouchUntilRelease);
-
-        public static void UpdateMobileTouchGuard(bool anyPointerDown)
-        {
-            if (!IsMobileKeyboardOpen && Volatile.Read(ref _suppressTouchUntilRelease) && !anyPointerDown)
-            {
-                Volatile.Write(ref _suppressTouchUntilRelease, false);
-            }
-        }
-
-        /// <summary>
-        /// Marks an external native mobile overlay (such as the full iOS chat panel) as active or closed
-        /// so game world and HUD touches remain blocked without leaking through.
-        /// </summary>
-        public static void SetExternalMobileKeyboardOpen(bool open)
-        {
-            if (open)
-            {
-                Volatile.Write(ref _suppressTouchUntilRelease, true);
-                Volatile.Write(ref _isMobileKeyboardOpen, 1);
-            }
-            else
-            {
-                Volatile.Write(ref _suppressTouchUntilRelease, true);
-                Volatile.Write(ref _isMobileKeyboardOpen, 0);
-            }
-        }
-
-        public static async Task<string> ShowMobileKeyboardAsync(MobileKeyboardRequest request)
-        {
-            bool isIos = OperatingSystem.IsIOS();
-            bool isAndroid = OperatingSystem.IsAndroid();
-            var handler = PlatformKeyboardHandler;
-
-            MuGame.DiagnosticLog?.Invoke(
-                $"[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: " +
-                $"isIOS={isIos}, isAndroid={isAndroid}, handlerSet={handler != null}, " +
-                $"handler={handler?.Method.DeclaringType?.FullName}.{handler?.Method.Name}, " +
-                $"isKbOpen={IsMobileKeyboardOpen}, title='{request.Title}'");
-
-            if (!isIos && !isAndroid)
-                return null;
-
-            if (handler == null)
-            {
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: ABORT handler is null.");
-                return null;
-            }
-
-            if (Interlocked.CompareExchange(ref _isMobileKeyboardOpen, 1, 0) != 0)
-            {
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: ABORT already open.");
-                return null;
-            }
-
-            Volatile.Write(ref _suppressTouchUntilRelease, true);
-            try
-            {
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: invoking PlatformKeyboardHandler...");
-                string result = await handler(request).ConfigureAwait(false);
-                MuGame.DiagnosticLog?.Invoke(
-                    $"[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: handler returned " +
-                    $"{(result == null ? "null" : $"len={result.Length}")}");
-                return result;
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning(ex, "Mobile keyboard prompt failed.");
-                MuGame.DiagnosticException?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync", ex);
-                return null;
-            }
-            finally
-            {
-                Volatile.Write(ref _suppressTouchUntilRelease, true);
-                Volatile.Write(ref _isMobileKeyboardOpen, 0);
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.ShowMobileKeyboardAsync: cleared _isMobileKeyboardOpen.");
-            }
-        }
 
         public static TextFieldControl Create()
         {
@@ -165,14 +32,26 @@ namespace Client.Main.Controls.UI
         private double _cursorBlinkTimer;
         private bool _showCursor;
         private float _scrollOffset;
+        private string _cachedValue = string.Empty;
+        private string _cachedMaskedValue = string.Empty;
+        private bool _textCacheDirty;
+        private bool _scrollMetricsDirty = true;
+        private int _scrollMetricsWidth = -1;
+        private float _scrollMetricsFontSize = float.NaN;
+        private bool _scrollMetricsMaskValue;
 
         private const int TextMargin = 5;
         private const int CursorBlinkInterval = 500;
 
         private Texture2D[] _nineSlice = new Texture2D[9];
+        private Task _nineSliceLoadTask;
         private static readonly string[] s_nineSliceSuffixes =
         {
             "01", "02", "03", "04", "05", "06", "07", "08", "09"
+        };
+        private static readonly RasterizerState s_scissorRasterizerState = new()
+        {
+            ScissorTestEnable = true
         };
 
         private static readonly ILogger _logger = MuGame.AppLoggerFactory?.CreateLogger<TextFieldControl>();
@@ -183,22 +62,48 @@ namespace Client.Main.Controls.UI
         public bool IsFocused { get; private set; }
         public string Label { get; set; }
         public string Placeholder { get; set; }
-        public int MaxLength { get; set; }
-        public bool SubmitOnKeyboardConfirm { get; set; }
 
         public string Value
         {
-            get => _inputText.ToString();
+            get => GetCachedValue();
             set
             {
                 _inputText.Clear();
                 _inputText.Append(value ?? string.Empty);
-                UpdateScrollOffset();
+                _caret = _inputText.Length;
+                MarkTextChanged();
                 MoveCursorToEnd();
             }
         }
 
         public bool MaskValue { get; set; }
+
+        /// <summary>
+        /// When enabled, Left/Right/Home/End move a caret and typing, Backspace and Delete edit at the caret.
+        /// Off by default: the field then only appends at the end, as before.
+        /// </summary>
+        public bool EnableCaretNavigation { get; set; }
+
+        private int _caret;
+
+        /// <summary>Caret position (0..Value.Length); always the end when caret navigation is off.</summary>
+        public int CaretIndex
+        {
+            get => EnableCaretNavigation ? Math.Clamp(_caret, 0, _inputText.Length) : _inputText.Length;
+            set => _caret = Math.Clamp(value, 0, _inputText.Length);
+        }
+
+        /// <summary>Inserts text at the caret (at the end when caret navigation is off).</summary>
+        public void InsertAtCaret(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            int index = CaretIndex;
+            _inputText.Insert(index, text);
+            _caret = index + text.Length;
+            MarkTextChanged();
+            UpdateScrollOffset();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
         public event EventHandler ValueChanged;
         public event EventHandler EnterKeyPressed;
 
@@ -226,106 +131,38 @@ namespace Client.Main.Controls.UI
             await base.Load();
 
             if (Skin == TextFieldSkin.NineSlice)
+                await EnsureNineSliceLoadedAsync();
+        }
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+
+            // A field can change from the procedural Classic skin back to the original
+            // nine-slice skin while the scene is alive. Load those assets once in the
+            // background so the Modern renderer does not remain on its flat fallback.
+            if (e.Current.Id == UiThemeId.Modern && Status == GameControlStatus.Ready)
+                _ = EnsureNineSliceLoadedAsync();
+        }
+
+        private Task EnsureNineSliceLoadedAsync()
+        {
+            if (_nineSlice[0] != null)
+                return Task.CompletedTask;
+
+            return _nineSliceLoadTask ??= LoadNineSliceAsync();
+        }
+
+        private async Task LoadNineSliceAsync()
+        {
+            for (int i = 0; i < s_nineSliceSuffixes.Length; i++)
             {
-                for (int i = 0; i < s_nineSliceSuffixes.Length; i++)
+                if (_nineSlice[i] == null)
                 {
-                    _nineSlice[i] = await TextureLoader.Instance.PrepareAndGetTexture($"Interface/GFx/textbg{s_nineSliceSuffixes[i]}.ozd");
+                    _nineSlice[i] = await TextureLoader.Instance.PrepareAndGetTexture(
+                        $"Interface/GFx/textbg{s_nineSliceSuffixes[i]}.ozd");
                 }
             }
-        }
-
-        public override bool OnClick()
-        {
-            bool handled = base.OnClick();
-            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
-            {
-                Scene?.FocusControlIfInteractive(this);
-                OnFocus();
-                OpenMobileKeyboard();
-                return true;
-            }
-
-            return handled;
-        }
-
-        public bool OpenMobileKeyboard()
-        {
-            bool isIos = OperatingSystem.IsIOS();
-            bool isAndroid = OperatingSystem.IsAndroid();
-            bool handlerSet = PlatformKeyboardHandler != null;
-            bool isOpen = IsMobileKeyboardOpen;
-
-            MuGame.DiagnosticLog?.Invoke(
-                $"[ChatFlow] TextFieldControl.OpenMobileKeyboard: " +
-                $"label='{Label}', isIOS={isIos}, isAndroid={isAndroid}, " +
-                $"handlerSet={handlerSet}, isKbOpen={isOpen}");
-
-            if (!isIos && !isAndroid)
-                return false;
-
-            if (!handlerSet)
-            {
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.OpenMobileKeyboard: ABORT PlatformKeyboardHandler is null.");
-                return false;
-            }
-
-            if (isOpen)
-            {
-                MuGame.DiagnosticLog?.Invoke("[ChatFlow] TextFieldControl.OpenMobileKeyboard: ABORT IsMobileKeyboardOpen is true.");
-                return false;
-            }
-
-            string title = !string.IsNullOrWhiteSpace(Label) ? Label : Placeholder;
-            var request = new MobileKeyboardRequest(
-                title: title,
-                placeholder: Placeholder,
-                defaultText: Value,
-                isPassword: MaskValue,
-                submitOnConfirm: SubmitOnKeyboardConfirm,
-                maxLength: MaxLength);
-
-            MuGame.DiagnosticLog?.Invoke($"[ChatFlow] TextFieldControl.OpenMobileKeyboard: starting PromptMobileKeyboardAsync(title='{title}')");
-            _ = PromptMobileKeyboardAsync(request);
-            return true;
-        }
-
-        /// <summary>
-        /// Fired on the main thread when the native mobile keyboard is dismissed/cancelled without submitting text.
-        /// </summary>
-        public event EventHandler MobileKeyboardDismissed;
-
-        private async Task PromptMobileKeyboardAsync(MobileKeyboardRequest request)
-        {
-            string result = await ShowMobileKeyboardAsync(request).ConfigureAwait(false);
-            MuGame.DiagnosticLog?.Invoke(
-                $"[ChatFlow] TextFieldControl.PromptMobileKeyboardAsync: completed result={(result == null ? "null" : $"len={result.Length}")}");
-            if (result == null)
-            {
-                MuGame.ScheduleOnMainThread(() =>
-                {
-                    if (Status != GameControlStatus.Disposed)
-                        MobileKeyboardDismissed?.Invoke(this, EventArgs.Empty);
-                });
-                return;
-            }
-
-            result = result.Normalize(NormalizationForm.FormC);
-            if (MaxLength > 0 && result.Length > MaxLength)
-                result = result.Substring(0, MaxLength);
-
-            MuGame.ScheduleOnMainThread(() =>
-            {
-                if (Status == GameControlStatus.Disposed)
-                    return;
-
-                Value = result;
-                OnValueChanged();
-
-                if (SubmitOnKeyboardConfirm)
-                {
-                    OnEnterKeyPressed();
-                }
-            });
         }
 
         public override void OnFocus()
@@ -337,7 +174,7 @@ namespace Client.Main.Controls.UI
             _cursorBlinkTimer = 0;
             if (Scene != null) Scene.FocusControl = this;
 
-            _logger?.LogDebug("TextFieldControl: OnFocus called. Subscribing to TextInput.");
+            _logger?.LogDebug("TextFieldControl: OnFocus called.");
         }
 
         public override void OnBlur()
@@ -350,10 +187,6 @@ namespace Client.Main.Controls.UI
 
             _logger?.LogDebug("TextFieldControl: OnBlur called. Unsubscribing from TextInput.");
 
-#if ANDROID
-            AndroidKeyboard.TextInput -= OnTextInput;
-            AndroidKeyboard.Hide();
-#endif
         }
 
         public new void Focus() => OnFocus();
@@ -371,14 +204,59 @@ namespace Client.Main.Controls.UI
 
         protected void UpdateScrollOffset()
         {
-            if (GraphicsManager.Instance?.Font == null) return;
+            SpriteFont font = GraphicsManager.GetUiFont(FontSize, out float scaleFactor);
+            if (font == null) return;
 
-            float scaleFactor = FontSize / Constants.BASE_FONT_SIZE;
-            var textToDisplay = MaskValue ? new string('*', _inputText.Length) : _inputText.ToString();
-            var textWidth = GraphicsManager.Instance.Font.MeasureString(textToDisplay).X * scaleFactor;
+            string textToDisplay = GetDisplayText();
+            var textWidth = font.MeasureString(textToDisplay).X * scaleFactor;
             float maxVisibleWidth = DisplayRectangle.Width - TextMargin * 2;
 
             _scrollOffset = textWidth > maxVisibleWidth ? textWidth - maxVisibleWidth : 0;
+            _scrollMetricsDirty = false;
+            _scrollMetricsWidth = DisplayRectangle.Width;
+            _scrollMetricsFontSize = FontSize;
+            _scrollMetricsMaskValue = MaskValue;
+        }
+
+        private void EnsureScrollOffsetCurrent()
+        {
+            if (_scrollMetricsDirty ||
+                _scrollMetricsWidth != DisplayRectangle.Width ||
+                _scrollMetricsFontSize != FontSize ||
+                _scrollMetricsMaskValue != MaskValue)
+            {
+                UpdateScrollOffset();
+            }
+        }
+
+        private void MarkTextChanged()
+        {
+            _textCacheDirty = true;
+            _scrollMetricsDirty = true;
+        }
+
+        private string GetCachedValue()
+        {
+            RefreshTextCache();
+            return _cachedValue;
+        }
+
+        private string GetDisplayText()
+        {
+            RefreshTextCache();
+            return MaskValue ? _cachedMaskedValue : _cachedValue;
+        }
+
+        private void RefreshTextCache()
+        {
+            if (!_textCacheDirty)
+                return;
+
+            _cachedValue = _inputText.ToString();
+            _cachedMaskedValue = _inputText.Length == 0
+                ? string.Empty
+                : new string('*', _inputText.Length);
+            _textCacheDirty = false;
         }
 
         protected void OnEnterKeyPressed()
@@ -391,72 +269,31 @@ namespace Client.Main.Controls.UI
             ValueChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        /// <summary>
-        /// Handles text input on Android (from soft keyboard or scrcpy).
-        /// </summary>
-#if ANDROID
-        private void OnTextInput(object sender, Platform.Android.TextInputEventArgs e)
-        {
-            bool textChanged = false;
-
-            // Handle control keys by character or key code
-            if (e.Character == '\r' || e.Key == Keys.Enter)
-            {
-                EnterKeyPressed?.Invoke(this, EventArgs.Empty);
-                ValueChanged?.Invoke(this, EventArgs.Empty);
-                return; // Enter usually consumes the event
-            }
-            else if (e.Character == '\b' || e.Key == Keys.Back)
-            {
-                // Backspace - delete last character
-                if (_inputText.Length > 0)
-                {
-                    _inputText.Remove(_inputText.Length - 1, 1);
-                    textChanged = true;
-                }
-            }
-            else if (e.Character != '\0' && !char.IsControl(e.Character))
-            {
-                // Standard printable character input
-                _inputText.Append(e.Character);
-                textChanged = true;
-            }
-
-            if (textChanged)
-            {
-                UpdateScrollOffset();
-                MoveCursorToEnd();
-                ValueChanged?.Invoke(this, EventArgs.Empty);
-            }
-        }
-#endif
-
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
 
-            if (!IsFocused || !Visible || IsMobileKeyboardOpen) return;
+            if (!IsFocused || !Visible) return;
 
 #if !ANDROID
             // On non-Android platforms (Windows, Linux, Mac), use keyboard polling
-            var keysPressed = MuGame.Instance.Keyboard.GetPressedKeys();
-            bool shift = MuGame.Instance.Keyboard.IsKeyDown(Keys.LeftShift) || MuGame.Instance.Keyboard.IsKeyDown(Keys.RightShift);
+            KeyboardState keyboard = MuGame.Instance.Keyboard;
+            KeyboardState previousKeyboard = MuGame.Instance.PrevKeyboard;
+            bool shift = keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift);
             bool capsLock = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? Console.CapsLock : false;
 
-            bool textModifiedByKey = false;
-            foreach (var key in keysPressed)
+            Keys[] inputKeys = DesktopTextInputKeys.All;
+            for (int i = 0; i < inputKeys.Length; i++)
             {
-                if (MuGame.Instance.PrevKeyboard.IsKeyUp(key))
-                {
+                Keys key = inputKeys[i];
+                if (keyboard.IsKeyDown(key) && previousKeyboard.IsKeyUp(key))
                     ProcessKey(key, shift, capsLock);
-                    textModifiedByKey = true;
-                }
             }
 
-            if (textModifiedByKey || (IsFocused && !MuGame.Instance.PrevKeyboard.GetPressedKeys().Any()))
-            {
-                UpdateScrollOffset();
-            }
+            if (EnableCaretNavigation)
+                ProcessCaretKeys(keyboard, previousKeyboard);
+
+            EnsureScrollOffsetCurrent();
 #endif
 
             _cursorBlinkTimer += gameTime.ElapsedGameTime.TotalMilliseconds;
@@ -469,12 +306,47 @@ namespace Client.Main.Controls.UI
 
 #if !ANDROID
         // Keyboard input processing for Windows/Desktop platforms
+        private void ProcessCaretKeys(KeyboardState keyboard, KeyboardState previousKeyboard)
+        {
+            bool Pressed(Keys key) => keyboard.IsKeyDown(key) && previousKeyboard.IsKeyUp(key);
+            int caret = CaretIndex;
+            if (Pressed(Keys.Left)) caret--;
+            if (Pressed(Keys.Right)) caret++;
+            if (Pressed(Keys.Home)) caret = 0;
+            if (Pressed(Keys.End)) caret = _inputText.Length;
+            if (Pressed(Keys.Delete) && caret < _inputText.Length)
+            {
+                _inputText.Remove(caret, 1);
+                MarkTextChanged();
+                ValueChanged?.Invoke(this, EventArgs.Empty);
+            }
+            _caret = Math.Clamp(caret, 0, _inputText.Length);
+            _showCursor = true;
+        }
+
         private void ProcessKey(Keys key, bool shift, bool capsLock)
         {
             bool textChanged = false;
+            if (EnableCaretNavigation && key == Keys.Delete)
+            {
+                return; // handled by ProcessCaretKeys
+            }
+            if (key == Keys.Back && EnableCaretNavigation)
+            {
+                int caret = CaretIndex;
+                if (caret > 0)
+                {
+                    _inputText.Remove(caret - 1, 1);
+                    _caret = caret - 1;
+                    MarkTextChanged();
+                    ValueChanged?.Invoke(this, EventArgs.Empty);
+                }
+                return;
+            }
             if (key == Keys.Back && _inputText.Length > 0)
             {
                 _inputText.Remove(_inputText.Length - 1, 1);
+                MarkTextChanged();
                 textChanged = true;
             }
             else if (key == Keys.Enter)
@@ -485,16 +357,22 @@ namespace Client.Main.Controls.UI
             else
             {
                 char character = KeyToChar(key, shift, capsLock);
+                if (character != '\0' && EnableCaretNavigation)
+                {
+                    InsertAtCaret(character.ToString());
+                    return;
+                }
                 if (character != '\0')
                 {
                     _inputText.Append(character);
+                    MarkTextChanged();
                     textChanged = true;
                 }
             }
 
             if (textChanged)
             {
-                UpdateScrollOffset();
+                _caret = _inputText.Length;
                 MoveCursorToEnd();
                 ValueChanged?.Invoke(this, EventArgs.Empty);
             }
@@ -562,6 +440,7 @@ namespace Client.Main.Controls.UI
                 GraphicsManager.Instance.Sprite,
                 SpriteSortMode.Deferred,
                 BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
                 transform: UiScaler.SpriteTransform))
             {
                 var spriteBatch = GraphicsManager.Instance.Sprite;
@@ -574,7 +453,8 @@ namespace Client.Main.Controls.UI
                 DrawTextAndCursor(spriteBatch);
             }
 
-            base.Draw(gameTime);
+            // TextFieldControl owns its complete rendering pass. Calling base.Draw here
+            // would paint BackgroundColor and BorderColor over the text and cursor.
         }
 
         private void DrawFlatBackground(SpriteBatch spriteBatch)
@@ -612,8 +492,10 @@ namespace Client.Main.Controls.UI
 
         private void DrawTextAndCursor(SpriteBatch spriteBatch)
         {
-            var font = GraphicsManager.Instance.Font;
+            SpriteFont font = GraphicsManager.GetUiFont(FontSize, out float scale);
             if (font == null) return;
+
+            EnsureScrollOffsetCurrent();
 
             var gd = GraphicsManager.Instance.GraphicsDevice;
             var originalScissorRect = gd.ScissorRectangle;
@@ -624,10 +506,9 @@ namespace Client.Main.Controls.UI
                 DisplayRectangle.Height
             );
             gd.ScissorRectangle = Rectangle.Intersect(originalScissorRect, area);
-            gd.RasterizerState = new RasterizerState { ScissorTestEnable = true };
+            gd.RasterizerState = s_scissorRasterizerState;
 
-            float scale = FontSize / Constants.BASE_FONT_SIZE;
-            string text = MaskValue ? new string('*', _inputText.Length) : _inputText.ToString();
+            string text = GetDisplayText();
             Vector2 textPos = new Vector2(DisplayRectangle.X + TextMargin - _scrollOffset,
                                           DisplayRectangle.Y + (DisplayRectangle.Height - font.MeasureString("A").Y * scale) / 2f);
 

@@ -70,7 +70,7 @@ namespace Client.Main.Objects.Worlds.LostTower
                 1f);
             if (sourceType == 24 && MuGame.Random.NextDouble() < flameChance && World != null)
             {
-                var flame = new ScrollOfFlameEffect(Position);
+                var flame = new ScrollOfFlameEffect(Position, false, false, Angle.Z);
                 World.Objects.Add(flame);
                 _ = flame.Load();
             }

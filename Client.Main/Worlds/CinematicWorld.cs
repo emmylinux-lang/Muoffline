@@ -28,7 +28,7 @@ namespace Client.Main.Worlds
         public override void Draw(GameTime gameTime)
         {
             var gd = GraphicsManager.Instance.GraphicsDevice;
-            _glowActive = Constants.ENABLE_MENU_SCENE_EFFECTS && Status == GameControlStatus.Ready && Glow.Begin(gd, FogClearColor);
+            _glowActive = Constants.ENABLE_MENU_SCENE_EFFECTS && Status == GameControlStatus.Ready && Glow.Begin(gd, ClearColor);
             base.Draw(gameTime);
         }
 

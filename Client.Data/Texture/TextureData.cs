@@ -11,7 +11,8 @@ namespace Client.Data.Texture
 
         /// <summary>
         /// Optional complete mip chain. Level 0 is the base image and subsequent entries
-        /// are progressively smaller levels.
+        /// are progressively smaller levels. Uncompressed levels use the same component
+        /// count as <see cref="Data"/>; compressed levels keep their native block format.
         /// </summary>
         public byte[][] MipData { get; set; } = [];
 

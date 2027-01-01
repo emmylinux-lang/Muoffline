@@ -7,7 +7,10 @@ using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Models;
+using Client.Data.BMD;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 
 namespace Client.Main.Controls.UI.Game.Inventory
 {
@@ -18,22 +21,39 @@ namespace Client.Main.Controls.UI.Game.Inventory
     {
         private readonly struct ItemRenderProperties
         {
-            public static ItemRenderProperties Default => new(0, false, false);
+            public static ItemRenderProperties Default => new(0, false, false, -1, -1);
 
-            public ItemRenderProperties(int level, bool isExcellent, bool isAncient)
+            public ItemRenderProperties(
+                int level,
+                bool isExcellent,
+                bool isAncient,
+                int itemGroup,
+                int itemIndex)
             {
                 Level = Math.Clamp(level, 0, 15);
                 IsExcellent = isExcellent;
                 IsAncient = isAncient;
+                ItemGroup = itemGroup;
+                ItemIndex = itemIndex;
             }
 
             public int Level { get; }
             public bool IsExcellent { get; }
             public bool IsAncient { get; }
+            public int ItemGroup { get; }
+            public int ItemIndex { get; }
 
             public bool RequiresDistinctKey => Level != 0 || IsExcellent || IsAncient;
-            public bool ShouldUseItemMaterial => Level >= 7 || IsExcellent || IsAncient;
-            public int ItemOptions => (Level & 0x0F) | (IsExcellent ? 0x10 : 0);
+
+            // SourceMain5.2 RenderPartObjectEffect level remapping and excellent exclusions.
+            public int EffectiveLevel => ItemGroup >= 0
+                ? Client.Main.Core.Utilities.ItemVisualRules.GetRenderLevel(ItemGroup, ItemIndex, Level)
+                : Level;
+            public bool HasExcellentGlow => IsExcellent &&
+                (ItemGroup < 0 || Client.Main.Core.Utilities.ItemVisualRules.AllowsExcellentGlow(ItemGroup, ItemIndex));
+            public int LowLevelChromeMode => Client.Main.Core.Utilities.ItemVisualRules.GetLowLevelChromeMode(ItemGroup, ItemIndex);
+            public bool ShouldUseItemMaterial => EffectiveLevel >= 3 || HasExcellentGlow || IsAncient || LowLevelChromeMode != 0;
+            public int ItemOptions => (EffectiveLevel & 0x0F) | (HasExcellentGlow ? 0x10 : 0) | (LowLevelChromeMode << 5);
         }
 
         private sealed class PreviewCacheEntry : IDisposable
@@ -43,41 +63,214 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 Texture = texture;
                 LastUpdateTime = lastUpdateTime;
                 RequiresAnimation = requiresAnimation;
+                LastAccessFrame = MuGame.FrameIndex;
+                LastRenderedFrame = MuGame.FrameIndex;
             }
 
             public RenderTarget2D Texture { get; private set; }
             public float LastUpdateTime { get; set; }
             public bool RequiresAnimation { get; set; }
+            public int LastAccessFrame { get; set; }
+            public int LastRenderedFrame { get; set; }
 
             public void UpdateTexture(RenderTarget2D texture)
             {
                 if (ReferenceEquals(Texture, texture))
-                {
                     return;
-                }
 
-                Texture?.Dispose();
+                ReturnPreviewTarget(Texture);
                 Texture = texture;
             }
 
             public void Dispose()
+            {
+                ReturnPreviewTarget(Texture);
+                Texture = null;
+            }
+
+            public void DisposePermanently()
             {
                 Texture?.Dispose();
                 Texture = null;
             }
         }
 
+        private sealed class PreviewMeshGeometry
+        {
+            public DynamicVertexBuffer VertexBuffer;
+            public DynamicIndexBuffer IndexBuffer;
+            public bool Skip;
+
+            public bool IsValid => Skip ||
+                (VertexBuffer != null && !VertexBuffer.IsDisposed &&
+                 IndexBuffer != null && !IndexBuffer.IsDisposed);
+
+            public void Release(bool permanent = false)
+            {
+                if (permanent)
+                {
+                    VertexBuffer?.Dispose();
+                    IndexBuffer?.Dispose();
+                }
+                else
+                {
+                    DynamicBufferPool.ReturnVertexBuffer(VertexBuffer);
+                    DynamicBufferPool.ReturnIndexBuffer(IndexBuffer);
+                }
+
+                VertexBuffer = null;
+                IndexBuffer = null;
+            }
+        }
+
+        private sealed class PreviewPoseGeometry : IDisposable
+        {
+            public Matrix[] Bones;
+            public BoundingBox Bounds;
+            public int[] MeshOrder;
+            public PreviewMeshGeometry[] Meshes;
+            public bool UsesPlayerIdlePose;
+
+            public bool IsValid
+            {
+                get
+                {
+                    if (Bones == null || MeshOrder == null || Meshes == null)
+                        return false;
+
+                    for (int i = 0; i < Meshes.Length; i++)
+                    {
+                        if (Meshes[i] == null || !Meshes[i].IsValid)
+                            return false;
+                    }
+
+                    return true;
+                }
+            }
+
+            public void Dispose() => Dispose(permanent: false);
+
+            public void Dispose(bool permanent)
+            {
+                if (Meshes != null)
+                {
+                    for (int i = 0; i < Meshes.Length; i++)
+                        Meshes[i]?.Release(permanent);
+                }
+
+                Bones = null;
+                MeshOrder = null;
+                Meshes = null;
+            }
+        }
+
+        private sealed class PreviewModelGeometry : IDisposable
+        {
+            public PreviewPoseGeometry DefaultPose;
+            public PreviewPoseGeometry PlayerIdlePose;
+            public int LastAccessFrame;
+
+            public void Dispose() => Dispose(permanent: false);
+
+            public void Dispose(bool permanent)
+            {
+                DefaultPose?.Dispose(permanent);
+                PlayerIdlePose?.Dispose(permanent);
+                DefaultPose = null;
+                PlayerIdlePose = null;
+            }
+        }
+
+        private sealed class ItemPreviewEffectBindings
+        {
+            public Effect Effect;
+            public EffectTechnique Technique;
+            public EffectTechnique FastTechnique;
+            public EffectParameter World;
+            public EffectParameter WorldViewProjection;
+            public EffectParameter EyePosition;
+            public EffectParameter DiffuseTexture;
+            public EffectParameter Chrome02Texture;
+            public EffectParameter Shiny01Texture;
+            public EffectParameter Chrome01Texture;
+            public EffectParameter ItemOptions;
+            public EffectParameter ItemMaterialGroup;
+            public EffectParameter ItemMaterialIndex;
+            public EffectParameter HighLevelTexturesAvailable;
+            public EffectParameter IsExcellent;
+            public EffectParameter IsAncient;
+            public EffectParameter ItemChromeColor;
+            public EffectParameter ItemChrome2Tint;
+            public EffectParameter ItemAncientColor;
+            public EffectParameter AmbientLight;
+            public EffectParameter SunStrength;
+            public EffectParameter ShadowStrength;
+            public EffectParameter Alpha;
+            public EffectParameter ShadowsEnabled;
+        }
+
+        private sealed class ReferenceComparer<T> : IEqualityComparer<T> where T : class
+        {
+            public static ReferenceComparer<T> Instance { get; } = new();
+            public bool Equals(T x, T y) => ReferenceEquals(x, y);
+            public int GetHashCode(T obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private readonly struct RenderTargetKey : IEquatable<RenderTargetKey>
+        {
+            public RenderTargetKey(int width, int height)
+            {
+                Width = width;
+                Height = height;
+            }
+
+            public int Width { get; }
+            public int Height { get; }
+            public bool Equals(RenderTargetKey other) => Width == other.Width && Height == other.Height;
+            public override bool Equals(object obj) => obj is RenderTargetKey other && Equals(other);
+            public override int GetHashCode() => HashCode.Combine(Width, Height);
+        }
+
+        private readonly struct PooledRenderTarget
+        {
+            public PooledRenderTarget(RenderTarget2D target, int returnedFrame)
+            {
+                Target = target;
+                ReturnedFrame = returnedFrame;
+            }
+
+            public RenderTarget2D Target { get; }
+            public int ReturnedFrame { get; }
+        }
+
         private static readonly Dictionary<string, PreviewCacheEntry> _cache = new();
         private static readonly Dictionary<string, PreviewCacheEntry> _rotatingCache = new();
-        private static readonly Queue<string> _rotatingCacheKeys = new();
-        private static readonly HashSet<string> _failedRenders = new();
+        private static readonly Dictionary<string, int> _renderFailureRetryFrames = new();
         private static readonly Dictionary<string, BlendState> _previewBlendStateCache = new();
+        private static readonly Dictionary<BMD, PreviewModelGeometry> _geometryCache =
+            new(ReferenceComparer<BMD>.Instance);
+        private static readonly Dictionary<RenderTargetKey, Queue<PooledRenderTarget>> _renderTargetPool = new();
 
-        // Reusable buffer to avoid per-frame allocations in GetPreviewInternal
+        private static readonly Vector3[] _originalCornersBuffer = new Vector3[8];
         private static readonly Vector3[] _transformedCornersBuffer = new Vector3[8];
 
-        private const int MaxRotatingCacheSize = 96;
-        private const float AnimatedUpdateInterval = 1f / 23f; // limit
+        private static ItemPreviewEffectBindings _itemPreviewEffectBindings;
+        private static GraphicsDevice _hookedGraphicsDevice;
+        private static int _renderBudgetFrame = -1;
+        private static int _rendersThisFrame;
+        private static int _animatedRendersThisFrame;
+
+        private const int MaxStaticCacheSize = 256;
+        private const int MaxPreviewGeometryModels = 192;
+        private const int MaxRotatingCacheSize = 64;
+        private const long MaxStaticCachePixels = 8L * 1024L * 1024L;
+        private const long MaxRotatingCachePixels = 2L * 1024L * 1024L;
+        private const int MaxPooledTargetsPerSize = 8;
+        private const int RenderTargetReuseDelayFrames = 4;
+        private const int MaxPreviewRendersPerFrame = 6;
+        private const int MaxAnimatedPreviewRendersPerFrame = 3;
+        private const int RenderFailureCooldownFrames = 300;
+        private const float AnimatedUpdateInterval = 1f / 23f;
 
         private static ItemRenderProperties CreateRenderProperties(InventoryItem item)
         {
@@ -91,25 +284,44 @@ namespace Client.Main.Controls.UI.Game.Inventory
             bool isExcellent = details.IsExcellent;
             bool isAncient = details.IsAncient;
 
-            return new ItemRenderProperties(level, isExcellent, isAncient);
+            int itemGroup = item.Definition?.Group ?? -1;
+            int itemIndex = item.Definition?.Id ?? -1;
+            return new ItemRenderProperties(
+                level,
+                isExcellent,
+                isAncient,
+                itemGroup,
+                itemIndex);
         }
 
-        private static string BuildCacheKey(ItemDefinition definition, int width, int height, float rotationAngle, in ItemRenderProperties props)
+        private static string BuildCacheKey(
+            ItemDefinition definition,
+            int width,
+            int height,
+            float rotationAngle,
+            in ItemRenderProperties props,
+            bool isRotating)
         {
             if (definition == null || string.IsNullOrWhiteSpace(definition.TexturePath))
-            {
                 return string.Empty;
-            }
 
             string key = $"{definition.TexturePath}:{width}x{height}";
-            if (rotationAngle != 0f)
+            if (isRotating)
             {
-                key = $"{key}:{rotationAngle:F0}";
+                // One persistent target per item/size. The previous implementation added the
+                // current angle to the key, creating dozens or hundreds of render targets.
+                key = $"{key}:rotating";
+            }
+            else if (rotationAngle != 0f)
+            {
+                key = $"{key}:angle{rotationAngle:F1}";
             }
 
             if (props.RequiresDistinctKey)
             {
                 key = $"{key}:lvl{props.Level:X2}:ex{(props.IsExcellent ? 1 : 0)}:an{(props.IsAncient ? 1 : 0)}";
+                if (props.ItemGroup >= 0 && props.ItemIndex >= 0)
+                    key = $"{key}:g{props.ItemGroup}:i{props.ItemIndex}";
             }
 
             return key;
@@ -118,55 +330,398 @@ namespace Client.Main.Controls.UI.Game.Inventory
         private static PreviewCacheEntry GetCacheEntry(string key, bool isRotating)
         {
             if (string.IsNullOrEmpty(key))
-            {
                 return null;
-            }
 
-            if (!isRotating)
-            {
-                return _cache.TryGetValue(key, out var cached) ? cached : null;
-            }
+            var targetCache = isRotating ? _rotatingCache : _cache;
+            if (!targetCache.TryGetValue(key, out var entry))
+                return null;
 
-            return _rotatingCache.TryGetValue(key, out var cachedRot) ? cachedRot : null;
+            entry.LastAccessFrame = MuGame.FrameIndex;
+            return entry;
         }
 
         private static void StoreCacheEntry(string key, PreviewCacheEntry entry, bool isRotating)
         {
             if (string.IsNullOrEmpty(key) || entry == null)
+                return;
+
+            var targetCache = isRotating ? _rotatingCache : _cache;
+            if (targetCache.TryGetValue(key, out var existing) && !ReferenceEquals(existing, entry))
+                existing.Dispose();
+
+            entry.LastAccessFrame = MuGame.FrameIndex;
+            targetCache[key] = entry;
+            TrimPreviewCache(
+                targetCache,
+                isRotating ? MaxRotatingCacheSize : MaxStaticCacheSize,
+                isRotating ? MaxRotatingCachePixels : MaxStaticCachePixels);
+        }
+
+        private static void TrimPreviewCache(
+            Dictionary<string, PreviewCacheEntry> cache,
+            int maxEntries,
+            long maxPixels)
+        {
+            long totalPixels = 0;
+            foreach (var entry in cache.Values)
             {
+                var texture = entry?.Texture;
+                if (texture != null && !texture.IsDisposed)
+                    totalPixels += (long)texture.Width * texture.Height;
+            }
+
+            while (cache.Count > maxEntries || totalPixels > maxPixels)
+            {
+                string oldestKey = null;
+                int oldestFrame = int.MaxValue;
+
+                foreach (var pair in cache)
+                {
+                    int frame = pair.Value?.LastAccessFrame ?? int.MinValue;
+                    if (oldestKey == null || frame < oldestFrame)
+                    {
+                        oldestKey = pair.Key;
+                        oldestFrame = frame;
+                    }
+                }
+
+                if (oldestKey == null)
+                    break;
+
+                if (cache.Remove(oldestKey, out var removed))
+                {
+                    var texture = removed?.Texture;
+                    if (texture != null && !texture.IsDisposed)
+                        totalPixels -= (long)texture.Width * texture.Height;
+                    removed?.Dispose();
+                }
+            }
+        }
+
+        private static bool TryReserveRenderBudget(bool animated)
+        {
+            int frame = MuGame.FrameIndex;
+            if (_renderBudgetFrame != frame)
+            {
+                _renderBudgetFrame = frame;
+                _rendersThisFrame = 0;
+                _animatedRendersThisFrame = 0;
+            }
+
+            if (_rendersThisFrame >= MaxPreviewRendersPerFrame)
+                return false;
+
+            if (animated && _animatedRendersThisFrame >= MaxAnimatedPreviewRendersPerFrame)
+                return false;
+
+            _rendersThisFrame++;
+            if (animated)
+                _animatedRendersThisFrame++;
+            return true;
+        }
+
+        private static void ReleaseRenderBudget(bool animated)
+        {
+            if (_renderBudgetFrame != MuGame.FrameIndex)
+                return;
+
+            _rendersThisFrame = Math.Max(0, _rendersThisFrame - 1);
+            if (animated)
+                _animatedRendersThisFrame = Math.Max(0, _animatedRendersThisFrame - 1);
+        }
+
+        private static void EnsureDeviceHooks(GraphicsDevice graphicsDevice)
+        {
+            if (ReferenceEquals(_hookedGraphicsDevice, graphicsDevice))
+                return;
+
+            if (_hookedGraphicsDevice != null)
+            {
+                _hookedGraphicsDevice.DeviceResetting -= OnGraphicsDeviceResetting;
+                _hookedGraphicsDevice.DeviceLost -= OnGraphicsDeviceLost;
+            }
+
+            ClearAllCaches(permanent: true);
+            _hookedGraphicsDevice = graphicsDevice;
+
+            if (_hookedGraphicsDevice != null)
+            {
+                _hookedGraphicsDevice.DeviceResetting += OnGraphicsDeviceResetting;
+                _hookedGraphicsDevice.DeviceLost += OnGraphicsDeviceLost;
+            }
+        }
+
+        private static void OnGraphicsDeviceResetting(object sender, EventArgs e)
+            => ClearAllCaches(permanent: true);
+
+        private static void OnGraphicsDeviceLost(object sender, EventArgs e)
+            => ClearAllCaches(permanent: true);
+
+        public static void ClearCache(bool releaseGpuResources = false)
+            => ClearAllCaches(permanent: releaseGpuResources);
+
+        private static void ClearAllCaches(bool permanent)
+        {
+            foreach (var entry in _cache.Values)
+            {
+                if (permanent)
+                    entry?.DisposePermanently();
+                else
+                    entry?.Dispose();
+            }
+            _cache.Clear();
+
+            foreach (var entry in _rotatingCache.Values)
+            {
+                if (permanent)
+                    entry?.DisposePermanently();
+                else
+                    entry?.Dispose();
+            }
+            _rotatingCache.Clear();
+            _renderFailureRetryFrames.Clear();
+            _itemPreviewEffectBindings = null;
+
+            foreach (var model in _geometryCache.Values)
+                model?.Dispose(permanent);
+            _geometryCache.Clear();
+
+            if (permanent)
+            {
+                foreach (var queue in _renderTargetPool.Values)
+                {
+                    while (queue.Count > 0)
+                        queue.Dequeue().Target?.Dispose();
+                }
+                _renderTargetPool.Clear();
+            }
+        }
+
+        private static RenderTarget2D RentPreviewTarget(GraphicsDevice graphicsDevice, int width, int height)
+        {
+            var key = new RenderTargetKey(width, height);
+            if (_renderTargetPool.TryGetValue(key, out var queue))
+            {
+                int count = queue.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var entry = queue.Dequeue();
+                    var target = entry.Target;
+                    if (target == null || target.IsDisposed || target.GraphicsDevice != graphicsDevice)
+                    {
+                        target?.Dispose();
+                        continue;
+                    }
+
+                    int age = unchecked(MuGame.FrameIndex - entry.ReturnedFrame);
+                    if (age >= RenderTargetReuseDelayFrames || age < 0)
+                        return target;
+
+                    queue.Enqueue(entry);
+                }
+            }
+
+            return new RenderTarget2D(
+                graphicsDevice,
+                width,
+                height,
+                false,
+                SurfaceFormat.Color,
+                DepthFormat.Depth24);
+        }
+
+        private static void ReturnPreviewTarget(RenderTarget2D target)
+        {
+            if (target == null || target.IsDisposed)
+                return;
+
+            if (_hookedGraphicsDevice == null || target.GraphicsDevice != _hookedGraphicsDevice)
+            {
+                target.Dispose();
                 return;
             }
 
-            if (!isRotating)
+            var key = new RenderTargetKey(target.Width, target.Height);
+            if (!_renderTargetPool.TryGetValue(key, out var queue))
             {
-                if (_cache.TryGetValue(key, out var existing) && !ReferenceEquals(existing, entry))
-                {
-                    existing.Dispose();
-                }
-                _cache[key] = entry;
+                queue = new Queue<PooledRenderTarget>();
+                _renderTargetPool[key] = queue;
+            }
+
+            if (queue.Count >= MaxPooledTargetsPerSize)
+            {
+                target.Dispose();
                 return;
             }
 
-            if (!_rotatingCache.ContainsKey(key))
+            queue.Enqueue(new PooledRenderTarget(target, MuGame.FrameIndex));
+        }
+
+        private static ItemPreviewEffectBindings GetItemPreviewEffectBindings()
+        {
+            var effect = GraphicsManager.Instance.ItemMaterialEffect;
+            if (effect == null)
+                return null;
+
+            if (_itemPreviewEffectBindings != null &&
+                ReferenceEquals(_itemPreviewEffectBindings.Effect, effect) &&
+                _itemPreviewEffectBindings.Technique != null)
             {
-                _rotatingCacheKeys.Enqueue(key);
-            }
-            else if (!ReferenceEquals(_rotatingCache[key], entry))
-            {
-                _rotatingCache[key]?.Dispose();
+                return _itemPreviewEffectBindings;
             }
 
-            _rotatingCache[key] = entry;
+            var technique = FindTechnique(effect, "BasicColorDrawing");
+            if (technique == null)
+                return null;
 
-            while (_rotatingCacheKeys.Count > MaxRotatingCacheSize)
+            _itemPreviewEffectBindings = new ItemPreviewEffectBindings
             {
-                string oldestKey = _rotatingCacheKeys.Dequeue();
-                if (_rotatingCache.TryGetValue(oldestKey, out var removed))
+                Effect = effect,
+                Technique = technique,
+                FastTechnique = FindTechnique(effect, "BasicColorDrawing_UpgradeFast"),
+                World = effect.Parameters["World"],
+                WorldViewProjection = effect.Parameters["WorldViewProjection"],
+                EyePosition = effect.Parameters["EyePosition"],
+                DiffuseTexture = effect.Parameters["DiffuseTexture"],
+                Chrome02Texture = effect.Parameters["Chrome02Texture"],
+                Shiny01Texture = effect.Parameters["Shiny01Texture"],
+                Chrome01Texture = effect.Parameters["Chrome01Texture"],
+                ItemOptions = effect.Parameters["ItemOptions"],
+                ItemMaterialGroup = effect.Parameters["ItemMaterialGroup"],
+                ItemMaterialIndex = effect.Parameters["ItemMaterialIndex"],
+                HighLevelTexturesAvailable = effect.Parameters["HighLevelTexturesAvailable"],
+                IsExcellent = effect.Parameters["IsExcellent"],
+                IsAncient = effect.Parameters["IsAncient"],
+                ItemChromeColor = effect.Parameters["ItemChromeColor"],
+                ItemChrome2Tint = effect.Parameters["ItemChrome2Tint"],
+                ItemAncientColor = effect.Parameters["ItemAncientColor"],
+                AmbientLight = effect.Parameters["AmbientLight"],
+                SunStrength = effect.Parameters["SunStrength"],
+                ShadowStrength = effect.Parameters["ShadowStrength"],
+                Alpha = effect.Parameters["Alpha"],
+                ShadowsEnabled = effect.Parameters["ShadowsEnabled"],
+            };
+
+            return _itemPreviewEffectBindings;
+        }
+
+        private static PreviewPoseGeometry GetOrCreatePoseGeometry(BMD bmd, ItemDefinition definition)
+        {
+            if (!_geometryCache.TryGetValue(bmd, out var modelCache))
+            {
+                modelCache = new PreviewModelGeometry();
+                _geometryCache[bmd] = modelCache;
+                TrimGeometryCache(bmd);
+            }
+
+            modelCache.LastAccessFrame = MuGame.FrameIndex;
+            int group = definition?.Group ?? -1;
+            bool wantsPlayerPose = group >= 7 && group <= 11 && PlayerIdlePoseProvider.IsLoaded;
+            ref PreviewPoseGeometry slot = ref (wantsPlayerPose
+                ? ref modelCache.PlayerIdlePose
+                : ref modelCache.DefaultPose);
+
+            if (slot != null && slot.IsValid && slot.UsesPlayerIdlePose == wantsPlayerPose)
+                return slot;
+
+            slot?.Dispose();
+            slot = BuildPoseGeometry(bmd, definition, wantsPlayerPose);
+            return slot;
+        }
+
+        private static void TrimGeometryCache(BMD protectedModel)
+        {
+            while (_geometryCache.Count > MaxPreviewGeometryModels)
+            {
+                BMD oldestModel = null;
+                PreviewModelGeometry oldestGeometry = null;
+                int oldestFrame = int.MaxValue;
+
+                foreach (var pair in _geometryCache)
                 {
-                    removed.Dispose();
-                    _rotatingCache.Remove(oldestKey);
+                    if (ReferenceEquals(pair.Key, protectedModel))
+                        continue;
+
+                    int frame = pair.Value?.LastAccessFrame ?? int.MinValue;
+                    if (oldestModel == null || frame < oldestFrame)
+                    {
+                        oldestModel = pair.Key;
+                        oldestGeometry = pair.Value;
+                        oldestFrame = frame;
+                    }
                 }
+
+                if (oldestModel == null)
+                    break;
+
+                _geometryCache.Remove(oldestModel);
+                oldestGeometry?.Dispose();
             }
+        }
+
+        private static PreviewPoseGeometry BuildPoseGeometry(BMD bmd, ItemDefinition definition, bool usesPlayerIdlePose)
+        {
+            var bones = BuildBoneMatrices(bmd, usesPlayerIdlePose ? definition : null);
+            var pose = new PreviewPoseGeometry
+            {
+                Bones = bones,
+                Bounds = ComputeBounds(bmd, bones),
+                MeshOrder = BuildMeshRenderOrder(bmd),
+                Meshes = new PreviewMeshGeometry[bmd.Meshes.Length],
+                UsesPlayerIdlePose = usesPlayerIdlePose,
+            };
+
+            for (int meshIndex = 0; meshIndex < bmd.Meshes.Length; meshIndex++)
+            {
+                DynamicVertexBuffer vertexBuffer = null;
+                DynamicIndexBuffer indexBuffer = null;
+                BMDLoader.Instance.GetModelBuffers(
+                    bmd,
+                    meshIndex,
+                    Color.White,
+                    bones,
+                    ref vertexBuffer,
+                    ref indexBuffer,
+                    skipCache: false);
+
+                pose.Meshes[meshIndex] = new PreviewMeshGeometry
+                {
+                    VertexBuffer = vertexBuffer,
+                    IndexBuffer = indexBuffer,
+                    Skip = vertexBuffer == null || indexBuffer == null,
+                };
+            }
+
+            return pose;
+        }
+
+        private static int[] BuildMeshRenderOrder(BMD bmd)
+        {
+            int meshCount = bmd?.Meshes?.Length ?? 0;
+            var result = new int[meshCount];
+            int opaqueWrite = 0;
+            int transparentWrite = 0;
+
+            for (int i = 0; i < meshCount; i++)
+            {
+                var mesh = bmd.Meshes[i];
+                bool transparent = !string.IsNullOrEmpty(mesh.BlendingMode) &&
+                                   !string.Equals(mesh.BlendingMode, "Opaque", StringComparison.OrdinalIgnoreCase);
+                if (!transparent)
+                    result[opaqueWrite++] = i;
+            }
+
+            transparentWrite = opaqueWrite;
+            for (int i = 0; i < meshCount; i++)
+            {
+                var mesh = bmd.Meshes[i];
+                bool transparent = !string.IsNullOrEmpty(mesh.BlendingMode) &&
+                                   !string.Equals(mesh.BlendingMode, "Opaque", StringComparison.OrdinalIgnoreCase);
+                if (transparent)
+                    result[transparentWrite++] = i;
+            }
+
+            return result;
         }
 
         private static float ResolveEffectTime(GameTime gameTime)
@@ -187,39 +742,72 @@ namespace Client.Main.Controls.UI.Game.Inventory
 
         public static Texture2D GetPreview(ItemDefinition definition, int width, int height, float rotationAngle = 0f)
         {
-            return GetPreviewInternal(definition, width, height, rotationAngle, ItemRenderProperties.Default, gameTime: null, useCache: true);
+            return GetPreviewInternal(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                gameTime: null,
+                useCache: true,
+                isRotating: false,
+                smoothAnimation: false);
         }
 
         public static Texture2D GetPreview(InventoryItem item, int width, int height, float rotationAngle = 0f)
         {
-            return GetPreviewInternal(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item), gameTime: null, useCache: true);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                gameTime: null,
+                useCache: true,
+                isRotating: false,
+                smoothAnimation: false);
         }
 
-        /// <summary>
-        /// Tries to retrieve a cached preview without rendering a new one. Returns null if not cached.
-        /// </summary>
         public static Texture2D TryGetCachedPreview(ItemDefinition definition, int width, int height, float rotationAngle = 0f)
         {
-            var key = BuildCacheKey(definition, width, height, rotationAngle, ItemRenderProperties.Default);
-            return GetCacheEntry(key, rotationAngle != 0f)?.Texture;
+            var key = BuildCacheKey(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                isRotating: false);
+            return GetCacheEntry(key, isRotating: false)?.Texture;
         }
 
         public static Texture2D TryGetCachedPreview(InventoryItem item, int width, int height, float rotationAngle = 0f)
         {
-            var key = BuildCacheKey(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item));
-            return GetCacheEntry(key, rotationAngle != 0f)?.Texture;
+            var key = BuildCacheKey(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                isRotating: false);
+            return GetCacheEntry(key, isRotating: false)?.Texture;
         }
 
-        /// <summary>
-        /// Creates an animated rotating preview for mouse hover effect
-        /// </summary>
         public static Texture2D GetAnimatedPreview(ItemDefinition definition, int width, int height, GameTime gameTime)
         {
             if (gameTime == null)
                 return GetPreview(definition, width, height, 0f);
 
             float rotationAngle = CalculateCachedRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return GetPreviewInternal(definition, width, height, rotationAngle, ItemRenderProperties.Default, gameTime, useCache: true);
+            return GetPreviewInternal(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: false);
         }
 
         public static Texture2D GetAnimatedPreview(InventoryItem item, int width, int height, GameTime gameTime)
@@ -228,19 +816,34 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return GetPreview(item, width, height, 0f);
 
             float rotationAngle = CalculateCachedRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return GetPreviewInternal(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item), gameTime, useCache: true);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: false);
         }
 
-        /// <summary>
-        /// Creates a smooth animated rotating preview for mouse hover effect (no angle rounding)
-        /// </summary>
         public static Texture2D GetSmoothAnimatedPreview(ItemDefinition definition, int width, int height, GameTime gameTime)
         {
             if (gameTime == null)
                 return GetPreview(definition, width, height, 0f);
 
             float rotationAngle = CalculateRawRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return GetPreviewInternal(definition, width, height, rotationAngle, ItemRenderProperties.Default, gameTime, useCache: true);
+            return GetPreviewInternal(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: true);
         }
 
         public static Texture2D GetSmoothAnimatedPreview(InventoryItem item, int width, int height, GameTime gameTime)
@@ -249,19 +852,34 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return GetPreview(item, width, height, 0f);
 
             float rotationAngle = CalculateRawRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return GetPreviewInternal(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item), gameTime, useCache: true);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: true);
         }
 
-        /// <summary>
-        /// Test function with more obvious rotation for debugging
-        /// </summary>
         public static Texture2D GetTestRotatingPreview(ItemDefinition definition, int width, int height, GameTime gameTime)
         {
             if (gameTime == null)
                 return GetPreview(definition, width, height, 0f);
 
             float rotationAngle = CalculateCachedRotationAngle(gameTime.TotalGameTime.TotalSeconds, 90f);
-            return GetPreviewInternal(definition, width, height, rotationAngle, ItemRenderProperties.Default, gameTime, useCache: true);
+            return GetPreviewInternal(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: false);
         }
 
         public static Texture2D GetTestRotatingPreview(InventoryItem item, int width, int height, GameTime gameTime)
@@ -270,19 +888,34 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return GetPreview(item, width, height, 0f);
 
             float rotationAngle = CalculateCachedRotationAngle(gameTime.TotalGameTime.TotalSeconds, 90f);
-            return GetPreviewInternal(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item), gameTime, useCache: true);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: false);
         }
 
-        /// <summary>
-        /// Smooth preview without any caching (for perfectly smooth animation)
-        /// </summary>
         public static Texture2D GetSmoothRotatingPreview(ItemDefinition definition, int width, int height, GameTime gameTime)
         {
             if (gameTime == null)
                 return GetPreview(definition, width, height, 0f);
 
             float rotationAngle = CalculateRawRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return Render(definition, width, height, rotationAngle, ItemRenderProperties.Default, gameTime);
+            return GetPreviewInternal(
+                definition,
+                width,
+                height,
+                rotationAngle,
+                ItemRenderProperties.Default,
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: true);
         }
 
         public static Texture2D GetSmoothRotatingPreview(InventoryItem item, int width, int height, GameTime gameTime)
@@ -291,15 +924,30 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 return GetPreview(item, width, height, 0f);
 
             float rotationAngle = CalculateRawRotationAngle(gameTime.TotalGameTime.TotalSeconds, 120f);
-            return Render(item?.Definition, width, height, rotationAngle, CreateRenderProperties(item), gameTime);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                rotationAngle,
+                CreateRenderProperties(item),
+                gameTime,
+                useCache: true,
+                isRotating: true,
+                smoothAnimation: true);
         }
 
-        /// <summary>
-        /// Retrieves a preview that allows item material shader animation to advance over time without requiring hover.
-        /// </summary>
         public static Texture2D GetMaterialAnimatedPreview(InventoryItem item, int width, int height, GameTime gameTime)
         {
-            return GetPreviewInternal(item?.Definition, width, height, 0f, CreateRenderProperties(item), gameTime, useCache: true);
+            return GetPreviewInternal(
+                item?.Definition,
+                width,
+                height,
+                0f,
+                CreateRenderProperties(item),
+                gameTime,
+                useCache: true,
+                isRotating: false,
+                smoothAnimation: false);
         }
 
         private static float CalculateCachedRotationAngle(double totalSeconds, float speedDegreesPerSecond)
@@ -313,48 +961,107 @@ namespace Client.Main.Controls.UI.Game.Inventory
             return (float)(totalSeconds * speedDegreesPerSecond) % 360f;
         }
 
-        private static Texture2D GetPreviewInternal(ItemDefinition definition, int width, int height, float rotationAngle, in ItemRenderProperties props, GameTime gameTime, bool useCache)
+        private static Texture2D GetPreviewInternal(
+            ItemDefinition definition,
+            int width,
+            int height,
+            float rotationAngle,
+            in ItemRenderProperties props,
+            GameTime gameTime,
+            bool useCache,
+            bool isRotating,
+            bool smoothAnimation)
         {
             if (definition == null || string.IsNullOrWhiteSpace(definition.TexturePath))
                 return null;
 
-            bool isRotating = rotationAngle != 0f;
-            string key = BuildCacheKey(definition, width, height, rotationAngle, props);
+            // A cache hit must also observe device changes (Android may recreate its
+            // GL context when the activity resumes).
+            EnsureDeviceHooks(GraphicsManager.Instance.GraphicsDevice);
+
+            string key = BuildCacheKey(definition, width, height, rotationAngle, props, isRotating);
             float now = ResolveEffectTime(gameTime);
-            bool requiresAnimation = props.ShouldUseItemMaterial && Constants.ENABLE_ITEM_MATERIAL_ANIMATION;
+            bool requiresAnimation = isRotating ||
+                                     (props.ShouldUseItemMaterial && Constants.ENABLE_ITEM_MATERIAL_ANIMATION);
 
             PreviewCacheEntry entry = useCache ? GetCacheEntry(key, isRotating) : null;
-
-            if (!useCache && _failedRenders.Contains(key) && entry == null)
+            if (entry?.Texture != null && entry.Texture.IsDisposed)
             {
-                return null;
+                var targetCache = isRotating ? _rotatingCache : _cache;
+                targetCache.Remove(key);
+                entry = null;
             }
 
-            if (entry != null && (!requiresAnimation || now - entry.LastUpdateTime < AnimatedUpdateInterval))
+            if (entry != null)
+                RenderPassProfiler.RecordPreviewCacheHit();
+            else
+                RenderPassProfiler.RecordPreviewCacheMiss();
+
+            int frame = MuGame.FrameIndex;
+            if (_renderFailureRetryFrames.TryGetValue(key, out int retryFrame))
             {
-                return entry.Texture;
+                if (unchecked(frame - retryFrame) < 0)
+                    return entry?.Texture;
+
+                _renderFailureRetryFrames.Remove(key);
             }
 
-            if (entry == null && _failedRenders.Contains(key))
+            if (entry != null)
             {
-                return null;
+                if (entry.LastRenderedFrame == frame)
+                    return entry.Texture;
+
+                float updateInterval = smoothAnimation ? 0f : AnimatedUpdateInterval;
+                if (!requiresAnimation || (updateInterval > 0f && now - entry.LastUpdateTime < updateInterval))
+                    return entry.Texture;
+            }
+
+            // Only refreshes of an animation count against the animated budget: an item that has no texture yet must
+            // not wait behind items that already show one, or it stays blank while others keep animating.
+            // The smooth rotation is the hovered item (one at a time) and redraws every frame: it bypasses the budget,
+            // otherwise the material animations of the items drawn before it use the budget up and it stutters or stops.
+            bool animatedRefresh = requiresAnimation && entry != null && !smoothAnimation;
+            if (!smoothAnimation && !TryReserveRenderBudget(animatedRefresh))
+            {
+                RenderPassProfiler.RecordPreviewBudgetSkip();
+                return entry?.Texture;
             }
 
             try
             {
                 var target = entry?.Texture;
-                var rendered = Render(definition, width, height, rotationAngle, props, gameTime, target);
-
-                if (rendered == null)
+                RenderTarget2D rendered;
+                bool didRender;
+                var previewStarted = RenderPassProfiler.Start();
+                try
                 {
-                    // Don't mark as failed immediately - model might still be loading
-                    // Will retry on next frame. Only mark as failed after exception or repeated failures.
+                    rendered = Render(
+                        definition,
+                        width,
+                        height,
+                        rotationAngle,
+                        props,
+                        gameTime,
+                        target,
+                        out didRender);
+                }
+                finally
+                {
+                    RenderPassProfiler.AddPreviewRender(previewStarted);
+                }
+
+                if (!didRender)
+                {
+                    if (!smoothAnimation)
+                        ReleaseRenderBudget(animatedRefresh);
                     return entry?.Texture;
                 }
 
+                if (rendered == null)
+                    return entry?.Texture;
+
                 if (!useCache)
                 {
-                    _failedRenders.Remove(key);
                     return rendered;
                 }
 
@@ -368,69 +1075,91 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     entry.UpdateTexture(rendered);
                     entry.LastUpdateTime = now;
                     entry.RequiresAnimation = requiresAnimation;
+                    entry.LastRenderedFrame = frame;
+                    entry.LastAccessFrame = frame;
                 }
 
-                _failedRenders.Remove(key);
+                _renderFailureRetryFrames.Remove(key);
                 return entry.Texture;
             }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("UI thread"))
+            catch (Exception ex)
             {
-                if (entry == null)
-                {
-                    _failedRenders.Add(key);
-                }
-                return entry?.Texture;
-            }
-            catch (Exception)
-            {
-                if (entry == null)
-                {
-                    _failedRenders.Add(key);
-                }
+                _renderFailureRetryFrames[key] = unchecked(MuGame.FrameIndex + RenderFailureCooldownFrames);
+                MuGame.AppLoggerFactory?.CreateLogger("BmdPreviewRenderer").LogWarning(
+                    ex, "Item preview failed for {Path}; retrying after {Frames} frames",
+                    definition.TexturePath, RenderFailureCooldownFrames);
                 return entry?.Texture;
             }
         }
 
-        private static RenderTarget2D Render(ItemDefinition def, int width, int height, float rotationAngle, in ItemRenderProperties props, GameTime gameTime, RenderTarget2D target = null)
+        private static RenderTarget2D Render(
+            ItemDefinition def,
+            int width,
+            int height,
+            float rotationAngle,
+            in ItemRenderProperties props,
+            GameTime gameTime,
+            RenderTarget2D target,
+            out bool didRender)
         {
+            didRender = false;
             RenderTarget2D rt = target;
             bool createdNewTarget = false;
             var gd = GraphicsManager.Instance.GraphicsDevice;
             if (gd == null)
                 return target;
 
+            EnsureDeviceHooks(gd);
+
             RenderTargetBinding[] prevTargets = null;
             BlendState originalBlendState = null;
             DepthStencilState originalDepthStencilState = null;
             RasterizerState originalRasterizerState = null;
             SamplerState originalSamplerState = null;
+            Viewport originalViewport = default;
+            Rectangle originalScissorRectangle = default;
             bool capturedStates = false;
+
             try
             {
                 var modelTask = BMDLoader.Instance.Prepare(def.TexturePath);
-
-                // DirectX requires more careful thread synchronization to avoid deadlocks
-                // Only wait for model if it's already completed, otherwise return and retry next frame
                 if (!modelTask.IsCompleted)
-                {
-                    // Model still loading - ensure task is running and return early
-                    // Caller will retry on next frame when model is ready
-                    _ = modelTask; // Reference task to ensure it stays alive
                     return target;
-                }
 
-                // Model is loaded, safe to get result synchronously
                 var bmd = modelTask.Result;
                 if (bmd == null)
+                    throw new InvalidOperationException($"Preview model unavailable: {def.TexturePath}");
+
+                PreviewPoseGeometry pose = GetOrCreatePoseGeometry(bmd, def);
+                if (pose == null || !pose.IsValid)
                     return target;
 
-                var bones = BuildBoneMatrices(bmd, def);
-                var originalBounds = ComputeBounds(bmd, bones);
+                // A cached BMD can outlive the texture loader's eviction window.
+                // Re-prepare evicted textures before drawing, without blocking the UI.
+                int drawableMeshes = 0;
+                for (int i = 0; i < pose.MeshOrder.Length; i++)
+                {
+                    int meshIndex = pose.MeshOrder[i];
+                    if (pose.Meshes[meshIndex].Skip)
+                        continue;
+                    string texturePath = BMDLoader.Instance.GetTexturePath(bmd, bmd.Meshes[meshIndex].TexturePath);
+                    var textureTask = TextureLoader.Instance.Prepare(texturePath);
+                    if (!textureTask.IsCompleted)
+                        return target;
+                    // Missing optional meshes must not hide the rest of the item.
+                    // A decoded texture whose GPU upload failed is a transient error.
+                    if (textureTask.GetAwaiter().GetResult() == null)
+                        continue;
+                    if (TextureLoader.Instance.GetTexture2D(texturePath) == null)
+                        throw new InvalidOperationException($"Preview texture unavailable: {texturePath} ({def.TexturePath})");
+                    drawableMeshes++;
+                }
+                if (drawableMeshes == 0)
+                    throw new InvalidOperationException($"No drawable preview meshes: {def.TexturePath}");
 
                 if (rt == null || rt.IsDisposed || rt.Width != width || rt.Height != height)
                 {
-                    target?.Dispose();
-                    rt = new RenderTarget2D(gd, width, height, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                    rt = RentPreviewTarget(gd, width, height);
                     createdNewTarget = true;
                 }
 
@@ -439,100 +1168,85 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 originalDepthStencilState = gd.DepthStencilState;
                 originalRasterizerState = gd.RasterizerState;
                 originalSamplerState = gd.SamplerStates[0];
+                originalViewport = gd.Viewport;
+                originalScissorRectangle = gd.ScissorRectangle;
                 capturedStates = true;
+                Client.Main.Graphics.WorldFog.SetOnSharedEffects(false);
 
                 gd.SetRenderTarget(rt);
                 gd.Clear(Color.Transparent);
-                Client.Main.Graphics.WorldFog.SetOnSharedEffects(false);
-
                 gd.BlendState = BlendState.AlphaBlend;
                 gd.DepthStencilState = DepthStencilState.Default;
                 gd.RasterizerState = RasterizerState.CullNone;
-                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearSamplerState();
+                gd.SamplerStates[0] = GraphicsManager.GetQualityLinearWrapSamplerState();
 
-                Matrix view = Matrix.CreateLookAt(new Vector3(0, 0, 40f), Vector3.Zero, Vector3.Up);
-                Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(30f), (float)width / height, 1f, 100f);
+                // The camera sits 40 units in front of the item looking straight at it, which is just a pull-back.
+                // Built directly: Matrix.CreateLookAt returned NaN in Android release builds and blanked every preview.
+                Matrix view = Matrix.CreateTranslation(0f, 0f, -40f);
+                Matrix projection = Matrix.CreatePerspectiveFieldOfView(
+                    MathHelper.ToRadians(30f),
+                    (float)width / height,
+                    1f,
+                    100f);
 
                 Matrix baseRotation = ItemOrientationHelper.GetInventoryBaseRotation(def);
-
                 Matrix mouseRotation = Matrix.CreateRotationY(MathHelper.ToRadians(rotationAngle));
 
-                Vector3[] originalCorners = originalBounds.GetCorners();
-                Vector3 rotatedMin = new Vector3(float.MaxValue);
-                Vector3 rotatedMax = new Vector3(float.MinValue);
+                BoundingBox originalBounds = pose.Bounds;
+                originalBounds.GetCorners(_originalCornersBuffer);
+                Vector3 rotatedMin = new(float.MaxValue);
+                Vector3 rotatedMax = new(float.MinValue);
 
-                foreach (Vector3 corner in originalCorners)
+                for (int i = 0; i < _originalCornersBuffer.Length; i++)
                 {
-                    Vector3 rotatedCorner = Vector3.Transform(corner, baseRotation);
+                    Vector3 rotatedCorner = Vector3.Transform(_originalCornersBuffer[i], baseRotation);
                     rotatedMin = Vector3.Min(rotatedMin, rotatedCorner);
                     rotatedMax = Vector3.Max(rotatedMax, rotatedCorner);
                 }
 
-                BoundingBox rotatedBounds = new BoundingBox(rotatedMin, rotatedMax);
-                Vector3 rotatedSize = rotatedBounds.Max - rotatedBounds.Min;
-
-                const float camDist = 40f;
-                const float fillFactor = 0.80f;
-                float fovY = MathHelper.ToRadians(30f);
-                float aspect = MathF.Max(0.1f, (float)width / Math.Max(1, height));
-                float tanHalfY = MathF.Tan(fovY * 0.5f);
-                float tanHalfX = tanHalfY * aspect;
-
-                float halfX = MathF.Max(rotatedSize.X * 0.5f, 1e-4f);
-                float halfY = MathF.Max(rotatedSize.Y * 0.5f, 1e-4f);
-                float halfZ = MathF.Max(rotatedSize.Z * 0.5f, 0f);
-
-                float scaleY = (fillFactor * camDist * tanHalfY) / (halfY + fillFactor * halfZ * tanHalfY);
-                float scaleX = (fillFactor * camDist * tanHalfX) / (halfX + fillFactor * halfZ * tanHalfX);
-                float scale = MathF.Min(scaleX, scaleY);
-                if (halfZ > 1e-4f && scale * halfZ > camDist - 2f)
-                {
-                    scale = (camDist - 2f) / halfZ;
-                }
-                if (!float.IsFinite(scale) || scale <= 0f)
-                {
-                    scale = 15f / MathF.Max(rotatedSize.X, MathF.Max(rotatedSize.Y, MathF.Max(rotatedSize.Z, 1e-4f)));
-                }
-
+                Vector3 rotatedSize = rotatedMax - rotatedMin;
+                float largestDimension = Math.Max(rotatedSize.X, Math.Max(rotatedSize.Y, rotatedSize.Z));
+                float scale = largestDimension > 0.0001f ? 15f / largestDimension : 1f;
                 Vector3 originalCenter = (originalBounds.Min + originalBounds.Max) * 0.5f;
-
                 Matrix finalRotation = rotationAngle != 0f ? baseRotation * mouseRotation : baseRotation;
+                Matrix worldBase = Matrix.CreateScale(scale) *
+                                   finalRotation *
+                                   Matrix.CreateTranslation(-originalCenter * scale);
 
-                Matrix worldBase = Matrix.CreateScale(scale) * finalRotation * Matrix.CreateTranslation(-originalCenter * scale);
-
-                var transformedCorners = _transformedCornersBuffer;
-                for (int i = 0; i < originalCorners.Length; i++)
-                {
-                    transformedCorners[i] = Vector3.Transform(originalCorners[i], worldBase);
-                }
+                for (int i = 0; i < _originalCornersBuffer.Length; i++)
+                    _transformedCornersBuffer[i] = Vector3.Transform(_originalCornersBuffer[i], worldBase);
 
                 float minX = float.MaxValue, maxX = float.MinValue;
                 float minY = float.MaxValue, maxY = float.MinValue;
                 float minZ = float.MaxValue, maxZ = float.MinValue;
 
-                foreach (Vector3 corner in transformedCorners)
+                for (int i = 0; i < _transformedCornersBuffer.Length; i++)
                 {
-                    if (corner.X < minX) minX = corner.X;
-                    if (corner.X > maxX) maxX = corner.X;
-                    if (corner.Y < minY) minY = corner.Y;
-                    if (corner.Y > maxY) maxY = corner.Y;
-                    if (corner.Z < minZ) minZ = corner.Z;
-                    if (corner.Z > maxZ) maxZ = corner.Z;
+                    Vector3 corner = _transformedCornersBuffer[i];
+                    minX = Math.Min(minX, corner.X);
+                    maxX = Math.Max(maxX, corner.X);
+                    minY = Math.Min(minY, corner.Y);
+                    maxY = Math.Max(maxY, corner.Y);
+                    minZ = Math.Min(minZ, corner.Z);
+                    maxZ = Math.Max(maxZ, corner.Z);
                 }
 
-                float xOffset = -(minX + maxX) * 0.5f;
-                float yOffset = -(minY + maxY) * 0.5f;
-                float zOffset = -(minZ + maxZ) * 0.5f;
-
-                Matrix world = worldBase * Matrix.CreateTranslation(xOffset, yOffset, zOffset);
+                Matrix world = worldBase * Matrix.CreateTranslation(
+                    -(minX + maxX) * 0.5f,
+                    -(minY + maxY) * 0.5f,
+                    -(minZ + maxZ) * 0.5f);
                 Matrix worldViewProjection = world * view * projection;
-                Vector3 eyePosition = new Vector3(0f, 0f, 40f);
+                Vector3 eyePosition = new(0f, 0f, 40f);
+
+                // Dark-textured models disappear on the dark slot background: draw a soft light
+                // silhouette behind them (not in the original client, readability only).
+                // Not on Android: there the pass turned these previews (potions, pets, pendants) into black squares.
+                if (!OperatingSystem.IsAndroid() && IsDarkPreviewModel(bmd))
+                    RenderDarkModelOutline(gd, bmd, pose, world, view, projection, height);
 
                 bool useItemMaterial = props.ShouldUseItemMaterial &&
                                        Constants.ENABLE_ITEM_MATERIAL_SHADER &&
                                        GraphicsManager.Instance.ItemMaterialEffect != null;
-
-                var meshOrder = GetMeshRenderOrder(bmd);
 
                 if (!useItemMaterial)
                 {
@@ -540,173 +1254,350 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     Matrix oldV = effect.View;
                     Matrix oldP = effect.Projection;
                     Matrix oldW = effect.World;
+                    float oldAlpha = effect.Alpha;
+                    Vector3 oldDiffuse = effect.DiffuseColor;
+                    bool oldTextureEnabled = effect.TextureEnabled;
+                    bool oldVertexColorEnabled = effect.VertexColorEnabled;
+                    bool oldLightingEnabled = effect.LightingEnabled;
+                    bool oldFogEnabled = effect.FogEnabled;
+                    Texture2D oldTexture = effect.Texture;
 
-                    effect.View = view;
-                    effect.Projection = projection;
-                    effect.World = world;
-
-                    foreach (int meshIdx in meshOrder)
+                    try
                     {
-                        RenderMeshWithBlendState(gd, effect, bmd, meshIdx, bones);
-                    }
+                        // World effects share this BasicEffect. Their alpha, tint and
+                        // fog must never become part of a cached inventory thumbnail.
+                        effect.Alpha = 1f;
+                        effect.DiffuseColor = Vector3.One;
+                        effect.TextureEnabled = true;
+                        effect.VertexColorEnabled = true;
+                        effect.LightingEnabled = false;
+                        effect.FogEnabled = false;
+                        effect.View = view;
+                        effect.Projection = projection;
+                        effect.World = world;
 
-                    effect.View = oldV;
-                    effect.Projection = oldP;
-                    effect.World = oldW;
+                        for (int i = 0; i < pose.MeshOrder.Length; i++)
+                        {
+                            int meshIndex = pose.MeshOrder[i];
+                            RenderMeshWithBlendState(
+                                gd,
+                                effect,
+                                bmd,
+                                meshIndex,
+                                pose.Meshes[meshIndex]);
+                        }
+                    }
+                    finally
+                    {
+                        effect.View = oldV;
+                        effect.Projection = oldP;
+                        effect.World = oldW;
+                        effect.Alpha = oldAlpha;
+                        effect.DiffuseColor = oldDiffuse;
+                        effect.TextureEnabled = oldTextureEnabled;
+                        effect.VertexColorEnabled = oldVertexColorEnabled;
+                        effect.LightingEnabled = oldLightingEnabled;
+                        effect.FogEnabled = oldFogEnabled;
+                        effect.Texture = oldTexture;
+                    }
                 }
                 else
                 {
                     float shaderTime = ResolveEffectTime(gameTime);
-                    foreach (int meshIdx in meshOrder)
+                    ItemPreviewEffectBindings previewBindings = GetItemPreviewEffectBindings();
+                    previewBindings?.ShadowsEnabled?.SetValue(0f);
+                    try
                     {
-                        RenderMeshWithItemMaterialPreview(gd, bmd, meshIdx, bones, world, view, projection, worldViewProjection, eyePosition, props, shaderTime);
+                        for (int i = 0; i < pose.MeshOrder.Length; i++)
+                        {
+                            int meshIndex = pose.MeshOrder[i];
+                            RenderMeshWithItemMaterialPreview(
+                                gd,
+                                bmd,
+                                meshIndex,
+                                pose.Meshes[meshIndex],
+                                world,
+                                worldViewProjection,
+                                eyePosition,
+                                props,
+                                shaderTime);
+                        }
+                    }
+                    finally
+                    {
+                        // ItemMaterialEffect is shared with the world renderer. Restore its
+                        // shadow bindings once after the whole preview instead of per mesh.
+                        GraphicsManager.Instance.ShadowMapRenderer?.ApplyShadowParameters(
+                            previewBindings?.Effect,
+                            force: true);
                     }
                 }
 
+                didRender = true;
                 return rt;
             }
             catch
             {
-                if (createdNewTarget && rt != null && !rt.IsDisposed)
+                if (createdNewTarget && rt != null && !ReferenceEquals(rt, target))
                 {
-                    rt.Dispose();
+                    ReturnPreviewTarget(rt);
                     rt = null;
                 }
-                return target ?? rt;
+
+                throw;
             }
             finally
             {
                 if (capturedStates)
                 {
+                    Client.Main.Graphics.WorldFog.SetOnSharedEffects(true);
                     if (prevTargets != null && prevTargets.Length > 0)
-                    {
                         gd.SetRenderTargets(prevTargets);
-                    }
                     else
-                    {
                         gd.SetRenderTarget(null);
-                    }
 
+                    gd.Viewport = originalViewport;
+                    gd.ScissorRectangle = originalScissorRectangle;
                     gd.BlendState = originalBlendState;
                     gd.DepthStencilState = originalDepthStencilState;
                     gd.RasterizerState = originalRasterizerState;
                     gd.SamplerStates[0] = originalSamplerState;
-                    Client.Main.Graphics.WorldFog.SetOnSharedEffects(true);
                 }
             }
         }
 
-        private static List<int> GetMeshRenderOrder(Client.Data.BMD.BMD bmd)
-        {
-            var opaqueOrder = new List<int>();
-            var transparentOrder = new List<int>();
+        // ---- dark item outline ------------------------------------------------------------------------------
 
+        private const float DarkModelLuminance = 0.22f;
+        private static readonly Vector3 DarkOutlineColor = new(0.78f, 0.72f, 0.6f);
+        private const float DarkOutlineAlpha = 0.5f;
+        private static readonly Dictionary<string, float> _textureLuminance = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<BMD, bool> _darkModels = new(ReferenceComparer<BMD>.Instance);
+
+        /// <summary>Mean luminance of the model's opaque textures (decoded CPU data, cached) below the threshold.</summary>
+        private static bool IsDarkPreviewModel(BMD bmd)
+        {
+            if (_darkModels.TryGetValue(bmd, out bool dark))
+                return dark;
+
+            float sum = 0f;
+            int count = 0;
             for (int i = 0; i < bmd.Meshes.Length; i++)
             {
-                var mesh = bmd.Meshes[i];
-                bool isTransparent = !string.IsNullOrEmpty(mesh.BlendingMode) &&
-                                   mesh.BlendingMode != "Opaque";
-
-                if (isTransparent)
-                    transparentOrder.Add(i);
-                else
-                    opaqueOrder.Add(i);
+                string path = BMDLoader.Instance.GetTexturePath(bmd, bmd.Meshes[i].TexturePath);
+                if (string.IsNullOrEmpty(path))
+                    continue;
+                if (!TryGetTextureLuminance(path, out float luminance))
+                    return false; // texture data not decoded yet: decide on a later preview
+                sum += luminance;
+                count++;
             }
 
-            // Render opaque first, then transparent
-            var result = new List<int>(opaqueOrder.Count + transparentOrder.Count);
-            result.AddRange(opaqueOrder);
-            result.AddRange(transparentOrder);
-
-            return result;
+            dark = count > 0 && sum / count < DarkModelLuminance;
+            _darkModels[bmd] = dark;
+            return dark;
         }
 
-        private static void RenderMeshWithBlendState(GraphicsDevice gd, BasicEffect effect,
-                                                   Client.Data.BMD.BMD bmd, int meshIdx,
-                                                   Matrix[] bones)
+        private static bool TryGetTextureLuminance(string path, out float luminance)
         {
-            var mesh = bmd.Meshes[meshIdx];
+            if (_textureLuminance.TryGetValue(path, out luminance))
+                return true;
 
-            // Save current blend state
-            var currentBlendState = gd.BlendState;
-            var currentRasterizerState = gd.RasterizerState;
+            var info = TextureLoader.Instance.Get(path);
+            if (info?.Data == null || info.Data.Length == 0 || info.IsCompressed || (info.Components != 3 && info.Components != 4))
+            {
+                luminance = 0f;
+                return false;
+            }
+
+            int comps = info.Components;
+            int pixels = info.Data.Length / comps;
+            int step = Math.Max(1, pixels / 4096);
+            double total = 0d;
+            int samples = 0;
+            for (int p = 0; p < pixels; p += step)
+            {
+                int o = p * comps;
+                if (comps == 4 && info.Data[o + 3] < 128)
+                    continue; // cut-out texels are not visible
+                total += (0.299 * info.Data[o] + 0.587 * info.Data[o + 1] + 0.114 * info.Data[o + 2]) / 255.0;
+                samples++;
+            }
+
+            luminance = samples > 0 ? (float)(total / samples) : 1f;
+            _textureLuminance[path] = luminance;
+            return true;
+        }
+
+        /// <summary>
+        /// Light silhouette of the opaque meshes offset about one pixel in eight directions, drawn without depth so the
+        /// model rendered afterwards covers its centre.
+        /// </summary>
+        private static void RenderDarkModelOutline(
+            GraphicsDevice gd,
+            BMD bmd,
+            PreviewPoseGeometry pose,
+            Matrix world,
+            Matrix view,
+            Matrix projection,
+            int height)
+        {
+            var effect = GraphicsManager.Instance.BasicEffect3D;
+            Matrix oldV = effect.View, oldP = effect.Projection, oldW = effect.World;
+            float oldAlpha = effect.Alpha;
+            Vector3 oldDiffuse = effect.DiffuseColor;
+            bool oldTexture = effect.TextureEnabled, oldVertexColor = effect.VertexColorEnabled;
+            bool oldLighting = effect.LightingEnabled, oldFog = effect.FogEnabled;
+            var oldDepth = gd.DepthStencilState;
+            var oldBlend = gd.BlendState;
 
             try
             {
-                // Get custom BlendState from mesh configuration
-                BlendState customBlendState = GetBlendStateForMesh(mesh);
+                effect.TextureEnabled = false;
+                effect.VertexColorEnabled = true;
+                effect.LightingEnabled = false;
+                effect.FogEnabled = false;
+                effect.DiffuseColor = DarkOutlineColor;
+                effect.Alpha = DarkOutlineAlpha;
+                effect.View = view;
+                effect.Projection = projection;
+                gd.DepthStencilState = DepthStencilState.None;
+                gd.BlendState = BlendState.AlphaBlend;
 
-                // Apply BlendState
-                if (customBlendState != null)
+                // View: eye at z = 40 looking at the origin, 30 degree vertical field of view.
+                float pixel = 2f * 40f * MathF.Tan(MathHelper.ToRadians(15f)) / Math.Max(1, height);
+                for (int d = 0; d < 8; d++)
                 {
-                    gd.BlendState = customBlendState;
-                }
-
-                // Check if mesh needs two-sided rendering (for transparent/blend meshes)
-                bool isTwoSided = customBlendState != null && customBlendState != BlendState.Opaque;
-                if (isTwoSided)
-                {
-                    gd.RasterizerState = RasterizerState.CullNone;
-                }
-
-                // Generate vertex and index buffers
-                DynamicVertexBuffer vb = null;
-                DynamicIndexBuffer ib = null;
-
-                BMDLoader.Instance.GetModelBuffers(bmd, meshIdx, Color.White,
-                                                 bones, ref vb, ref ib, false);
-
-                if (vb != null && ib != null)
-                {
-                    // Set texture
-                    effect.Texture = TextureLoader.Instance.GetTexture2D(
-                                         BMDLoader.Instance.GetTexturePath(
-                                             bmd, mesh.TexturePath));
-
-                    // Render the mesh
-                    foreach (var pass in effect.CurrentTechnique.Passes)
+                    float a = d * MathHelper.PiOver4;
+                    effect.World = world * Matrix.CreateTranslation(MathF.Cos(a) * pixel * 1.2f, MathF.Sin(a) * pixel * 1.2f, 0f);
+                    for (int i = 0; i < pose.MeshOrder.Length; i++)
                     {
-                        pass.Apply();
-                        gd.SetVertexBuffer(vb);
-                        gd.Indices = ib;
-                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList,
-                                               0, 0, ib.IndexCount / 3);
+                        int meshIndex = pose.MeshOrder[i];
+                        var geometry = pose.Meshes[meshIndex];
+                        if (geometry == null || geometry.Skip || !geometry.IsValid)
+                            continue;
+                        var mesh = bmd.Meshes[meshIndex];
+                        BlendState meshBlend = GetBlendStateForMesh(mesh);
+                        if (meshBlend != null && meshBlend != BlendState.Opaque)
+                            continue;
+                        string path = BMDLoader.Instance.GetTexturePath(bmd, mesh.TexturePath);
+                        var info = string.IsNullOrEmpty(path) ? null : TextureLoader.Instance.Get(path);
+                        if (info == null || info.Components == 4)
+                            continue; // cut-out textures would outline their whole quads
+
+                        gd.SetVertexBuffer(geometry.VertexBuffer);
+                        gd.Indices = geometry.IndexBuffer;
+                        effect.CurrentTechnique.Passes[0].Apply();
+                        gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, geometry.IndexBuffer.IndexCount / 3);
                     }
                 }
             }
             finally
             {
-                // Always restore original states
-                gd.BlendState = currentBlendState;
-                gd.RasterizerState = currentRasterizerState;
+                effect.View = oldV;
+                effect.Projection = oldP;
+                effect.World = oldW;
+                effect.Alpha = oldAlpha;
+                effect.DiffuseColor = oldDiffuse;
+                effect.TextureEnabled = oldTexture;
+                effect.VertexColorEnabled = oldVertexColor;
+                effect.LightingEnabled = oldLighting;
+                effect.FogEnabled = oldFog;
+                gd.DepthStencilState = oldDepth;
+                gd.BlendState = oldBlend;
             }
         }
 
-        private static void RenderMeshWithItemMaterialPreview(GraphicsDevice gd,
-                                                              Client.Data.BMD.BMD bmd,
-                                                              int meshIdx,
-                                                              Matrix[] bones,
-                                                              Matrix world,
-                                                              Matrix view,
-                                                              Matrix projection,
-                                                              Matrix worldViewProjection,
-                                                              Vector3 eyePosition,
-                                                              in ItemRenderProperties props,
-                                                              float shaderTime)
+        private static void RenderMeshWithBlendState(
+            GraphicsDevice gd,
+            BasicEffect effect,
+            BMD bmd,
+            int meshIndex,
+            PreviewMeshGeometry geometry)
         {
-            var effect = GraphicsManager.Instance.ItemMaterialEffect;
-            if (effect == null)
-            {
+            if (geometry == null || geometry.Skip || !geometry.IsValid)
                 return;
-            }
 
-            var mesh = bmd.Meshes[meshIdx];
-
+            var mesh = bmd.Meshes[meshIndex];
             var currentBlendState = gd.BlendState;
             var currentRasterizerState = gd.RasterizerState;
 
             try
             {
+                BlendState customBlendState = GetBlendStateForMesh(mesh);
+                if (customBlendState != null)
+                    gd.BlendState = customBlendState;
+
+                if (customBlendState != null && customBlendState != BlendState.Opaque)
+                    gd.RasterizerState = RasterizerState.CullNone;
+
+                effect.Texture = TextureLoader.Instance.GetTexture2D(
+                    BMDLoader.Instance.GetTexturePath(bmd, mesh.TexturePath));
+                if (effect.Texture == null)
+                    return;
+
+                gd.SetVertexBuffer(geometry.VertexBuffer);
+                gd.Indices = geometry.IndexBuffer;
+
+                int primitiveCount = geometry.IndexBuffer.IndexCount / 3;
+                effect.CurrentTechnique.Passes[0].Apply();
+                gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
+            }
+            finally
+            {
+                gd.BlendState = currentBlendState;
+                gd.RasterizerState = currentRasterizerState;
+            }
+        }
+
+        private static bool CanUseFastItemPreviewShader(
+            ItemPreviewEffectBindings bindings,
+            in ItemRenderProperties props)
+        {
+            if (!Constants.ENABLE_FAST_MATERIAL_SHADERS ||
+                bindings?.FastTechnique == null ||
+                (props.EffectiveLevel & 0x0F) < 7 ||
+                props.IsExcellent ||
+                props.IsAncient)
+            {
+                return false;
+            }
+
+            bool isArmorPart = props.ItemGroup >= 7 && props.ItemGroup <= 11;
+            bool usesHighLevelArmor = isArmorPart &&
+                                      props.Level >= 11 &&
+                                      GraphicsManager.Instance.HasItemUpgradeTextures;
+            return !usesHighLevelArmor;
+        }
+
+        private static void RenderMeshWithItemMaterialPreview(GraphicsDevice gd,
+                                                              BMD bmd,
+                                                              int meshIdx,
+                                                              PreviewMeshGeometry geometry,
+                                                              Matrix world,
+                                                              Matrix worldViewProjection,
+                                                              Vector3 eyePosition,
+                                                              in ItemRenderProperties props,
+                                                              float shaderTime)
+        {
+            var bindings = GetItemPreviewEffectBindings();
+            if (bindings == null || geometry == null || geometry.Skip || !geometry.IsValid)
+                return;
+
+            var effect = bindings.Effect;
+            var mesh = bmd.Meshes[meshIdx];
+
+            var currentBlendState = gd.BlendState;
+            var currentRasterizerState = gd.RasterizerState;
+            var previousTechnique = effect.CurrentTechnique;
+
+            try
+            {
+                // Item previews use CPU-skinned VertexPositionColorNormalTexture buffers.
+                // Select the compact ordinary-upgrade shader only when no Ancient, Excellent
+                // or high-level armor material data is required.
+                bool fastShader = CanUseFastItemPreviewShader(bindings, props);
+                effect.CurrentTechnique = fastShader ? bindings.FastTechnique : bindings.Technique;
                 BlendState customBlendState = GetBlendStateForMesh(mesh);
                 if (customBlendState != null)
                 {
@@ -717,16 +1608,6 @@ namespace Client.Main.Controls.UI.Game.Inventory
                 if (isTwoSided)
                 {
                     gd.RasterizerState = RasterizerState.CullNone;
-                }
-
-                DynamicVertexBuffer vb = null;
-                DynamicIndexBuffer ib = null;
-
-                BMDLoader.Instance.GetModelBuffers(bmd, meshIdx, Color.White, bones, ref vb, ref ib, skipCache: false);
-
-                if (vb == null || ib == null)
-                {
-                    return;
                 }
 
                 var texturePath = BMDLoader.Instance.GetTexturePath(bmd, mesh.TexturePath);
@@ -741,33 +1622,64 @@ namespace Client.Main.Controls.UI.Game.Inventory
                     return;
                 }
 
-                effect.Parameters["World"]?.SetValue(world);
-                effect.Parameters["View"]?.SetValue(view);
-                effect.Parameters["Projection"]?.SetValue(projection);
-                effect.Parameters["WorldViewProjection"]?.SetValue(worldViewProjection);
-                effect.Parameters["EyePosition"]?.SetValue(eyePosition);
-                effect.Parameters["DiffuseTexture"]?.SetValue(texture);
-                effect.Parameters["ItemOptions"]?.SetValue(props.ItemOptions);
-                effect.Parameters["IsExcellent"]?.SetValue(props.IsExcellent);
-                effect.Parameters["IsAncient"]?.SetValue(props.IsAncient);
-                effect.Parameters["Time"]?.SetValue(shaderTime);
-                effect.Parameters["Alpha"]?.SetValue(1f);
+                bindings.World?.SetValue(world);
+                bindings.WorldViewProjection?.SetValue(worldViewProjection);
+                bindings.DiffuseTexture?.SetValue(texture);
 
-                gd.SetVertexBuffer(vb);
-                gd.Indices = ib;
+                GraphicsManager graphics = GraphicsManager.Instance;
+                if (!fastShader)
+                    bindings.EyePosition?.SetValue(eyePosition);
+                Texture2D fallback = graphics.BlackPixel ?? graphics.Pixel;
+                bindings.Chrome02Texture?.SetValue(graphics.ItemChrome02Texture ?? fallback);
+                bindings.Shiny01Texture?.SetValue(graphics.ItemShiny01Texture ?? fallback);
+                bindings.Chrome01Texture?.SetValue(graphics.ItemChrome01Texture ?? fallback);
+                bindings.IsExcellent?.SetValue(props.HasExcellentGlow);
+                bindings.IsAncient?.SetValue(props.IsAncient);
+                bindings.ItemChromeColor?.SetValue(Client.Main.Core.Utilities.ItemVisualRules.GetChromeColor(props.ItemGroup, props.ItemIndex));
+                bindings.ItemChrome2Tint?.SetValue(Client.Main.Core.Utilities.ItemVisualRules.GetChrome2Tint(props.ItemGroup, props.ItemIndex));
+                bindings.ItemAncientColor?.SetValue(Client.Main.Core.Utilities.ItemVisualRules.GetAncientColor(props.ItemGroup, props.ItemIndex));
 
-                int primitiveCount = ib.IndexCount / 3;
-                foreach (var pass in effect.CurrentTechnique.Passes)
-                {
-                    pass.Apply();
-                    gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
-                }
+                // Inventory items are drawn with a neutral white light (as the unlit BasicEffect
+                // path used for ordinary items), so upgrades only add their chrome passes.
+                bindings.AmbientLight?.SetValue(Vector3.One);
+                bindings.SunStrength?.SetValue(0f);
+                bindings.Effect?.Parameters["RimStrength"]?.SetValue(0f);
+                bindings.ShadowStrength?.SetValue(0f);
+                bindings.ItemOptions?.SetValue(props.ItemOptions);
+                graphics.SetItemAnimation(shaderTime);
+                bindings.Alpha?.SetValue(1f);
+
+                gd.SetVertexBuffer(geometry.VertexBuffer);
+                gd.Indices = geometry.IndexBuffer;
+
+                int primitiveCount = geometry.IndexBuffer.IndexCount / 3;
+                effect.CurrentTechnique.Passes[0].Apply();
+                gd.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, primitiveCount);
             }
             finally
             {
+                effect.CurrentTechnique = previousTechnique;
                 gd.BlendState = currentBlendState;
                 gd.RasterizerState = currentRasterizerState;
             }
+        }
+
+        private static EffectTechnique FindTechnique(Effect effect, string techniqueName)
+        {
+            if (effect == null || string.IsNullOrEmpty(techniqueName))
+            {
+                return null;
+            }
+
+            foreach (var technique in effect.Techniques)
+            {
+                if (string.Equals(technique.Name, techniqueName, StringComparison.Ordinal))
+                {
+                    return technique;
+                }
+            }
+
+            return null;
         }
 
         private static BlendState GetBlendStateForMesh(Client.Data.BMD.BMDTextureMesh mesh)

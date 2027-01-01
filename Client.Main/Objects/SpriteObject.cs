@@ -19,25 +19,30 @@ namespace Client.Main.Objects
 
         public abstract string TexturePath { get; }
 
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(
+            forceVisibleInLoginWorld: true);
+
         public SpriteObject()
         {
             BoundingBoxColor = Color.Red;
         }
 
-        public override async Task Load()
+        public override async Task LoadContent()
         {
-            await base.Load();
+            await base.LoadContent();
 
-            TextureData = await TextureLoader.Instance.Prepare(TexturePath);
+            // Complete the GPU upload before WorldObject.Load publishes Ready. A short
+            // lived sprite must not age/dispose while its first texture is still loading.
+            SpriteTexture = await TextureLoader.Instance.PrepareAndGetTexture(TexturePath);
+            TextureData = TextureLoader.Instance.Get(TexturePath);
 
-            if (TextureData != null)
+            if (TextureData != null && SpriteTexture != null)
             {
                 SpriteBatch = GraphicsManager.Instance.Sprite;
-                SpriteTexture = TextureLoader.Instance.GetTexture2D(TexturePath);
             }
             else
             {
-                Status = Models.GameControlStatus.Error;
+                throw new InvalidOperationException($"Unable to load sprite texture '{TexturePath}'.");
             }
         }
 
@@ -100,6 +105,9 @@ namespace Client.Main.Objects
         public override void Dispose()
         {
             base.Dispose();
+            if (IsLoadInProgress)
+                return;
+
             SpriteBatch = null;
             SpriteTexture = null;
         }

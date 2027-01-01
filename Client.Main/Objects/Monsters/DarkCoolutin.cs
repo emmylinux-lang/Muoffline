@@ -1,4 +1,4 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -7,16 +7,9 @@ using System.Threading.Tasks;
 
 namespace Client.Main.Objects.Monsters
 {
-    public class DarkCoolutin : MonsterObject
+    [NpcInfo(564, "Dark Coolutin")]
+    public class DarkCoolutin : Coolutin
     {
-        public DarkCoolutin()
-        {
-        }
-
-        public override async Task Load()
-        {
-            Model = await BMDLoader.Instance.Prepare($"Monster/Monster208.bmd");
-            await base.Load();
-        }
+        protected override string ModelPath => "Monster/Monster208.bmd";
     }
 }

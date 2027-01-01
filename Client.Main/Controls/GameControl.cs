@@ -21,43 +21,214 @@ namespace Client.Main.Controls
 
         // Fields
         private Point _controlSize, _viewSize;
+        private GameControl _parent;
+        private ControlAlign _align;
+        private bool _autoViewSize = true;
+        private int _x, _y;
+        private float _scale = 1f;
+        private Margin _margin = Margin.Empty;
+        private Margin _padding = new Margin();
+        private Point _offset;
+        private bool _visible = true;
+        private bool _layoutDirty = true;
         private bool _isCurrentlyPressedByMouse = false;
+        private Point _cachedDisplayPosition;
+        private Point _cachedDisplaySize;
+        private Rectangle _cachedDisplayRectangle;
+        private int _displayRevision = 1;
+        private int _cachedDisplayRevision;
+        private int _cachedParentDisplayGeneration = -1;
+        private int _displayGeneration;
         private static readonly ILogger _logger = Microsoft.Extensions.Logging.LoggerFactory.Create(builder => { }).CreateLogger<GameControl>();
 
         // Properties
         public GraphicsDevice GraphicsDevice => MuGame.Instance.GraphicsDevice;
         public GameControl Root => Parent?.Root ?? this;
-        public GameControl Parent { get; set; }
+        public GameControl Parent
+        {
+            get => _parent;
+            set
+            {
+                if (ReferenceEquals(_parent, value))
+                    return;
+
+                _parent = value;
+                MarkLayoutDirty();
+            }
+        }
         public BaseScene Scene => this is BaseScene scene ? scene : Parent?.Scene;
         public virtual WorldControl World => Scene?.World;
 
         public ChildrenCollection<GameControl> Controls { get; private set; }
         public GameControlStatus Status { get; protected set; } = GameControlStatus.NonInitialized;
-        public ControlAlign Align { get; set; }
-        public bool AutoViewSize { get; set; } = true;
+        public ControlAlign Align
+        {
+            get => _align;
+            set
+            {
+                if (_align == value)
+                    return;
+
+                _align = value;
+                MarkLayoutDirty();
+            }
+        }
+        public bool AutoViewSize
+        {
+            get => _autoViewSize;
+            set
+            {
+                if (_autoViewSize == value)
+                    return;
+
+                _autoViewSize = value;
+                MarkLayoutDirty();
+            }
+        }
         public bool Interactive { get; set; }
-        public int X { get; set; }
-        public int Y { get; set; }
-        public Point ControlSize { get => _controlSize; set => _controlSize = value; }
+        /// <summary>
+        /// Allows non-interactive controls to still capture pointer hit-testing in scene input routing.
+        /// Defaults to false to keep click-through behavior for visual-only overlays.
+        /// </summary>
+        public bool CapturePointerWhenNonInteractive { get; set; }
+        public int X
+        {
+            get => _x;
+            set
+            {
+                if (_x == value)
+                    return;
+
+                _x = value;
+                MarkLayoutDirty();
+            }
+        }
+        public int Y
+        {
+            get => _y;
+            set
+            {
+                if (_y == value)
+                    return;
+
+                _y = value;
+                MarkLayoutDirty();
+            }
+        }
+        public Point ControlSize
+        {
+            get => _controlSize;
+            set
+            {
+                if (_controlSize == value)
+                    return;
+
+                _controlSize = value;
+                MarkLayoutDirty();
+            }
+        }
         public Point ViewSize
         {
             get => _viewSize;
-            set { if (_viewSize != value) { _viewSize = value; OnScreenSizeChanged(); } }
+            set
+            {
+                if (_viewSize == value)
+                    return;
+
+                _viewSize = value;
+                MarkLayoutDirty();
+                OnScreenSizeChanged();
+            }
         }
-        public float Scale { get; set; } = 1f;
-        public Margin Margin { get; set; } = Margin.Empty;
-        public Margin Padding { get; set; } = new Margin();
+        public float Scale
+        {
+            get => _scale;
+            set
+            {
+                if (Math.Abs(_scale - value) < 0.0001f)
+                    return;
+
+                _scale = value;
+                MarkLayoutDirty();
+            }
+        }
+        public Margin Margin
+        {
+            get => _margin;
+            set
+            {
+                if (EqualityComparer<Margin>.Default.Equals(_margin, value))
+                    return;
+
+                _margin = value;
+                MarkLayoutDirty();
+            }
+        }
+        public Margin Padding
+        {
+            get => _padding;
+            set
+            {
+                if (EqualityComparer<Margin>.Default.Equals(_padding, value))
+                    return;
+
+                _padding = value;
+                MarkLayoutDirty();
+            }
+        }
         public Color BorderColor { get; set; }
         public int BorderThickness { get; set; } = 0;
         public Color BackgroundColor { get; set; } = Color.Transparent;
-        public Point Offset { get; set; }
-        public virtual Point DisplayPosition => new(
-            (Parent?.DisplayRectangle.X ?? 0) + X + Margin.Left - Margin.Right + Offset.X,
-            (Parent?.DisplayRectangle.Y ?? 0) + Y + Margin.Top - Margin.Bottom + Offset.Y
-        );
-        public virtual Point DisplaySize => new((int)(ViewSize.X * Scale), (int)(ViewSize.Y * Scale));
-        public virtual Rectangle DisplayRectangle => new(DisplayPosition, DisplaySize);
-        public bool Visible { get; set; } = true;
+        public Point Offset
+        {
+            get => _offset;
+            set
+            {
+                if (_offset == value)
+                    return;
+
+                _offset = value;
+                MarkLayoutDirty();
+            }
+        }
+        public virtual Point DisplayPosition
+        {
+            get
+            {
+                EnsureDisplayCache();
+                return _cachedDisplayPosition;
+            }
+        }
+
+        public virtual Point DisplaySize
+        {
+            get
+            {
+                EnsureDisplayCache();
+                return _cachedDisplaySize;
+            }
+        }
+
+        public virtual Rectangle DisplayRectangle
+        {
+            get
+            {
+                EnsureDisplayCache();
+                return _cachedDisplayRectangle;
+            }
+        }
+        public bool Visible
+        {
+            get => _visible;
+            set
+            {
+                if (_visible == value)
+                    return;
+
+                _visible = value;
+                MarkLayoutDirty();
+            }
+        }
 
         // Added property for storing additional data (e.g., design info)
         public object Tag { get; set; }
@@ -70,6 +241,32 @@ namespace Client.Main.Controls
         public bool IsMousePressed { get; set; }
         public bool HasFocus => Scene?.FocusControl == this;
 
+        /// <summary>
+        /// True when the topmost UI control under the pointer (<see cref="BaseScene.MouseHoverControl"/>) is neither
+        /// this control nor one of its descendants, i.e. another window covers it at the pointer.
+        /// </summary>
+        /// <summary>
+        /// The pointer position for this control's own hit tests: off-screen while another window covers it, so
+        /// hovers and clicks go only to the window on top. Window dragging keeps using the real position.
+        /// </summary>
+        public Point PointerForHitTest(Point position) =>
+            IsCoveredByOtherUi() ? new Point(-100000, -100000) : position;
+
+        public bool IsCoveredByOtherUi()
+        {
+            BaseScene scene = Scene;
+            GameControl top = scene?.MouseHoverControl;
+            if (top == null || ReferenceEquals(top, scene) || ReferenceEquals(top, scene.World) || ReferenceEquals(this, scene))
+                return false;
+
+            for (GameControl control = top; control != null; control = control.Parent)
+            {
+                if (ReferenceEquals(control, this))
+                    return false;
+            }
+            return true;
+        }
+
         // Events
         public event EventHandler Click;
         public event EventHandler SizeChanged;
@@ -80,12 +277,17 @@ namespace Client.Main.Controls
         protected GameControl()
         {
             Controls = new ChildrenCollection<GameControl>(this);
+            Controls.ControlAdded += OnChildCollectionChanged;
+            Controls.ControlRemoved += OnChildCollectionChanged;
         }
 
         protected virtual MouseState CurrentMouseState => MuGame.Instance.Mouse;
         protected virtual MouseState PreviousMouseState => MuGame.Instance.PrevMouseState;
 
         // Public Methods
+        // Transparent HUD gaps and popup lists need the same hit area in the scene and in the control.
+        internal virtual bool ContainsUiPoint(Point point) => DisplayRectangle.Contains(point);
+
         public virtual bool OnClick()
         {
             // Focus this control when clicked, if it's interactive.
@@ -114,28 +316,45 @@ namespace Client.Main.Controls
             {
                 Status = GameControlStatus.Initializing;
 
-                var taskList = new List<Task>(Controls.Count);
+                var controls = Controls.GetSnapshotArray();
+                var taskList = new List<Task>(controls.Length);
 
-                for (int i = 0; i < Controls.Count; i++)
+                for (int i = 0; i < controls.Length; i++)
                 {
-                    var control = Controls[i];
+                    var control = controls[i];
                     if (control.Status == GameControlStatus.NonInitialized)
                         taskList.Add(control.Initialize());
                 }
 
                 await Task.WhenAll(taskList);
 
+                if (Status == GameControlStatus.Disposed)
+                    return;
+                if (this is WalkableWorldControl world && world.Terrain.Status != GameControlStatus.Ready)
+                    throw new InvalidOperationException($"Terrain for World{world.WorldIndex} failed to load.", world.Terrain.InitializationError);
+
                 await Load();
+                // Map-specific AfterLoad implementations update the shared walker and camera.
+                if (this is WalkableWorldControl && !MuGame.IsMainThread && MuGame.Instance != null && MuGame.FrameIndex > 0)
+                    await MuGame.YieldToNextFrameAsync("World.AfterLoad");
+                if (Status is GameControlStatus.Error or GameControlStatus.Disposed)
+                    return;
                 AfterLoad();
 
-                Status = GameControlStatus.Ready;
+                if (Status == GameControlStatus.Initializing)
+                    Status = GameControlStatus.Ready;
             }
             catch (Exception e)
             {
-                _logger?.LogDebug(e, "Exception in GameControl");
-                Status = GameControlStatus.Error;
+                _logger?.LogError(e, "Failed to initialize control {ControlType}", GetType().FullName);
+                InitializationError = e;
+                if (Status != GameControlStatus.Disposed)
+                    Status = GameControlStatus.Error;
             }
         }
+
+        /// <summary>The exception that left this control in the Error status, if any.</summary>
+        public Exception InitializationError { get; private set; }
 
         public virtual Task Load()
         {
@@ -144,8 +363,9 @@ namespace Client.Main.Controls
 
         public virtual void AfterLoad()
         {
-            for (int i = 0; i < Controls.Count; i++)
-                Controls[i].AfterLoad();
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+                controls[i].AfterLoad();
         }
 
         public virtual void Update(GameTime gameTime)
@@ -158,119 +378,86 @@ namespace Client.Main.Controls
 
             if (Status != GameControlStatus.Ready || !Visible) return;
 
-            // Cache mouse and display rectangle to avoid repeated property lookups
-            var mouse = CurrentMouseState;
-            var prevMouse = PreviousMouseState;
-            Rectangle rect = DisplayRectangle;
-            Point mousePosition = mouse.Position;
-            IsMouseOver = Interactive &&
-                          mousePosition.X >= rect.X && mousePosition.X <= rect.X + rect.Width &&
-                          mousePosition.Y >= rect.Y && mousePosition.Y <= rect.Y + rect.Height;
-
-            // moved: Scene.MouseControl = this; 
-            // MouseControl is now determined by BaseScene to ensure topmost logic.
-
-            if (Interactive && Visible) // process clicks only if interactive and visible
+            // Non-interactive visual controls make up most of the UI tree. Avoid fetching
+            // mouse state and recursively calculating DisplayRectangle unless the control can
+            // consume or explicitly capture pointer input.
+            bool needsPointerHitTest = Interactive || CapturePointerWhenNonInteractive;
+            if (!needsPointerHitTest)
             {
-                bool blockedByGuard = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed ||
-                                      Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
-                if (blockedByGuard)
-                {
-                    if (mouse.LeftButton == ButtonState.Released)
-                    {
-                        _isCurrentlyPressedByMouse = false;
-                    }
-                    IsMousePressed = false;
-                }
-                else if (IsMouseOver) // mouse is currently over this control
-                {
-                    if (mouse.LeftButton == ButtonState.Pressed)
-                    {
-                        IsMousePressed = true; // for UI styling, indicate it's being pressed
-                        if (prevMouse.LeftButton == ButtonState.Released)
-                        {
-                            _isCurrentlyPressedByMouse = true; // this control initiated the press sequence
-                            Scene?.FocusControlIfInteractive(this); // attempt to set focus
-                        }
-                    }
-                    else if (mouse.LeftButton == ButtonState.Released)
-                    {
-                        // mouse is released WHILE OVER this control
-                        if (_isCurrentlyPressedByMouse && prevMouse.LeftButton == ButtonState.Pressed)
-                        {
-                            // click occurred (press and release over this control)
-                            if (OnClick()) // call OnClick and check if it was handled
-                            {
-                                if (Scene is BaseScene baseScene && this != baseScene.World)
-                                {
-                                    baseScene.SetMouseInputConsumed();
-                                    Client.Main.Controls.UI.Mobile.MobileInputGuard.ConsumeMouseUntilRelease(baseScene);
-                                }
-                            }
-                        }
-                        _isCurrentlyPressedByMouse = false; // reset press initiator
-                        IsMousePressed = false; // reset styling state
-                    }
-                }
-                else // mouse is not over this control
-                {
-                    IsMousePressed = false; // not pressed for styling if mouse isn't over
-                    // if mouse was pressed on this control but then dragged off and released elsewhere,
-                    // reset if mouse is released not over this control.
-                    if (mouse.LeftButton == ButtonState.Released)
-                    {
-                        _isCurrentlyPressedByMouse = false;
-                    }
-                }
-            }
-            else // not interactive or not visible
-            {
+                IsMouseOver = false;
                 IsMousePressed = false;
                 _isCurrentlyPressedByMouse = false;
             }
-
-            // Iterate over a copy for updating children to prevent collection modification issues
-            // Use direct iteration with bounds checking to avoid ToArray() allocation
-            for (int i = Controls.Count - 1; i >= 0; i--)
+            else
             {
-                if (i >= Controls.Count) continue; // Skip if collection was modified
-                var control = Controls[i];
-                // If a control was disposed by a previous sibling's update in the same frame,
-                // it might still be in `childrenToUpdate` but its Status would be Disposed.
-                if (control.Status != GameControlStatus.Disposed)
+                var mouse = CurrentMouseState;
+                IsMouseOver = ContainsUiPoint(mouse.Position);
+
+                // A window lying on top owns the pointer: controls underneath it are not "under the mouse", so they
+                // neither hover nor take clicks meant for the window above.
+                if (IsMouseOver && IsCoveredByOtherUi())
+                    IsMouseOver = false;
+
+                if (!Interactive)
+                {
+                    IsMousePressed = false;
+                    _isCurrentlyPressedByMouse = false;
+                }
+                else
+                {
+                    var previousMouse = PreviousMouseState;
+                    if (IsMouseOver)
+                    {
+                        if (mouse.LeftButton == ButtonState.Pressed)
+                        {
+                            IsMousePressed = true;
+                            if (previousMouse.LeftButton == ButtonState.Released)
+                            {
+                                _isCurrentlyPressedByMouse = true;
+                                Scene?.FocusControlIfInteractive(this);
+                            }
+                        }
+                        else
+                        {
+                            if (_isCurrentlyPressedByMouse && previousMouse.LeftButton == ButtonState.Pressed && OnClick())
+                            {
+                                if (Scene is BaseScene baseScene && this != baseScene.World)
+                                    baseScene.SetMouseInputConsumed();
+                            }
+
+                            _isCurrentlyPressedByMouse = false;
+                            IsMousePressed = false;
+                        }
+                    }
+                    else
+                    {
+                        IsMousePressed = false;
+                        if (mouse.LeftButton == ButtonState.Released)
+                            _isCurrentlyPressedByMouse = false;
+                    }
+                }
+            }
+
+            // Iterate over the cached immutable snapshot. It is rebuilt only when the
+            // collection changes, avoiding one lock for Count and another for every index.
+            var controls = Controls.GetSnapshotArray();
+            // BaseScene updates its cursor once the world has resolved this frame's hover.
+            var deferredCursor = (this as BaseScene)?.Cursor;
+            for (int i = controls.Length - 1; i >= 0; i--)
+            {
+                var control = controls[i];
+                // A child removed by a previous sibling remains in this frame's snapshot,
+                // so skip it when disposal already completed.
+                if (control.Status != GameControlStatus.Disposed &&
+                    !ReferenceEquals(control, deferredCursor) &&
+                    ReferenceEquals(control.Parent, this))
                 {
                     control.Update(gameTime);
                 }
             }
 
-            if (AutoViewSize)
-            {
-                int maxWidth = 0, maxHeight = 0;
-                // For AutoViewSize, iterate over the current Controls collection
-                // Use for loop to avoid ToArray() allocation
-                for (int j = 0; j < Controls.Count; j++)
-                {
-                    var control = Controls[j];
-                    if (control.Status == GameControlStatus.Disposed) continue; // Skip disposed controls for layout
-
-                    int controlWidth = control.DisplaySize.X + control.Margin.Left;
-                    int controlHeight = control.DisplaySize.Y + control.Margin.Top;
-
-                    if (!Align.HasFlag(ControlAlign.Left))
-                        controlWidth += control.X;
-                    if (!Align.HasFlag(ControlAlign.Bottom))
-                        controlHeight += control.Y;
-
-                    if (controlWidth > maxWidth)
-                        maxWidth = controlWidth;
-                    if (controlHeight > maxHeight)
-                        maxHeight = controlHeight;
-                }
-                ViewSize = new Point(Math.Max(ControlSize.X, maxWidth), Math.Max(ControlSize.Y, maxHeight));
-            }
-
-            if (Align != ControlAlign.None)
-                AlignControl();
+            if (_layoutDirty)
+                RecalculateLayout();
         }
 
         public virtual bool ProcessMouseScroll(int scrollDelta)
@@ -281,23 +468,6 @@ namespace Client.Main.Controls
             return false;
         }
 
-        internal virtual bool ContainsUiPoint(Point point) => DisplayRectangle.Contains(point);
-
-        public Point PointerForHitTest(Point position) =>
-            IsCoveredByOtherUi() ? new Point(-100000, -100000) : position;
-
-        public bool IsCoveredByOtherUi()
-        {
-            var top = Scene?.MouseHoverControl;
-            if (top == null || ReferenceEquals(top, this) || ReferenceEquals(top, Scene?.World))
-                return false;
-            for (var c = top; c != null; c = c.Parent)
-                if (ReferenceEquals(c, this)) return false;
-            for (var c = Parent; c != null; c = c.Parent)
-                if (ReferenceEquals(c, top)) return false;
-            return true;
-        }
-
         public virtual async Task PreloadAssetsAsync()
         {
             if (this is TextureControl tc && !string.IsNullOrEmpty(tc.TexturePath))
@@ -305,11 +475,9 @@ namespace Client.Main.Controls
                 await TextureLoader.Instance.PrepareAndGetTexture(tc.TexturePath);
             }
 
-            for (int i = 0; i < Controls.Count; i++)
-            {
-                var child = Controls[i];
-                await child.PreloadAssetsAsync();
-            }
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+                await controls[i].PreloadAssetsAsync();
         }
 
         public virtual void Draw(GameTime gameTime)
@@ -320,13 +488,13 @@ namespace Client.Main.Controls
             DrawBackground();
             DrawBorder();
 
-            GraphicsDevice.SamplerStates[0] = SamplerState.LinearWrap;
-            GraphicsDevice.RasterizerState = RasterizerState.CullNone;
-            GraphicsDevice.DepthStencilState = DepthStencilState.Default;
-            GraphicsDevice.BlendState = BlendState.Opaque; // Usually AlphaBlend for UI
-
-            for (int i = 0; i < Controls.Count; i++)
-                Controls[i].Draw(gameTime);
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+            {
+                var child = controls[i];
+                if (ReferenceEquals(child.Parent, this))
+                    child.Draw(gameTime);
+            }
         }
 
         public virtual void DrawAfter(GameTime gameTime)
@@ -334,19 +502,25 @@ namespace Client.Main.Controls
             if (Status != GameControlStatus.Ready || !Visible)
                 return;
 
-            for (int i = 0; i < Controls.Count; i++)
-                Controls[i].DrawAfter(gameTime);
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+            {
+                var child = controls[i];
+                if (ReferenceEquals(child.Parent, this))
+                    child.DrawAfter(gameTime);
+            }
         }
 
         public virtual void Dispose()
         {
             if (NonDisposable) return;
 
-            // Use reverse iteration to avoid ToArray() allocation
-            for (int i = Controls.Count - 1; i >= 0; i--)
-            {
-                Controls[i].Dispose();
-            }
+            Controls.ControlAdded -= OnChildCollectionChanged;
+            Controls.ControlRemoved -= OnChildCollectionChanged;
+
+            var controls = Controls.GetSnapshotArray();
+            for (int i = controls.Length - 1; i >= 0; i--)
+                controls[i].Dispose();
 
             Controls.Clear();
 
@@ -364,23 +538,137 @@ namespace Client.Main.Controls
         {
             if (Status == GameControlStatus.Disposed) return;
             if (Parent == null) return;
-            if (Parent.Controls.Count == 0 || Parent.Controls[^1] == this) return; // Check count before accessing ^1
-            var currentParent = Parent; // Store parent in case 'this' is removed and Parent becomes null
-            currentParent.Controls.Remove(this);
-            currentParent.Controls.Add(this);
+            var siblings = Parent.Controls.GetSnapshotArray();
+            if (siblings.Length == 0 || siblings[^1] == this) return;
+            Parent.Controls.MoveToEnd(this);
         }
 
         public void SendToBack()
         {
             if (Status == GameControlStatus.Disposed) return;
             if (Parent == null) return;
-            if (Parent.Controls.Count == 0 || Parent.Controls[0] == this) return; // Check count before accessing [0]
-            var currentParent = Parent;
-            currentParent.Controls.Remove(this);
-            currentParent.Controls.Insert(0, this);
+            var siblings = Parent.Controls.GetSnapshotArray();
+            if (siblings.Length == 0 || siblings[0] == this) return;
+            Parent.Controls.MoveToStart(this);
         }
 
         // Protected Methods
+        private void OnChildCollectionChanged(GameControl child)
+        {
+            MarkLayoutDirty();
+        }
+
+        private void RecalculateLayout()
+        {
+            if (AutoViewSize)
+            {
+                int maxWidth = 0;
+                int maxHeight = 0;
+
+                var controls = Controls.GetSnapshotArray();
+                for (int i = 0; i < controls.Length; i++)
+                {
+                    var control = controls[i];
+                    if (control.Status == GameControlStatus.Disposed)
+                        continue;
+
+                    int controlWidth = control.DisplaySize.X + control.Margin.Left;
+                    int controlHeight = control.DisplaySize.Y + control.Margin.Top;
+
+                    if (!Align.HasFlag(ControlAlign.Left))
+                        controlWidth += control.X;
+                    if (!Align.HasFlag(ControlAlign.Bottom))
+                        controlHeight += control.Y;
+
+                    maxWidth = Math.Max(maxWidth, controlWidth);
+                    maxHeight = Math.Max(maxHeight, controlHeight);
+                }
+
+                Point requiredSize = new(
+                    Math.Max(ControlSize.X, maxWidth),
+                    Math.Max(ControlSize.Y, maxHeight));
+
+                if (_viewSize != requiredSize)
+                {
+                    _viewSize = requiredSize;
+                    InvalidateDisplayCache();
+                    OnScreenSizeChanged();
+                }
+            }
+
+            if (Align != ControlAlign.None)
+                AlignControl();
+
+            _layoutDirty = false;
+        }
+
+        protected void MarkLayoutDirty()
+        {
+            _layoutDirty = true;
+            InvalidateDisplayCache();
+
+            if (Parent != null)
+            {
+                Parent._layoutDirty = true;
+                Parent.InvalidateDisplayCache();
+            }
+
+            if (Controls == null)
+                return;
+
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+            {
+                controls[i]._layoutDirty = true;
+                controls[i].InvalidateDisplayCache();
+            }
+        }
+
+        private void InvalidateDisplayCache()
+        {
+            unchecked
+            {
+                _displayRevision++;
+                if (_displayRevision == 0)
+                    _displayRevision = 1;
+            }
+        }
+
+        private void EnsureDisplayCache()
+        {
+            Rectangle parentRectangle = default;
+            int parentGeneration = 0;
+            if (Parent != null)
+            {
+                Parent.EnsureDisplayCache();
+                parentRectangle = Parent._cachedDisplayRectangle;
+                parentGeneration = Parent._displayGeneration;
+            }
+
+            if (_cachedDisplayRevision == _displayRevision &&
+                _cachedParentDisplayGeneration == parentGeneration)
+            {
+                return;
+            }
+
+            _cachedDisplayPosition = new Point(
+                parentRectangle.X + _x + _margin.Left - _margin.Right + _offset.X,
+                parentRectangle.Y + _y + _margin.Top - _margin.Bottom + _offset.Y);
+            _cachedDisplaySize = new Point(
+                (int)(_viewSize.X * _scale),
+                (int)(_viewSize.Y * _scale));
+            _cachedDisplayRectangle = new Rectangle(_cachedDisplayPosition, _cachedDisplaySize);
+            _cachedDisplayRevision = _displayRevision;
+            _cachedParentDisplayGeneration = parentGeneration;
+
+            unchecked
+            {
+                _displayGeneration++;
+                if (_displayGeneration == 0)
+                    _displayGeneration = 1;
+            }
+        }
+
         protected virtual void AlignControl()
         {
             if (Parent == null)
@@ -425,20 +713,29 @@ namespace Client.Main.Controls
             if (BorderThickness <= 0 || BorderColor.A == 0) // Check alpha for transparency
                 return;
 
-            Color finalBorderColor = BorderColor * Alpha; // Apply control's alpha
+            Color finalBorderColor = BorderColor * Alpha;
+            Rectangle rectangle = DisplayRectangle;
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            SpriteBatch sprite = GraphicsManager.Instance.Sprite;
 
-            // Top border
-            GraphicsManager.Instance.Sprite.Draw(GraphicsManager.Instance.Pixel, new Rectangle(DisplayRectangle.X, DisplayRectangle.Y, DisplayRectangle.Width, BorderThickness), finalBorderColor);
-            // Bottom border
-            GraphicsManager.Instance.Sprite.Draw(GraphicsManager.Instance.Pixel, new Rectangle(DisplayRectangle.X, DisplayRectangle.Y + DisplayRectangle.Height - BorderThickness, DisplayRectangle.Width, BorderThickness), finalBorderColor);
-            // Left border
-            GraphicsManager.Instance.Sprite.Draw(GraphicsManager.Instance.Pixel, new Rectangle(DisplayRectangle.X, DisplayRectangle.Y, BorderThickness, DisplayRectangle.Height), finalBorderColor);
-            // Right border
-            GraphicsManager.Instance.Sprite.Draw(GraphicsManager.Instance.Pixel, new Rectangle(DisplayRectangle.X + DisplayRectangle.Width - BorderThickness, DisplayRectangle.Y, BorderThickness, DisplayRectangle.Height), finalBorderColor);
+            sprite.Draw(pixel, new Rectangle(rectangle.X, rectangle.Y, rectangle.Width, BorderThickness), finalBorderColor);
+            sprite.Draw(pixel, new Rectangle(rectangle.X, rectangle.Bottom - BorderThickness, rectangle.Width, BorderThickness), finalBorderColor);
+            sprite.Draw(pixel, new Rectangle(rectangle.X, rectangle.Y, BorderThickness, rectangle.Height), finalBorderColor);
+            sprite.Draw(pixel, new Rectangle(rectangle.Right - BorderThickness, rectangle.Y, BorderThickness, rectangle.Height), finalBorderColor);
         }
 
         protected virtual void OnScreenSizeChanged()
         {
+            if (Parent != null)
+                Parent._layoutDirty = true;
+
+            var controls = Controls.GetSnapshotArray();
+            for (int i = 0; i < controls.Length; i++)
+            {
+                controls[i]._layoutDirty = true;
+                controls[i].InvalidateDisplayCache();
+            }
+
             SizeChanged?.Invoke(this, EventArgs.Empty);
         }
     }

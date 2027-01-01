@@ -75,13 +75,12 @@ namespace Client.Main.Controllers
         private const int CombatVoicesPerSample = 3;
         private const double MaxCombatSoundDelayMs = 220.0;
         private readonly Dictionary<string, (double StartMs, int Voices)> _recentCombatSounds = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly bool TraceCombatSound = Environment.GetEnvironmentVariable("MU_STRESS_ATTACK_AUDIO") == "1";
 
         private SoundController()
         {
             SoundEffect.MasterVolume = 1f;
         }
-
-        public string CurrentBackgroundMusicPath => _currentBackgroundMusicPath;
 
         public event Action<string> BackgroundMusicEnded;
 
@@ -539,7 +538,7 @@ namespace Client.Main.Controllers
                     _singleChannelLoads.Remove(relativePath);
                     if (sound != null && !_disposed)
                         PlayBufferSingleChannel(relativePath);
-                });
+                }, MainThreadDispatcher.WorkPriority.High, "SoundController.PlaySingleChannel");
             }
             catch (Exception ex)
             {
@@ -548,7 +547,7 @@ namespace Client.Main.Controllers
                 {
                     if (generation == Volatile.Read(ref _cacheGeneration))
                         _singleChannelLoads.Remove(relativePath);
-                });
+                }, MainThreadDispatcher.WorkPriority.High, "SoundController.ClearSingleChannelLoad");
             }
         }
 
@@ -578,7 +577,7 @@ namespace Client.Main.Controllers
                 {
                     if (!_disposed && generation == Volatile.Read(ref _cacheGeneration))
                         PlayLoadedOneShot(sound, fullPath, attenuation, throttle, combatWorld, requestedMs);
-                });
+                }, MainThreadDispatcher.WorkPriority.High, "SoundController.PlayLoadedOneShot");
             }
             catch (Exception ex)
             {
@@ -592,18 +591,29 @@ namespace Client.Main.Controllers
             if (_disposed || !Constants.SOUND_EFFECTS || sound.IsDisposed) return;
             float volume = MathHelper.Clamp(attenuation * Constants.SOUND_EFFECTS_VOLUME / 100f, 0f, 1f);
             if (volume <= 0f || (throttle && ShouldThrottleOneShot(fullPath, volume))) return;
+            double delay = 0d;
             if (combatWorld != null)
             {
                 double now = _playStopwatch.Elapsed.TotalMilliseconds;
-                double delay = now - requestedMs;
+                delay = now - requestedMs;
                 if (!ReferenceEquals(MuGame.Instance?.ActiveScene?.World, combatWorld) || delay > MaxCombatSoundDelayMs)
+                {
+                    if (TraceCombatSound)
+                        Console.WriteLine($"[attack-audio] stale {Path.GetFileName(fullPath)} waitMs={delay:F1}");
                     return;
+                }
                 if (ShouldThrottleCombatSound(fullPath, now))
+                {
+                    if (TraceCombatSound)
+                        Console.WriteLine($"[attack-audio] limited {Path.GetFileName(fullPath)} waitMs={delay:F1}");
                     return;
+                }
             }
             try
             {
-                sound.Play(volume, 0f, 0f);
+                bool played = sound.Play(volume, 0f, 0f);
+                if (TraceCombatSound && combatWorld != null)
+                    Console.WriteLine($"[attack-audio] played={played} {Path.GetFileName(fullPath)} volume={volume:F2} waitMs={delay:F1}");
             }
             catch (Exception ex)
             {
@@ -978,7 +988,7 @@ namespace Client.Main.Controllers
                     _logger?.LogDebug(ex, "[PlayAmbientSound] Error playing {Path}", relativePath);
                     StopAmbientSoundInstance();
                 }
-            });
+            }, MainThreadDispatcher.WorkPriority.High);
         }
 
         private async Task PlayBackgroundMusicAsync(string relativePath, int requestId, bool loop)
@@ -1038,7 +1048,7 @@ namespace Client.Main.Controllers
                 _backgroundMusicLooped = loop;
                 _backgroundMusicFade = 0f;
                 _backgroundMusicEndedRaised = false;
-            });
+            }, MainThreadDispatcher.WorkPriority.High);
         }
 
         private Task<SoundEffect> LoadSoundEffectDataAsync(string fullPath)

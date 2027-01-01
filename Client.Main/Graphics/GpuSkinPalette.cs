@@ -11,10 +11,8 @@ namespace Client.Main.Graphics
     /// Per-frame bone palette texture for GPU-skinned draws (shader: BonePaletteTexture / BonePaletteBase /
     /// LoadBone). Poses are written as row segments of four float4 texels per bone; draws only select the
     /// palette base, so the constant buffer uploaded per draw stays small.
-    ///
-    /// NOTE: Disabled by default (<see cref="Constants.ENABLE_GPU_SKINNING"/> = false) until SM5+ shaders
-    /// exposing BonePaletteTexture / Texture2D.Load are available. MonoGame 3.8.4.1 iOS/OPENGL continues to
-    /// use the CPU skinning fallback path.
+    /// At the start of the frame the poses of the visible objects are queued and uploaded in one call
+    /// (<see cref="Queue"/> / <see cref="FlushQueued"/>); a pose first seen while drawing is uploaded on its own.
     /// </summary>
     internal static class GpuSkinPalette
     {
@@ -42,10 +40,12 @@ namespace Client.Main.Graphics
             public int BoneCount { get; }
         }
 
+        // Frames rotate through a few textures so a row is rarely rewritten while the GPU may still read it.
         private static readonly Texture2D[] Ring = new Texture2D[3];
         private static readonly List<(Texture2D Texture, int Frame)> Retired = new();
         private static readonly Dictionary<PoseKey, PoseSlot> Slots = new();
         private static readonly Dictionary<(int Length, int Hash), PoseSlot> StaticSlots = new();
+        // CPU copy of the current texture; queued rows are uploaded from it in one call.
         private static Vector4[] _mirror = Array.Empty<Vector4>();
         private static Texture2D _texture;
         private static int _rows;
@@ -66,6 +66,7 @@ namespace Client.Main.Graphics
         public static int UploadedRowsThisFrame { get; private set; }
         public static int UploadedBytesThisFrame { get; private set; }
 
+        /// <summary>Queues a pose for the batched upload of this frame (before any skinned draw).</summary>
         public static void Queue(GraphicsDevice gd, Matrix[] bones, uint poseVersion, int boneCount, bool staticPose)
         {
             if (gd == null || bones == null || boneCount <= 0 || boneCount > MaxBones)
@@ -82,6 +83,8 @@ namespace Client.Main.Graphics
             if (Slots.TryGetValue(key, out PoseSlot slot) && slot.BoneCount >= boneCount)
                 return;
 
+            // Share only the uploaded address. Compare every matrix with the packed snapshot, so
+            // a hash collision or a later mutation of another object's array cannot change this pose.
             (int Length, int Hash) staticKey = default;
             if (staticPose && bones.Length is > 0 and <= MaxBones)
             {
@@ -110,6 +113,7 @@ namespace Client.Main.Graphics
                 _queuedFromTexel = start;
         }
 
+        /// <summary>Uploads the queued poses.</summary>
         public static void FlushQueued()
         {
             if (_queuedFromTexel < 0 || _texture == null || _texture.IsDisposed)
@@ -128,6 +132,10 @@ namespace Client.Main.Graphics
             _queuedFromTexel = -1;
         }
 
+        /// <summary>
+        /// Returns the first texel of <paramref name="bones"/> (at least <paramref name="boneCount"/> bones, missing
+        /// ones identity) in this frame's palette texture, uploading it when it was not queued.
+        /// </summary>
         public static bool TryGetBase(GraphicsDevice gd, Matrix[] bones, uint poseVersion, int boneCount, out int baseTexel)
         {
             baseTexel = 0;
@@ -156,6 +164,7 @@ namespace Client.Main.Graphics
             return true;
         }
 
+        /// <summary>Looks up an already uploaded pose without changing the texture or its addresses.</summary>
         internal static bool TryGetPreparedBase(GraphicsDevice gd, Matrix[] bones, uint poseVersion, int boneCount, out int baseTexel)
         {
             baseTexel = 0;
@@ -177,6 +186,7 @@ namespace Client.Main.Graphics
                 (Math.Max(boneCount, sourceBones) + BoneAlignment - 1) / BoneAlignment * BoneAlignment);
             int texels = bonesToWrite * 4;
 
+            // A palette never crosses a row.
             if ((_cursor % Width) + texels > Width)
                 _cursor = (_cursor / Width + 1) * Width;
             if (_cursor / Width >= _rows && !Grow(gd))
@@ -209,6 +219,8 @@ namespace Client.Main.Graphics
             return true;
         }
 
+        // Even a frame without a skinned draw must release the previous pose arrays and
+        // report zero uploads. Keep the texture ring lazy for devices without GPU skinning.
         internal static void BeginFrame()
         {
             _frame = MuGame.FrameIndex;
@@ -233,27 +245,6 @@ namespace Client.Main.Graphics
                     Retired.RemoveAt(i);
                 }
             }
-        }
-
-        internal static void DisposeAll()
-        {
-            for (int i = 0; i < Ring.Length; i++)
-            {
-                Ring[i]?.Dispose();
-                Ring[i] = null;
-            }
-            for (int i = 0; i < Retired.Count; i++)
-                Retired[i].Texture?.Dispose();
-            Retired.Clear();
-            Slots.Clear();
-            StaticSlots.Clear();
-            _texture = null;
-            _mirror = Array.Empty<Vector4>();
-            _rows = 0;
-            _cursor = 0;
-            _queuedFromTexel = -1;
-            _textureReferenced = false;
-            Generation++;
         }
 
         private static void BeginFrameIfNeeded(GraphicsDevice gd)
@@ -285,6 +276,8 @@ namespace Client.Main.Graphics
             if (rows > MaxRows)
                 return false;
 
+            // Draws issued earlier this frame still reference the old texture: it is disposed a few frames later
+            // and the poses start over in the new one. Before any draw the written rows simply move along.
             Retired.Add((_texture, _frame));
             _texture = new Texture2D(gd, Width, rows, false, SurfaceFormat.Vector4);
             Ring[_ringIndex] = _texture;

@@ -14,6 +14,7 @@ using Microsoft.Xna.Framework.Graphics;
 using System;
 using System.Diagnostics;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using static LEA.Symmetric.Lea;
 
@@ -29,12 +30,22 @@ namespace Client.Main.Objects
         private WorldControl _world;
         private bool _interactive;
         private bool _isTransformDirty = true;
+        private uint _transformVersion = 1;
         private bool _hidden = false;
-        private GameControlStatus _status = GameControlStatus.NonInitialized;
+        private volatile GameControlStatus _status = GameControlStatus.NonInitialized;
+        private int _disposeRequested;
+        private int _loadInProgress;
+        private Task _loadTask;
 
         private ILogger _logger = ModelObject.AppLoggerFactory?.CreateLogger<WorldObject>();
 
         public event EventHandler PositionChanged;
+
+        /// <summary>
+        /// Raised when <see cref="BoundingBoxWorld"/> of a root object changes (rotation, scale, new local bounds),
+        /// so the world can re-cull it; a plain position change is reported by <see cref="PositionChanged"/>.
+        /// </summary>
+        public event EventHandler WorldBoundsChanged;
 
         public virtual float Depth
         {
@@ -45,8 +56,18 @@ namespace Client.Main.Objects
         public int RenderOrder { get; set; }
         public DepthStencilState DepthState { get; set; } = DepthStencilState.Default;
 
+        // WorldControl computes these once while building the render lists. Sorting then
+        // compares plain fields instead of repeatedly invoking virtual properties, texture
+        // lookup helpers and RuntimeHelpers.GetHashCode during O(n log n) comparisons.
+        internal float RenderSortDepth;
+        internal int RenderSortDepthBucket;
+        internal int RenderSortModelKey;
+        internal int RenderSortTextureKey;
+        internal int RenderSortBlendKey;
+        internal int RenderSortReferenceKey;
+        internal bool RenderSortIsModel;
+
         private SpriteFont _font;
-        private Texture2D _whiteTexture;
 
         // PERFORMANCE: Static bbox indices to avoid per-frame allocation
         private static readonly int[] BoundingBoxIndices = new int[]
@@ -56,32 +77,14 @@ namespace Client.Main.Objects
             0, 4, 1, 5, 2, 6, 3, 7
         };
 
-        // Reusable vertices for 3D bbox (avoid per-frame allocations)
-        private readonly VertexPositionColor[] _bboxVerts = new VertexPositionColor[8];
-        // Reusable bbox corners buffer to avoid allocations in UpdateWorldBoundingBox
-        private readonly Vector3[] _bboxCorners = new Vector3[8];
-        private readonly StringBuilder _bboxInfoBuilder = new(256);
+        // Debug-only buffers are allocated lazily. Most world objects never render debug
+        // bounds, so allocating these arrays and a StringBuilder per placement wastes several
+        // megabytes on object-heavy maps and increases map-load GC pressure.
+        private VertexPositionColor[] _debugBoundingBoxVertices;
+        private Vector3[] _debugBoundingBoxCorners;
+        private StringBuilder _debugBoundingBoxInfoBuilder;
 
-        // Static frame counter for staggered updates
-        private static int _globalFrameCounter = 0;
         private readonly int _updateOffset; // Unique offset for each object to stagger updates
-        private const int HoverChecksPerFrame = 32;
-        private static int _hoverFrame = -1;
-        private static int _hoverChecksThisFrame = 0;
-
-        // Debug counters
-        public static int TotalSkippedUpdates { get; private set; } = 0;
-        public static int TotalUpdatesPerformed { get; private set; } = 0;
-        private static int _lastResetTime = Environment.TickCount;
-
-        public static string GetOptimizationStats()
-        {
-            int total = TotalSkippedUpdates + TotalUpdatesPerformed;
-            if (total == 0) return "No updates tracked yet";
-
-            float skipPercentage = (TotalSkippedUpdates / (float)total) * 100f;
-            return $"Updates: {TotalUpdatesPerformed}, Skipped: {TotalSkippedUpdates} ({skipPercentage:F1}%)";
-        }
 
         public bool LinkParentAnimation { get; set; }
         public ChildrenCollection<WorldObject> Children { get; private set; }
@@ -99,18 +102,12 @@ namespace Client.Main.Objects
         public BlendState BlendState { get; set; } = BlendState.Opaque;
         public float Alpha { get; set; } = 1f;
         public float TotalAlpha { get => (Parent?.TotalAlpha ?? 1f) * Alpha; }
-        public Vector3 Position { get => _position; set { if (_position != value) { if (_position != value) { _position = value; OnPositionChanged(); } } } }
-        public Vector3 Angle { get => _angle; set { if (_angle != value) { if (_angle != value) { _angle = value; OnAngleChanged(); } } } }
+        public Vector3 Position { get => _position; set { if (_position != value) { _position = value; OnPositionChanged(); } } }
+        public Vector3 Angle { get => _angle; set { if (_angle != value) { _angle = value; OnAngleChanged(); } } }
         public Vector3 TotalAngle { get => (Parent?.TotalAngle ?? Vector3.Zero) + Angle; }
 
-        public float Scale { get => _scale; set { if (_scale != value) { if (_scale != value) { _scale = value; OnScaleChanged(); } } } }
-        /// <summary>
-        /// Additional visual scale multiplier applied on top of <see cref="Scale"/>
-        /// without being overwritten by subclass constructors or loaders.
-        /// </summary>
-        public virtual float VisualScaleMultiplier => 1f;
-        public float EffectiveScale => Scale * VisualScaleMultiplier;
-        public float TotalScale { get => (Parent?.EffectiveScale ?? 1f) * EffectiveScale; }
+        public float Scale { get => _scale; set { if (_scale != value) { _scale = value; OnScaleChanged(); } } }
+        public float TotalScale { get => (Parent?.Scale ?? 1f) * Scale; }
         public Matrix WorldPosition { get => _worldPosition; set { if (_worldPosition != value) { _worldPosition = value; OnWorldPositionChanged(); } } }
         public bool Interactive { get => _interactive; set { _interactive = value; } }
         public Vector3 Light { get; set; } = new Vector3(0f, 0f, 0f);
@@ -119,9 +116,43 @@ namespace Client.Main.Objects
         /// Indicates that the object is far from the camera and should be rendered in lower quality.
         /// </summary>
         public bool LowQuality { get; private set; }
+        public virtual bool ForceVisibleInWorld => false;
+        public virtual WorldObjectRenderPolicy RenderPolicy =>
+            ForceVisibleInWorld
+                ? WorldObjectRenderPolicy.Default.With(forceVisible: true)
+                : WorldObjectRenderPolicy.Default;
+        internal int UpdateOffset => _updateOffset;
+        internal uint TransformVersion => _transformVersion;
         public bool Visible => Status == GameControlStatus.Ready && !Hidden;
+
+        /// <summary>
+        /// Identifies the concrete WorldControl instance which first owned this object. NPC
+        /// roots are not transferable between worlds; retaining this value lets the next
+        /// world reject a stale object which survived an asynchronous scene transition.
+        /// </summary>
+        internal long OwningWorldInstanceId { get; set; }
+
+        protected bool IsDisposeRequested => Volatile.Read(ref _disposeRequested) != 0;
+        protected bool IsLoadInProgress => Volatile.Read(ref _loadInProgress) != 0;
         public WorldControl World { get => _world; set { if (_world != value) { var prev = _world; _world = value; OnWorldChanged(value, prev); } } }
+
+        /// <summary>
+        /// Resets the lifecycle flags of an object which is explicitly owned by a safe object pool.
+        /// The object must not be returned to the pool while asynchronous loading is still active.
+        /// </summary>
+        protected bool TryResetLifecycleForReuse()
+        {
+            if (IsLoadInProgress)
+                return false;
+
+            Interlocked.Exchange(ref _disposeRequested, 0);
+            Interlocked.Exchange(ref _loadInProgress, 0);
+            _loadTask = null;
+            Status = GameControlStatus.NonInitialized;
+            return true;
+        }
         public short Type { get; set; }
+        public bool IsMapPlacementObject { get; set; }
         public Color BoundingBoxColor { get; set; } = Color.GreenYellow;
         protected GraphicsDevice GraphicsDevice => MuGame.Instance.GraphicsDevice;
 
@@ -145,7 +176,6 @@ namespace Client.Main.Objects
         private void OnStatusChanged()
         {
             StatusChanged?.Invoke(this, EventArgs.Empty);
-            World?.OnWorldObjectStatusChanged(this);
         }
 
         private void OnHiddenChanged()
@@ -158,16 +188,27 @@ namespace Client.Main.Objects
             Click?.Invoke(this, EventArgs.Empty);
         }
 
-        private void Children_ControlAdded(object sender, ChildrenEventArgs<WorldObject> e)
+        private void Children_ControlAdded(WorldObject child)
         {
-            e.Control.World = World;
+            child.World = World;
+
+            // Walker roots enable shadows in the base constructor before their modular body
+            // parts are attached. Propagate that already-established contract to animated or
+            // bone-linked model children as they are added; otherwise only an occasional helm
+            // or root mesh can enter the shadow-map pass.
+            if (this is ModelObject parentModel && child is ModelObject childModel)
+            {
+                bool isDirectModularActorPart = parentModel is PlayerObject || parentModel is NPCObject;
+                if (isDirectModularActorPart || childModel.LinkParentAnimation || childModel.ParentBoneLink >= 0)
+                    childModel.RenderShadow = parentModel.RenderShadow;
+            }
         }
 
         protected virtual void OnWorldChanged(WorldControl newWorld, WorldControl prevWorld)
         {
-            var children = Children.ToArray();
-            for (var i = 0; i < children.Length; i++)
-                Children[i].World = newWorld;
+            var children = Children.GetSnapshot();
+            for (var i = 0; i < children.Count; i++)
+                children[i].World = newWorld;
 
             if (newWorld is WalkableWorldControl && this is WalkerObject walker)
                 walker.OnDirectionChanged();
@@ -176,40 +217,80 @@ namespace Client.Main.Objects
             OnStatusChanged();
         }
 
-        public virtual async Task Load()
+        public virtual Task Load()
         {
-            if (Status != GameControlStatus.NonInitialized)
-                return;
+            if (IsDisposeRequested || Status == GameControlStatus.Disposed)
+                return Task.CompletedTask;
 
+            // The spawn path and the world's queued initializer can both request Load.
+            // Join the existing operation: returning early while it is still initializing
+            // makes the world mistake a cold-loading skill effect for a failed object.
+            if (_loadTask != null && !_loadTask.IsCompleted)
+                return _loadTask;
+
+            if (Status != GameControlStatus.NonInitialized)
+                return Task.CompletedTask;
+
+            return _loadTask = LoadCoreAsync();
+        }
+
+        private async Task LoadCoreAsync()
+        {
+            Interlocked.Exchange(ref _loadInProgress, 1);
             try
             {
                 Status = GameControlStatus.Initializing;
 
-                if (World == null) throw new ApplicationException("World is not assigned to object");
-
-                var tasks = new Task[Children.Count + 1];
-
-                tasks[0] = LoadContent();
+                if (World == null || IsDisposeRequested)
+                {
+                    if (!IsDisposeRequested)
+                        Status = GameControlStatus.NonInitialized;
+                    return;
+                }
 
                 var snapshot = Children.GetSnapshot();
+                var tasks = new Task[snapshot.Count + 1];
+                tasks[0] = LoadContent();
 
                 for (var i = 0; i < snapshot.Count; i++)
                     tasks[i + 1] = snapshot[i].Load();
 
-                await Task.WhenAny(
-                    Task.WhenAll(tasks),
-                    Task.Delay(5000)
-                );
+                await Task.WhenAll(tasks);
+
+                if (IsDisposeRequested || Status == GameControlStatus.Disposed)
+                    return;
+
+                if (World == null)
+                {
+                    Status = GameControlStatus.NonInitialized;
+                    return;
+                }
 
                 RecalculateWorldPosition();
                 UpdateWorldBoundingBox();
-
-                Status = GameControlStatus.Ready;
+                if (!IsDisposeRequested)
+                    Status = GameControlStatus.Ready;
             }
             catch (Exception e)
             {
+                if (IsDisposeRequested || Status == GameControlStatus.Disposed)
+                    return;
+
                 _logger?.LogDebug(e, "Exception in WorldObject");
                 Status = GameControlStatus.Error;
+            }
+            finally
+            {
+                // A concurrent Dispose can defer GPU cleanup even during the last
+                // transform update. Release the flag before checking for that request.
+                Interlocked.Exchange(ref _loadInProgress, 0);
+                if (IsDisposeRequested)
+                {
+                    if (!MuGame.IsMainThread && MuGame.Instance != null && MuGame.FrameIndex > 0)
+                        await MuGame.YieldToNextFrameAsync("WorldObject.Dispose");
+                    if (IsDisposeRequested)
+                        Dispose();
+                }
             }
         }
 
@@ -222,67 +303,26 @@ namespace Client.Main.Objects
         {
             if (Status == GameControlStatus.NonInitialized)
             {
-                Load().ConfigureAwait(false);
+                // WorldControl owns initialization and applies a strict per-frame budget.
+                // Starting Load() here would bypass backpressure and create spawn-time spikes.
+                return;
             }
             if (Status != GameControlStatus.Ready) return;
 
-            // Increment once per *frame time*, not per object update
-            _globalFrameCounter = (int)(gameTime.TotalGameTime.TotalSeconds * 60.0);
+            // Hover picking is handled by WorldHoverSystem, called from WorldControl.RenderObjects.
 
-            float deltaTime = (float)gameTime.ElapsedGameTime.TotalSeconds;
-
-            TotalUpdatesPerformed++;
-
-            // Reset debug counters every 5 seconds
-            if (Environment.TickCount - _lastResetTime > 5000)
+            var objects = Children.GetSnapshotArray();
+            for (int i = objects.Length - 1; i >= 0; i--)
             {
-                _lastResetTime = Environment.TickCount;
-                // log these values or display them in debug UI
-                //Console.WriteLine($"WorldObject Optimization: {TotalSkippedUpdates} skipped, {TotalUpdatesPerformed} performed");
-                TotalSkippedUpdates = 0;
-                TotalUpdatesPerformed = 0;
-            }
-
-            if (Interactive || Constants.DRAW_BOUNDING_BOXES)
-            {
-                bool uiBlockingHover = World.Scene.MouseHoverControl is not null && World.Scene.MouseHoverControl != World.Scene.World;
-                if (World?.Scene != null)
+                var child = objects[i];
+                if (child.Status != GameControlStatus.Disposed &&
+                    ReferenceEquals(child.Parent, this))
                 {
-                    var scene = World.Scene;
-                    if (scene.MouseHoverControl != null && scene.MouseHoverControl != scene.World)
-                    {
-                        uiBlockingHover = true;
-                    }
-                }
-
-                bool objectBlockingHover = World.Scene.MouseHoverObject is not null;
-
-                if (!uiBlockingHover && !objectBlockingHover)
-                {
-                    bool parentIsMouseHover = Parent?.IsMouseHover ?? false;
-
-                    bool wouldBeMouseHover = parentIsMouseHover;
-                    if (!parentIsMouseHover && (Interactive || Constants.DRAW_BOUNDING_BOXES))
-                    {
-                        float? intersectionDistance = MuGame.Instance.MouseRay.Intersects(BoundingBoxWorld);
-                        ContainmentType contains = BoundingBoxWorld.Contains(MuGame.Instance.MouseRay.Position);
-                        wouldBeMouseHover = intersectionDistance.HasValue || contains == ContainmentType.Contains;
-                    }
-
-                    IsMouseHover = wouldBeMouseHover;
-
-                    if (!parentIsMouseHover && IsMouseHover && World.Scene.MouseHoverObject is null)
-                        World.Scene.MouseHoverObject = this;
+                    long typeProfileStarted = Client.Main.Diagnostics.ObjectTypeProfiler.Start();
+                    child.Update(gameTime);
+                    Client.Main.Diagnostics.ObjectTypeProfiler.Stop(child, Client.Main.Diagnostics.ObjectTypeProfiler.Phase.ChildUpdate, typeProfileStarted);
                 }
             }
-            else
-            {
-                IsMouseHover = false;
-            }
-
-            var objects = Children;
-            for (int i = objects.Count - 1; i >= 0; i--)
-                objects[i].Update(gameTime);
         }
 
 
@@ -292,21 +332,54 @@ namespace Client.Main.Objects
 
             DrawBoundingBox3D();
 
-            var objects = Children;
-            for (int i = 0; i < objects.Count; i++)
-                objects[i].Draw(gameTime);
+            DrawChildrenOnly(gameTime);
         }
 
         public virtual void DrawAfter(GameTime gameTime)
         {
             if (!Visible) return;
 
-            DrawBoundingBox2D();
-            DrawHoverName();
+            // BaseScene batches bounding boxes and hover labels on every platform.
+            DrawChildrenAfterOnly(gameTime);
+        }
 
-            var objects = Children;
-            for (int i = 0; i < objects.Count; i++)
-                objects[i].DrawAfter(gameTime);
+        internal void DrawChildrenAfterOnly(GameTime gameTime)
+        {
+            if (!Visible) return;
+
+            var objects = Children.GetSnapshotArray();
+            for (int i = 0; i < objects.Length; i++)
+            {
+                var child = objects[i];
+                if (child.Status != GameControlStatus.Disposed &&
+                    ReferenceEquals(child.Parent, this))
+                {
+                    long typeProfileStarted = Client.Main.Diagnostics.ObjectTypeProfiler.Start();
+                    child.DrawAfter(gameTime);
+                    Client.Main.Diagnostics.ObjectTypeProfiler.Stop(child, Client.Main.Diagnostics.ObjectTypeProfiler.Phase.ChildDrawAfter, typeProfileStarted);
+                }
+            }
+        }
+
+        internal void DrawChildrenOnly(GameTime gameTime)
+        {
+            if (!Visible) return;
+
+            var objects = Children.GetSnapshotArray();
+            for (int i = 0; i < objects.Length; i++)
+            {
+                var child = objects[i];
+                if (child.Status != GameControlStatus.Disposed &&
+                    ReferenceEquals(child.Parent, this))
+                {
+                    if (World?.TryQueueLateEffectDraw(child) == true)
+                        continue;
+
+                    long typeProfileStarted = Client.Main.Diagnostics.ObjectTypeProfiler.Start();
+                    child.Draw(gameTime);
+                    Client.Main.Diagnostics.ObjectTypeProfiler.Stop(child, Client.Main.Diagnostics.ObjectTypeProfiler.Phase.ChildDraw, typeProfileStarted);
+                }
+            }
         }
 
         /// <summary>
@@ -330,6 +403,10 @@ namespace Client.Main.Objects
             if (string.IsNullOrEmpty(name))
                 return;
 
+            if (this is Player.PlayerObject player &&
+                MuGame.Network?.GetGensManager().TryGetPlayerGens(player.NetworkId, out var gens, out uint rank) == true)
+                name = rank == 0 ? $"{name} [{gens}]" : $"{name} [{gens} {rank}]";
+
             Vector3 anchor = new((BoundingBoxWorld.Min.X + BoundingBoxWorld.Max.X) * 0.5f,
                 (BoundingBoxWorld.Min.Y + BoundingBoxWorld.Max.Y) * 0.5f,
                 BoundingBoxWorld.Max.Z + 20f);
@@ -343,41 +420,8 @@ namespace Client.Main.Objects
             if (screen.Z < 0f || screen.Z > 1f)
                 return;
 
-            // Apply render scale to font scale to maintain consistent size
-            const float baseScale = 0.4f; // 2x smaller than default
-            float scale = baseScale * Constants.RENDER_SCALE;
-            Vector2 size = _font.MeasureString(name) * scale;
-            var sb = GraphicsManager.Instance.Sprite;
-
-            Vector2 textPos = new Vector2(screen.X - size.X * 0.5f, screen.Y - size.Y);
-            Color bgColor = new Color(30, 50, 70, 150); // Semi-transparent dark blue background
-            Color textColor = new Color(176, 224, 230, 255); // Pale sky blue text
-
-            void draw()
-            {
-                // Draw background rectangle directly (no border for hover names)
-                if (_whiteTexture == null)
-                {
-                    _whiteTexture = new Texture2D(GraphicsDevice, 1, 1);
-                    _whiteTexture.SetData([Color.White]);
-                }
-                var bgRect = new Rectangle(
-                    (int)(textPos.X - 4),
-                    (int)(textPos.Y - 2),
-                    (int)(size.X + 8),
-                    (int)(size.Y + 4));
-                sb.Draw(_whiteTexture, bgRect, bgColor);
-
-                // Draw text on top
-                sb.DrawString(_font, name, textPos, textColor, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            }
-
-            // Use SpriteBatchScope for proper nested batch handling, NonPremultiplied to avoid color darkening
-            // LinearClamp provides smooth text when scaled down (PointClamp causes jagged edges)
-            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone))
-            {
-                draw();
-            }
+            // Drawn with the interface at the window's resolution (sharp, same size at every render scale).
+            OverheadNameplateRenderer.EnqueueHoverLabel(screen, name, Constants.RENDER_SCALE);
         }
 
         public void BringToFront()
@@ -400,28 +444,33 @@ namespace Client.Main.Objects
 
         public virtual void Dispose()
         {
+            Interlocked.Exchange(ref _disposeRequested, 1);
+
             if (Status == GameControlStatus.Disposed)
                 return;
 
-            if (Status == GameControlStatus.Initializing)
-            {
-                Thread.Sleep(100);
-                Dispose();
-            }
-
+            // Disposal must never wait for asynchronous loading on the main/render thread.
+            // Load() observes the request after its current await and re-enters the virtual
+            // Dispose path, allowing derived classes to clean up resources created late.
             Status = GameControlStatus.Disposed;
 
-            var children = Children.ToArray();
-            for (int i = 0; i < children.Length; i++)
-            {
+            // Centralized safeguard: detach any terrain dynamic lights owned by this object.
+            World?.Terrain?.RemoveDynamicLightsByOwner(this);
+
+            Children.ControlAdded -= Children_ControlAdded;
+
+            var children = Children.GetSnapshot();
+            for (int i = 0; i < children.Count; i++)
                 children[i].Dispose();
-            }
             Children.Clear();
 
             Parent?.Children.Remove(this);
             Parent = null;
 
-            _whiteTexture?.Dispose();
+            // Break the reference to the disposed world. Besides preventing old scenes from
+            // being retained, this makes all late asynchronous continuations fail their
+            // expected-world checks instead of publishing data into a new scene.
+            World = null;
         }
 
         protected virtual void OnPositionChanged()
@@ -452,11 +501,11 @@ namespace Client.Main.Objects
             if (current != null)
             {
                 current.MatrixChanged += OnParentMatrixChanged;
+                World = current.World;
             }
             MarkTransformDirty();
             RecalculateWorldPosition();
         }
-
 
         protected virtual void OnBoundingBoxLocalChanged() => UpdateWorldBoundingBox();
 
@@ -478,7 +527,7 @@ namespace Client.Main.Objects
                 return;
             }
 
-            Matrix localMatrix = Matrix.CreateScale(EffectiveScale)
+            Matrix localMatrix = Matrix.CreateScale(Scale)
                 * Matrix.CreateFromQuaternion(MathUtils.AngleQuaternion(Angle))
                 * Matrix.CreateTranslation(Position);
 
@@ -499,6 +548,13 @@ namespace Client.Main.Objects
 
         private void OnWorldPositionChanged()
         {
+            unchecked
+            {
+                _transformVersion++;
+                if (_transformVersion == 0)
+                    _transformVersion = 1;
+            }
+
             UpdateWorldBoundingBox();
             MatrixChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -513,10 +569,12 @@ namespace Client.Main.Objects
 
             GraphicsDevice.DepthStencilState = DepthStencilState.Default;
 
-            Vector3[] corners = BoundingBoxWorld.GetCorners();
+            Vector3[] corners = _debugBoundingBoxCorners ??= new Vector3[8];
+            VertexPositionColor[] vertices = _debugBoundingBoxVertices ??= new VertexPositionColor[8];
+            BoundingBoxWorld.GetCorners(corners);
 
             for (int i = 0; i < 8; i++)
-                _bboxVerts[i] = new VertexPositionColor(corners[i], BoundingBoxColor);
+                vertices[i] = new VertexPositionColor(corners[i], BoundingBoxColor);
 
             GraphicsManager.Instance.BoundingBoxEffect3D.View = Camera.Instance.View;
             GraphicsManager.Instance.BoundingBoxEffect3D.Projection = Camera.Instance.Projection;
@@ -527,7 +585,7 @@ namespace Client.Main.Objects
                 pass.Apply();
                 GraphicsDevice.DrawUserIndexedPrimitives(
                     PrimitiveType.LineList,
-                    _bboxVerts, 0, 8,
+                    vertices, 0, 8,
                     BoundingBoxIndices, 0, BoundingBoxIndices.Length / 2);
             }
 
@@ -540,16 +598,17 @@ namespace Client.Main.Objects
                 return;
 
             // Build the info string and compute positions as before...
-            _bboxInfoBuilder.Clear();
-            _bboxInfoBuilder.AppendLine(GetType().Name);
-            _bboxInfoBuilder.Append("Type ID: ").AppendLine(Type.ToString());
-            _bboxInfoBuilder.Append("Alpha: ").AppendLine(TotalAlpha.ToString());
-            _bboxInfoBuilder.Append("X: ").Append(Position.X).Append(" Y: ").Append(Position.Y)
-                  .Append(" Z: ").AppendLine(Position.Z.ToString());
-            _bboxInfoBuilder.Append("Depth: ").AppendLine(Depth.ToString());
-            _bboxInfoBuilder.Append("Render order: ").AppendLine(RenderOrder.ToString());
-            _bboxInfoBuilder.Append("DepthStencilState: ").Append(DepthState.Name);
-            string objectInfo = _bboxInfoBuilder.ToString();
+            StringBuilder builder = _debugBoundingBoxInfoBuilder ??= new StringBuilder(256);
+            builder.Clear();
+            builder.AppendLine(GetType().Name);
+            builder.Append("Type ID: ").AppendLine(Type.ToString());
+            builder.Append("Alpha: ").AppendLine(TotalAlpha.ToString());
+            builder.Append("X: ").Append(Position.X).Append(" Y: ").Append(Position.Y)
+                   .Append(" Z: ").AppendLine(Position.Z.ToString());
+            builder.Append("Depth: ").AppendLine(Depth.ToString());
+            builder.Append("Render order: ").AppendLine(RenderOrder.ToString());
+            builder.Append("DepthStencilState: ").Append(DepthState.Name);
+            string objectInfo = builder.ToString();
 
             float scaleFactor = DebugFontSize / Constants.BASE_FONT_SIZE * Constants.RENDER_SCALE;
             Vector2 textSize = _font.MeasureString(objectInfo) * scaleFactor;
@@ -615,61 +674,57 @@ namespace Client.Main.Objects
         }
 
 
-        private void DrawTextBackground(SpriteBatch spriteBatch, Rectangle rect, Color color, float layerDepth = 0f)
+        private static void DrawTextBackground(SpriteBatch spriteBatch, Rectangle rect, Color color, float layerDepth = 0f)
         {
-            if (_whiteTexture == null)
-            {
-                _whiteTexture = new Texture2D(GraphicsDevice, 1, 1);
-                _whiteTexture.SetData([Color.White]);
-            }
-            // Draw border first (even deeper/earlier)
+            Texture2D whiteTexture = GraphicsManager.Instance.Pixel;
+            if (whiteTexture == null || whiteTexture.IsDisposed)
+                return;
+
             var borderColor = Color.White * 0.3f;
             var borderRect = new Rectangle(rect.X - 1, rect.Y - 1, rect.Width + 2, rect.Height + 2);
-            spriteBatch.Draw(_whiteTexture, borderRect, null, borderColor, 0f, Vector2.Zero, SpriteEffects.None, layerDepth + 0.0001f);
-
-            // Draw background on top of border
-            spriteBatch.Draw(_whiteTexture, rect, null, color, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
+            spriteBatch.Draw(whiteTexture, borderRect, null, borderColor, 0f, Vector2.Zero, SpriteEffects.None, layerDepth + 0.0001f);
+            spriteBatch.Draw(whiteTexture, rect, null, color, 0f, Vector2.Zero, SpriteEffects.None, layerDepth);
         }
 
-        private static bool TryBeginHoverCheck(bool isImportant)
+        internal void SetLowQuality(bool value)
         {
-            int frame = _globalFrameCounter;
-            if (_hoverFrame != frame)
-            {
-                _hoverFrame = frame;
-                _hoverChecksThisFrame = 0;
-            }
-
-            if (!isImportant && _hoverChecksThisFrame >= HoverChecksPerFrame)
-                return false;
-
-            _hoverChecksThisFrame++;
-            return true;
+            LowQuality = value;
         }
 
         protected virtual void UpdateWorldBoundingBox()
         {
-            Matrix worldPos = WorldPosition;
-            var min = BoundingBoxLocal.Min;
-            var max = BoundingBoxLocal.Max;
+            Matrix world = WorldPosition;
+            Vector3 min = BoundingBoxLocal.Min;
+            Vector3 max = BoundingBoxLocal.Max;
 
-            // Write corners directly into the reusable buffer(avoids GetCorners allocation)
-            _bboxCorners[0] = Vector3.Transform(new Vector3(min.X, min.Y, min.Z), worldPos);
-            _bboxCorners[1] = Vector3.Transform(new Vector3(max.X, min.Y, min.Z), worldPos);
-            _bboxCorners[2] = Vector3.Transform(new Vector3(max.X, max.Y, min.Z), worldPos);
-            _bboxCorners[3] = Vector3.Transform(new Vector3(min.X, max.Y, min.Z), worldPos);
-            _bboxCorners[4] = Vector3.Transform(new Vector3(min.X, min.Y, max.Z), worldPos);
-            _bboxCorners[5] = Vector3.Transform(new Vector3(max.X, min.Y, max.Z), worldPos);
-            _bboxCorners[6] = Vector3.Transform(new Vector3(max.X, max.Y, max.Z), worldPos);
-            _bboxCorners[7] = Vector3.Transform(new Vector3(min.X, max.Y, max.Z), worldPos);
+            // Transform an AABB through an affine matrix by transforming its center and
+            // projecting its half-extents through the absolute 3x3 matrix. This is exactly
+            // equivalent to transforming all eight corners, but requires one Vector3
+            // transform instead of eight and no per-object corner buffer.
+            Vector3 localCenter = (min + max) * 0.5f;
+            Vector3 localExtents = (max - min) * 0.5f;
+            Vector3 worldCenter = Vector3.Transform(localCenter, world);
+            Vector3 worldExtents = new(
+                MathF.Abs(world.M11) * localExtents.X +
+                MathF.Abs(world.M21) * localExtents.Y +
+                MathF.Abs(world.M31) * localExtents.Z,
+                MathF.Abs(world.M12) * localExtents.X +
+                MathF.Abs(world.M22) * localExtents.Y +
+                MathF.Abs(world.M32) * localExtents.Z,
+                MathF.Abs(world.M13) * localExtents.X +
+                MathF.Abs(world.M23) * localExtents.Y +
+                MathF.Abs(world.M33) * localExtents.Z);
 
-            BoundingBoxWorld = BoundingBox.CreateFromPoints(_bboxCorners);
+            var bounds = new BoundingBox(
+                worldCenter - worldExtents,
+                worldCenter + worldExtents);
+            if (bounds == BoundingBoxWorld)
+                return;
+
+            BoundingBoxWorld = bounds;
+            if (_parent == null)
+                WorldBoundsChanged?.Invoke(this, EventArgs.Empty);
         }
-
-        protected bool IsLoadInProgress { get; set; }
-        public virtual bool ForceVisibleInWorld => false;
-        public bool IsMapPlacementObject { get; set; }
-        protected bool IsDisposeRequested => Status == Models.GameControlStatus.Disposed;
 
         public virtual ushort NetworkId { get; protected set; }
     }

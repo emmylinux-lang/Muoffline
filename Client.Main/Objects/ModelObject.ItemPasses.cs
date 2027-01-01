@@ -1,6 +1,4 @@
 using Client.Main.Content;
-using Client.Main.Graphics;
-using Client.Main.Models;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using System;
@@ -28,7 +26,7 @@ namespace Client.Main.Objects
         {
             try
             {
-                s_itemPassTextures[path] = await TextureLoader.Instance.PrepareAndGetTexture(path).ConfigureAwait(false);
+                s_itemPassTextures[path] = await TextureLoader.Instance.PrepareAndGetTexture(path);
             }
             catch
             {
@@ -59,11 +57,102 @@ namespace Client.Main.Objects
             if (chrome == null)
                 return;
 
+            bool hasOpaqueComposite = Constants.ENABLE_COVERED_ARMOR_CHROME_SKIP &&
+                IsCompositeCoveredThisFrame && _meshes != null;
+            var pathToken = Client.Main.Diagnostics.DrawPathCounter.Start();
             for (int mesh = 0; mesh < Model.Meshes.Length; mesh++)
             {
+                // The composite fully covers these RGB meshes. On cutouts the chrome can show through.
+                if (hasOpaqueComposite && mesh < _meshes.Length && !_meshes[mesh].IsRgba &&
+                    !IsHiddenMesh(mesh) && !IsBlendMesh(mesh) && DetermineShaderForMesh(mesh).UseItemMaterial)
+                    continue;
+
                 DrawMeshItemOverlay(mesh, ItemOverlayMode.Chrome, tint, chrome, blend: ItemOverlayBlend.Opaque);
             }
+            Client.Main.Diagnostics.DrawPathCounter.StopExtra(pathToken, Client.Main.Diagnostics.DrawPathCounter.Extra.ChromeUnderlay);
         }
+
+        // ───────────── SourceMain ItemObjectAttribute (ZzzObject.cpp) ─────────────
+
+        private (int Group, int Index) _attributeItem = (-1, -1);
+
+        /// <summary>
+        /// Blend mesh (texture index drawn additively, -2 = every mesh), its animated light and
+        /// texture jitter, as set every frame by ItemObjectAttribute for special weapons.
+        /// </summary>
+        protected void ApplyItemObjectAttribute(double timeMs)
+        {
+            int group = MaterialItemGroup, index = MaterialItemIndex;
+            float pulse3 = (float)Math.Sin(timeMs * 0.004) * 0.3f + 0.7f;
+            float pulse2 = (float)Math.Sin(timeMs * 0.004) * 0.2f + 0.9f;
+            var random = MuGame.Random;
+
+            int blendMesh = -1;
+            float light = 1f;
+            Vector2 uvJitter = Vector2.Zero;
+            switch ((group, index))
+            {
+                case (4, 16): // Saint Crossbow
+                case (5, 8):  // Staff of Destruction
+                    blendMesh = -2; light = pulse2; break;
+                case (5, 7):  // Chaos Lightning Staff
+                    blendMesh = 1; light = random.Next(11) * 0.1f; break;
+                case (5, 6):  // Staff of Resurrection
+                case (4, 6):  // Chaos Nature Bow
+                case (4, 13): // Bluewing Crossbow
+                case (4, 14): // Aquagold Crossbow
+                    blendMesh = -2; light = pulse3; break;
+                case (5, 11): // Staff of Kundun
+                    blendMesh = 2; light = pulse3; break;
+                case (2, 4):  // Crystal Morning Star
+                    blendMesh = 1; light = (float)Math.Sin(timeMs * 0.004) * 0.2f + 0.8f; break;
+                case (2, 5):  // Crystal Sword
+                    blendMesh = 0; break;
+                case (2, 6):  // Chaos Dragon Axe
+                case (0, 10): // Light Saber
+                case (3, 0):  // Spear
+                case (6, 11): // Serpent Shield
+                case (6, 12): // Bronze Shield
+                case (6, 13): // Dragon Shield
+                    blendMesh = 1; light = pulse3; break;
+                case (0, 14): // Lighting Sword
+                    blendMesh = 1; light = pulse3; uvJitter = new Vector2(random.Next(10) * 0.1f, 0f); break;
+                case (6, 14): // Legendary Shield
+                    blendMesh = 1; uvJitter = new Vector2(random.Next(10) * 0.1f, random.Next(10) * 0.1f); break;
+                case (5, 5):  // Legendary Staff
+                    blendMesh = 2; uvJitter = new Vector2(random.Next(10) * 0.1f, random.Next(10) * 0.1f); break;
+                case (5, 9):  // Dragon Soul Staff
+                case (0, 5):  // Blade
+                case (0, 13): // Double Blade
+                case (13, 0): // Guardian Angel
+                    blendMesh = 1; break;
+                case (5, 0):  // Skull Staff
+                    blendMesh = 2; break;
+                case (14, 17): // Devil's Eye: BlendMesh 1, BlendMeshLight = sin * 10 + 15.65, V scroll
+                    blendMesh = 1;
+                    light = MathF.Min(4f, (float)Math.Sin(timeMs * 0.002) * 10f + 15.65f);
+                    uvJitter = new Vector2(0f, (float)((long)timeMs % 2000 * 0.0005));
+                    break;
+                default:
+                    if (_attributeItem != (group, index))
+                    {
+                        _attributeItem = (group, index);
+                        BlendMesh = -1;
+                        BlendMeshLight = 1f;
+                        TextureCoordinateOffset = Vector2.Zero;
+                        TextureCoordinateOffsetMeshIndex = -1;
+                    }
+                    return;
+            }
+
+            _attributeItem = (group, index);
+            BlendMesh = blendMesh;
+            // Quantised so the baked vertex light is not rebuilt for imperceptible changes.
+            BlendMeshLight = MathF.Round(light * 50f) / 50f;
+            TextureCoordinateOffset = uvJitter;
+            TextureCoordinateOffsetMeshIndex = uvJitter == Vector2.Zero ? -1 : blendMesh;
+        }
+
 
         // ───────────── RenderPartObjectBody passes of special items ─────────────
 
@@ -76,10 +165,23 @@ namespace Client.Main.Objects
         protected void DrawSpecialItemPasses(GameTime gameTime)
         {
             var spec = SpecialItemSpec;
-            if (spec == null || Hidden || !Visible || Model?.Meshes == null || Status != GameControlStatus.Ready)
+            if (spec == null || Hidden || !Visible || Model?.Meshes == null || Status != Models.GameControlStatus.Ready)
                 return;
 
             double time = gameTime.TotalGameTime.TotalMilliseconds;
+            var pathToken = Client.Main.Diagnostics.DrawPathCounter.Start();
+            try
+            {
+                DrawSpecialItemPassList(spec, time);
+            }
+            finally
+            {
+                Client.Main.Diagnostics.DrawPathCounter.StopExtra(pathToken, Client.Main.Diagnostics.DrawPathCounter.Extra.SpecialPasses);
+            }
+        }
+
+        private void DrawSpecialItemPassList(Player.WeaponMeshPasses.Spec spec, double time)
+        {
             foreach (var pass in spec.Passes)
             {
                 if (pass.Mesh < 0 || pass.Mesh >= Model.Meshes.Length)
@@ -106,9 +208,13 @@ namespace Client.Main.Objects
             }
         }
 
+        // ───────────── PC-room helper plate set (o->m_bpcroom) ─────────────
+
         /// <summary>
-        /// Draws PC-room chrome/metal passes when enabled on a part.
+        /// Plate helm/armor/pants/gloves/boots of PC-room helpers (Leo, Luke): mesh 0 gets
+        /// RENDER_BRIGHT | RENDER_CHROME and RENDER_BRIGHT | RENDER_METAL passes with eff_lighting.
         /// </summary>
+        /// <remarks>Only mesh 0 is drawn, with BodyLight (0.9, 0.7, 1.0).</remarks>
         public bool PcRoomEffect
         {
             get => _pcRoomEffect;
@@ -126,7 +232,7 @@ namespace Client.Main.Objects
         protected void DrawPcRoomPasses()
         {
             if (!PcRoomEffect || Hidden || !Visible || Model?.Meshes == null || Model.Meshes.Length == 0 ||
-                Status != GameControlStatus.Ready)
+                Status != Models.GameControlStatus.Ready)
                 return;
 
             var texture = GetItemPassTexture("Effect/eff_lighting.jpg");
@@ -136,6 +242,38 @@ namespace Client.Main.Objects
             var tint = new Vector3(0.9f, 0.7f, 1f);
             DrawMeshItemOverlay(0, ItemOverlayMode.Chrome, tint, texture);
             DrawMeshItemOverlay(0, ItemOverlayMode.Metal, tint, texture);
+        }
+
+        // ───────────── Pulsing texture-script ("_R") blend meshes ─────────────
+
+        /// <summary>
+        /// Meshes flagged bright by their texture script render as blend meshes with o->BlendMeshLight.
+        /// RenderPartObjectEffect / RenderCharacter animate that value for a few parts:
+        /// Red Spirit helm/pants sin(t*0.001)*0.4+0.6, Divine helm/gloves/boots 1, Dark Lord helms
+        /// sin(t*0.001)*0.1+0.7, Wings of Dragon (sin(t*0.001)+1)/4, Wings of Soul sin(t*0.001)+1.1.
+        /// </summary>
+        protected void ApplyScriptBlendLight(double timeMs, bool darkLordHelm = false)
+        {
+            if (_meshes == null)
+                return;
+
+            bool hasScriptBlend = false;
+            for (int i = 0; i < _meshes.Length && !hasScriptBlend; i++)
+                hasScriptBlend = _meshes[i].BlendByScript;
+            if (!hasScriptBlend)
+                return;
+
+            float s = (float)Math.Sin(timeMs * 0.001);
+            float light = (MaterialItemGroup, MaterialItemIndex) switch
+            {
+                (7, 24) or (9, 24) => s * 0.4f + 0.6f,
+                (12, 5) => (s + 1f) / 4f,
+                (12, 4) => s + 1.1f,
+                _ when darkLordHelm => s * 0.1f + 0.7f,
+                _ => 1f,
+            };
+            // Quantised so the baked vertex light is not rebuilt for imperceptible changes.
+            BlendMeshLight = MathF.Round(light * 50f) / 50f;
         }
     }
 }

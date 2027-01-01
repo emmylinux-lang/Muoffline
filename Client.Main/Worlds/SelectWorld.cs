@@ -1,4 +1,4 @@
-using Client.Main.Controls;
+﻿using Client.Main.Controls;
 using Client.Main.Controls.UI;
 using Client.Main.Controllers;
 using Client.Main.Graphics;
@@ -17,7 +17,7 @@ using System.Threading.Tasks;
 
 namespace Client.Main.Worlds
 {
-    public class SelectWorld : WorldControl
+    public class SelectWorld : CinematicWorld
     {
         private readonly Vector3 _characterDisplayPosition = new(14000, 12295, 250);
         private readonly Vector3 _characterDisplayAngle = new(0, 0, MathHelper.ToRadians(90));
@@ -27,7 +27,6 @@ namespace Client.Main.Worlds
         private CreateRoleFaceObject _faceModel;
         private int _faceRequestVersion;
         private bool _showingCreateRoleFace;
-        private bool _sceneEffectsAdded;
 
         public Vector3 CharacterDisplayPosition => _characterDisplayPosition;
         public Vector3 CharacterDisplayAngle => _characterDisplayAngle;
@@ -35,8 +34,29 @@ namespace Client.Main.Worlds
         public SelectWorld() : base(worldIndex: 94)
         {
             EnableShadows = false;
+            Terrain.PreferIndexBatching = true;
+            Glow.Threshold = 0.55f;
+            Glow.Knee = 0.3f;
+            Glow.Intensity = 1.0f;
+            Glow.Tint = new Vector3(1f, 0.92f, 1.05f);
+            Glow.Saturation = 1.12f;
+            Glow.Contrast = 1.06f;
+            Glow.Lift = new Vector3(0.012f, 0.004f, 0.03f);
+            Glow.Vignette = 0.55f;
             _logger = MuGame.AppLoggerFactory?.CreateLogger<SelectWorld>() ?? throw new System.InvalidOperationException("LoggerFactory not initialized in MuGame");
-            Camera.Instance.ViewFar = 8000f;
+        }
+
+        // The sky panels (stars, nebula) are painted on black; a coloured background would frame them as rectangles.
+        public override Color ClearColor => Color.Black;
+
+        protected override bool DeferCameraActivation => true;
+
+        protected override void ConfigureCameraState(ref CameraState cameraState)
+        {
+            cameraState = cameraState.With(
+                viewFar: 8000f,   // the star field stands ~7100 units from the camera; 5500 (+1800) clipped its edges
+                fieldOfView: 29f * Constants.FOV_SCALE,
+                target: new Vector3(14229.295898f, 12340.358398f, 380f));
         }
 
         public void SetController(CharacterSelectionController controller)
@@ -44,6 +64,11 @@ namespace Client.Main.Worlds
             _controller = controller;
         }
 
+        /// <summary>
+        /// Shows the selected class model in front of the selection-world camera.
+        /// Requests are serialized so rapid class changes cannot rebuild the same object
+        /// concurrently or publish an older class after a newer selection.
+        /// </summary>
         public async Task ShowCreateRoleFace(string modelName)
         {
             if (string.IsNullOrWhiteSpace(modelName))
@@ -59,11 +84,16 @@ namespace Client.Main.Worlds
             await _faceLoadGate.WaitAsync();
             try
             {
+                if (!MuGame.IsMainThread)
+                    await MuGame.YieldToNextFrameAsync("CharacterSelection.PrepareFace");
                 if (requestVersion != Volatile.Read(ref _faceRequestVersion) || Status == GameControlStatus.Disposed)
                     return;
 
                 _showingCreateRoleFace = true;
                 Vector3 anchor = GetCreateRoleFaceAnchor();
+
+                // SetClass resets the model to NonInitialized before awaiting the BMD.
+                // Keep it out of the world's initialization queue during this explicit load.
                 var face = _faceModel ?? new CreateRoleFaceObject { World = this };
                 face.Hidden = true;
                 if (_faceModel != null)
@@ -74,7 +104,16 @@ namespace Client.Main.Worlds
 
                 try
                 {
-                    await face.SetClass(modelName, anchor);
+                    try
+                    {
+                        await face.SetClass(modelName, anchor);
+                    }
+                    finally
+                    {
+                        if (!MuGame.IsMainThread)
+                            await MuGame.YieldToNextFrameAsync("CharacterSelection.PublishFace");
+                    }
+
                     if (requestVersion != Volatile.Read(ref _faceRequestVersion) ||
                         Status == GameControlStatus.Disposed || face.Status != GameControlStatus.Ready)
                     {
@@ -89,7 +128,10 @@ namespace Client.Main.Worlds
                 {
                     face.Dispose();
                     _logger.LogWarning(ex, "Unable to load character creation preview {Model}.", modelName);
+                    return;
                 }
+
+                ActivateObjectForRendering(_faceModel, forceFullVisibilityRebuild: true);
             }
             finally
             {
@@ -103,6 +145,11 @@ namespace Client.Main.Worlds
             _showingCreateRoleFace = false;
             if (_faceModel != null)
                 _faceModel.Hidden = true;
+        }
+
+        public void BeginCreateRoleFace()
+        {
+            _showingCreateRoleFace = true;
         }
 
         private Vector3 GetCreateRoleFaceAnchor()
@@ -120,6 +167,7 @@ namespace Client.Main.Worlds
         protected override void CreateMapTileObjects()
         {
             base.CreateMapTileObjects();
+            // Editor helpers that the original never shows: label boards (Korean text) and a stand-in for the character.
             MapTileObjects[0] = null;
             MapTileObjects[14] = null;
             MapTileObjects[71] = typeof(BlendedObjects);
@@ -148,34 +196,6 @@ namespace Client.Main.Worlds
             Terrain.DistortionAmplitude = 0.2f;
             Terrain.DistortionFrequency = 1.0f;
 
-            Objects.Add(new PoolSurface(new Rectangle(85, 100, 75, 45)) { World = this });
-
-            Camera.Instance.Target = new Vector3(14229.295898f, 12340.358398f, 380);
-            Camera.Instance.FOV = 29 * Constants.FOV_SCALE;
-        }
-
-        private void AddSceneEffects()
-        {
-            if (_sceneEffectsAdded || !Constants.ENABLE_MENU_SCENE_EFFECTS)
-                return;
-            _sceneEffectsAdded = true;
-
-            Vector3 pedestal = _characterDisplayPosition + new Vector3(0f, 0f, 1f);
-            var effects = new WorldObject[]
-            {
-                new PedestalGlow(pedestal),
-                new SceneAtmosphere(pedestal, new Vector3(13100f, 12300f, 550f), new Vector3(1300f, 1100f, 420f)),
-                new FallingPetals(new Vector3(13200f, 12300f, 600f), new Vector3(1000f, 950f, 620f)),
-                new SkyGlints(new Vector3(8900f, 10900f, 700f), new Vector3(9300f, 13800f, 2300f)),
-                new ShootingStars(new Vector3(8900f, 11200f, 1400f), new Vector3(9300f, 13400f, 2300f)),
-            };
-
-            foreach (var effect in effects)
-            {
-                effect.World = this;
-                Objects.Add(effect);
-                _ = effect.Load();
-            }
         }
 
         public override void Update(GameTime time)
@@ -183,9 +203,12 @@ namespace Client.Main.Worlds
             base.Update(time);
             if (!Visible) return;
 
-            // Update label positions using controller data
+            // Keep the selected cinematic actor published even if a body-part model swap
+            // or first-frame recovery temporarily invalidated its visibility.
             if (Status == GameControlStatus.Ready && _controller != null && !_showingCreateRoleFace)
             {
+                _controller.EnsureActiveCharacterVisible(this);
+
                 foreach (var (player, label) in _controller.Labels)
                 {
                     if (player.Status != GameControlStatus.Ready || player.Hidden)
@@ -244,9 +267,39 @@ namespace Client.Main.Worlds
             }
         }
 
+        /// <summary>
+        /// Effects beyond the original map data: magic circle on the pedestal, fireflies and rising sparks, falling
+        /// petals, glinting and shooting stars, caustics on the pools (waterfalls add their own mist and spray).
+        /// </summary>
+        private void AddSceneEffects()
+        {
+            if (_sceneEffectsAdded || !Constants.ENABLE_MENU_SCENE_EFFECTS)
+                return;
+            _sceneEffectsAdded = true;
+
+            Vector3 pedestal = _characterDisplayPosition + new Vector3(0f, 0f, 1f);
+            var effects = new WorldObject[]
+            {
+                new PedestalGlow(pedestal),
+                new SceneAtmosphere(pedestal, new Vector3(13100f, 12300f, 550f), new Vector3(1300f, 1100f, 420f)),
+                new FallingPetals(new Vector3(13200f, 12300f, 600f), new Vector3(1000f, 950f, 620f)),
+                new SkyGlints(new Vector3(8900f, 10900f, 700f), new Vector3(9300f, 13800f, 2300f)),
+                new ShootingStars(new Vector3(8900f, 11200f, 1400f), new Vector3(9300f, 13400f, 2300f)),
+                new PoolSurface(new Rectangle(85, 100, 75, 45)),
+            };
+
+            foreach (var effect in effects)
+            {
+                effect.World = this;
+                Objects.Add(effect);
+                _ = effect.Load();
+            }
+        }
+
+        private bool _sceneEffectsAdded;
+
         public override void Draw(GameTime gameTime)
         {
-            // Ensure correct render states for DirectX (and OpenGL for consistency)
             var gd = GraphicsManager.Instance.GraphicsDevice;
             gd.BlendState = BlendState.AlphaBlend;
             gd.DepthStencilState = DepthStencilState.Default;
@@ -254,5 +307,6 @@ namespace Client.Main.Worlds
 
             base.Draw(gameTime);
         }
+
     }
 }

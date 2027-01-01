@@ -499,7 +499,7 @@ namespace Client.Main.Objects
                 return;
 
             var objects = Children.GetSnapshotArray();
-            for (int i = 0; i < objects.Count; i++)
+            for (int i = 0; i < objects.Length; i++)
             {
                 if (objects[i] is ModelObject child &&
                     ReferenceEquals(child.Parent, this) &&

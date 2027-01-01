@@ -23,7 +23,7 @@ namespace Client.Main.Core.Utilities.ItemTooltip
         {
             try
             {
-                using var stream = EmbeddedS6Data.OpenDiskOrEmbedded(fileName);
+                using var stream = EmbeddedS6Data.Open(fileName);
                 using var ms = new MemoryStream();
                 stream.CopyTo(ms);
                 return ms.ToArray();

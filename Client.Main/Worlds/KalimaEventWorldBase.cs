@@ -14,7 +14,7 @@ namespace Client.Main.Worlds
     public abstract class KalimaEventWorldBase : S6EventWorldBase
     {
         // Gameplay colour grade / atmosphere (World Glow, height fog).
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(0.850f, 1.000f, 0.950f);
             glow.Saturation = 0.95f;

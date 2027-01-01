@@ -1,7 +1,6 @@
 using Client.Main.Graphics;
 using Microsoft.Xna.Framework;
 using System;
-using System.Threading.Tasks;
 
 namespace Client.Main.Controls.Terrain
 {
@@ -10,13 +9,16 @@ namespace Client.Main.Controls.Terrain
     /// </summary>
     public class WindSimulator
     {
-        private const float WindScale = 15f;
         private const int UpdateIntervalMs = 32;
 
         private readonly TerrainData _data;
         private readonly WindCache _windCache = new();
         private float _lastWindSpeed = float.MinValue;
         private double _lastUpdateTime;
+
+        public short WorldIndex { get; set; }
+        public int Version { get; private set; }
+        internal Vector3 GrassWindParameters { get; private set; }
 
         public WindSimulator(TerrainData data)
         {
@@ -42,24 +44,54 @@ namespace Client.Main.Controls.Terrain
             int startY = Math.Max(0, cy - 32);
             int endX = Math.Min(Constants.TERRAIN_SIZE - 1, cx + 32);
             int endY = Math.Min(Constants.TERRAIN_SIZE - 1, cy + 32);
-            const float Step = 5f;
+            float windScale = 10f;
+            float step = 5f;
+            // SourceMain5.2 InitTerrainLight: WD_8TARKAN fast sway; WD_57/58 ICECITY x6
+            // amplitude; IsKarutanMap() dual-frequency field. Client WorldIndex = source + 1.
+            if (WorldIndex == 9)
+                step = 50f;
+            if (WorldIndex == 58 || WorldIndex == 59)
+            {
+                step = 50f;
+                windScale = 60f;
+            }
+            if (WorldIndex == 81 || WorldIndex == 82)
+            {
+                windSpeed = (float)(nowMs % 36_000 * 0.008);
+                windScale = 15f;
+                step = 50f;
+            }
+
+            GrassWindParameters = new Vector3(windSpeed, step, windScale);
             int terrainSize = Constants.TERRAIN_SIZE;
 
-            for (int y = startY; y <= endY; y++)
+            if (startX <= endX && startY <= endY)
             {
-                int baseIdx = y * terrainSize;
+                // Wind phase depends on X only. Preserve untouched cells outside the camera window.
+                float[] wind = _data.GrassWind;
+                int firstRow = startY * terrainSize;
                 for (int x = startX; x <= endX; x++)
-                {
-                    _data.GrassWind[baseIdx + x] =
-                        _windCache.FastSin(windSpeed + x * Step) * WindScale;
-                }
+                    wind[firstRow + x] = _windCache.FastSin(windSpeed + x * step) * windScale;
+
+                for (int y = startY + 1; y <= endY; y++)
+                    Array.Copy(wind, firstRow + startX, wind, y * terrainSize + startX, endX - startX + 1);
             }
+
+            unchecked { Version++; }
         }
 
         public float GetWindValue(int x, int y)
         {
             if (_data.GrassWind == null) return 0f;
             return _data.GrassWind[y * Constants.TERRAIN_SIZE + x];
+        }
+
+        public float GetWindValue(int terrainIndex)
+        {
+            float[] wind = _data.GrassWind;
+            return wind != null && (uint)terrainIndex < (uint)wind.Length
+                ? wind[terrainIndex]
+                : 0f;
         }
 
         private class WindCache

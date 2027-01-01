@@ -3,12 +3,12 @@ using Client.Main.Models;
 using Client.Main.Objects.Effects;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using System.Threading;
 
 namespace Client.Main.Objects.Vehicle;
 
 public class VehicleObject : ModelObject
 {
-    private const int IcarusWorldIndex = 11;
     // Default vehicle animation indices (some vehicles override via VehicleDefinition)
     public const int DefaultAnimationIdle = 0;
     public const int DefaultAnimationRun = 2;
@@ -27,6 +27,9 @@ public class VehicleObject : ModelObject
         31, // Rippen Ride
     };
 
+    // Icarus internal world index (original WD_10HEAVEN) — flight map with its own gallop effect.
+    private const int IcarusWorldIndex = 11;
+
     private short itemIndex = -1;
     public short ItemIndex
     {
@@ -35,11 +38,15 @@ public class VehicleObject : ModelObject
         {
             if (itemIndex == value) return;
             itemIndex = value;
-            _ = OnChangeIndex();
+            int changeVersion = Interlocked.Increment(ref _changeVersion);
+            _ = OnChangeIndex(itemIndex, changeVersion);
         }
     }
 
+    // Dark Horse (vehicle index 0) hoof-dust emitter — see DarkHorseHoofDustEffect.
     private readonly DarkHorseHoofDustEffect _hoofDust;
+
+    // Icarus-specific Dark Horse gallop emitter (shock-wave rings + smoke) — see DarkHorseIcarusGallopEffect.
     private readonly DarkHorseIcarusGallopEffect _icarGallop;
     private bool _isMoving;
 
@@ -64,6 +71,7 @@ public class VehicleObject : ModelObject
     private int runActionIndex = DefaultAnimationRun;
     private int skillActionIndex = DefaultAnimationSkill;
     private Dictionary<int, float> actionPlaySpeedOverrides;
+    private int _changeVersion;
 
     public VehicleObject()
     {
@@ -84,26 +92,60 @@ public class VehicleObject : ModelObject
         Children.Add(_icarGallop);
     }
 
-    private async Task OnChangeIndex()
+    private bool IsCurrentChangeVersion(int changeVersion)
     {
-        if (ItemIndex < 0)
+        return Volatile.Read(ref _changeVersion) == changeVersion;
+    }
+
+    private void UpdateStatusAfterAsyncResolve(bool modelResolved)
+    {
+        if (Status is not (GameControlStatus.Ready or GameControlStatus.Error))
+            return;
+
+        Status = modelResolved ? GameControlStatus.Ready : GameControlStatus.Error;
+    }
+
+    private void ResetVehicleConfiguration()
+    {
+        RiderHeightOffset = 0f;
+        AnimationSpeedMultiplier = 1.0f;
+        idleAnimationSpeedMultiplier = 1.0f;
+        runAnimationSpeedMultiplier = 1.0f;
+        skillAnimationSpeedMultiplier = 1.0f;
+        idleActionIndex = DefaultAnimationIdle;
+        runActionIndex = DefaultAnimationRun;
+        skillActionIndex = DefaultAnimationSkill;
+        actionPlaySpeedOverrides = null;
+    }
+
+    private async Task OnChangeIndex(short requestedItemIndex, int changeVersion)
+    {
+        if (!IsCurrentChangeVersion(changeVersion))
+            return;
+
+        if (requestedItemIndex < 0)
         {
             Model = null;
-            RiderHeightOffset = 0f;
-            AnimationSpeedMultiplier = 1.0f;
-            idleAnimationSpeedMultiplier = 1.0f;
-            runAnimationSpeedMultiplier = 1.0f;
-            skillAnimationSpeedMultiplier = 1.0f;
-            idleActionIndex = DefaultAnimationIdle;
-            runActionIndex = DefaultAnimationRun;
-            skillActionIndex = DefaultAnimationSkill;
-            actionPlaySpeedOverrides = null;
+            ResetVehicleConfiguration();
             return;
         }
-        VehicleDefinition riderDefinition = VehicleDatabase.GetVehicleDefinition(itemIndex);
-        if (riderDefinition == null) return;
 
-        // Store configuration from definition
+        VehicleDefinition riderDefinition = VehicleDatabase.GetVehicleDefinition(requestedItemIndex);
+        if (riderDefinition == null)
+        {
+            Model = null;
+            ResetVehicleConfiguration();
+            UpdateStatusAfterAsyncResolve(false);
+            return;
+        }
+
+        string modelPath = riderDefinition.TexturePath;
+        var resolvedModel = await BMDLoader.Instance.Prepare(Path.Combine("Skill", modelPath));
+
+        if (!IsCurrentChangeVersion(changeVersion))
+            return;
+
+        // Apply configuration from the winning request only.
         RiderHeightOffset = riderDefinition.RiderHeightOffset;
         AnimationSpeedMultiplier = riderDefinition.AnimationSpeedMultiplier;
         AnimationSpeed = riderDefinition.AnimationSpeed;
@@ -115,29 +157,22 @@ public class VehicleObject : ModelObject
         skillActionIndex = riderDefinition.SkillActionIndex;
         actionPlaySpeedOverrides = riderDefinition.ActionPlaySpeedOverrides;
 
-        string modelPath = riderDefinition.TexturePath;
-
-        Model = await BMDLoader.Instance.Prepare(Path.Combine("Skill", modelPath));
-
-        if (Model == null)
+        Model = resolvedModel;
+        if (resolvedModel == null)
         {
-            Status = GameControlStatus.Error;
+            UpdateStatusAfterAsyncResolve(false);
+            return;
         }
-        else
+
+        UpdateStatusAfterAsyncResolve(true);
+
+        // Apply animation speed multiplier to all actions
+        ApplyAnimationSpeedMultiplier();
+
+        // For vehicles with root motion in their animations, lock positions to prevent drifting
+        if (VehiclesWithRootMotion.Contains(requestedItemIndex))
         {
-            if (Status == GameControlStatus.Error)
-            {
-                Status = GameControlStatus.Ready;
-            }
-
-            // Apply animation speed multiplier to all actions
-            ApplyAnimationSpeedMultiplier();
-
-            // For vehicles with root motion in their animations, lock positions to prevent drifting
-            if (VehiclesWithRootMotion.Contains(itemIndex))
-            {
-                ApplyPositionLockToAnimations();
-            }
+            ApplyPositionLockToAnimations();
         }
     }
 
@@ -229,9 +264,67 @@ public class VehicleObject : ModelObject
         await base.Load();
     }
 
+    private const int DarkHorseIndex = 0;
+
+    /// <summary>
+    /// The 1.20.61 data DarkHorse.bmd has 11 actions with extra ones inserted: the 5.2 actions 0 stand, 1 run,
+    /// 2 ride attack, 3 Earthshake, 4, 5 / 6 idle variants are 0, 2, 5, 6, 10, 8 / 9 there (matched by key counts
+    /// 7, 7, 6 locked, 10, 41, 51, 31).
+    /// </summary>
+    private static bool IsNewDarkHorseLayout(Client.Data.BMD.BMD model) => model?.Actions != null && model.Actions.Length >= 11;
+
+    /// <summary>The horse action of Earthshake (5.2 action 3) in the loaded model.</summary>
+    public int DarkHorseSkillAction => IsNewDarkHorseLayout(Model) ? 6 : 3;
+
+    /// <summary>
+    /// GOBoid.cpp:339 (MODEL_DARK_HORSE): every frame the horse takes its action from the rider's action:
+    /// PLAYER_ATTACK_DARKHORSE (Earthshake) -> 3, PLAYER_RUN_RIDE_HORSE -> 1, PLAYER_ATTACK_RIDE_STRIKE..
+    /// PLAYER_ATTACK_RIDE_ATTACK_MAGIC -> 2, PLAYER_IDLE1/2_DARKHORSE -> 5 / 6, anything else -> 0.
+    /// Earthshake's ground stones (RenderDarkHorseSkill) are gated on the horse playing action 3.
+    /// </summary>
+    private void UpdateDarkHorseAction()
+    {
+        if (ItemIndex != DarkHorseIndex || Hidden || Model?.Actions == null || Parent is not Player.PlayerObject rider)
+            return;
+
+        bool newLayout = IsNewDarkHorseLayout(Model);
+        int riderAction = (int)rider.CurrentAction;
+        int target;
+        if (riderAction == (int)PlayerAction.PlayerAttackDarkhorse)
+            target = newLayout ? 6 : 3;
+        else if (riderAction == (int)PlayerAction.PlayerRunRideHorse)
+            target = newLayout ? 2 : 1;
+        else if (riderAction >= (int)PlayerAction.PlayerAttackRideStrike && riderAction <= (int)PlayerAction.PlayerAttackRideAttackMagic)
+            target = newLayout ? 5 : 2;
+        else if (riderAction == (int)PlayerAction.PlayerIdle1Darkhorse)
+            target = newLayout ? 8 : 5;
+        else if (riderAction == (int)PlayerAction.PlayerIdle2Darkhorse)
+            target = newLayout ? 9 : 6;
+        else
+            target = 0;
+
+        if (target >= Model.Actions.Length)
+            target = 0;
+
+        // SetAction loops the action while the rider keeps it.
+        HoldOnLastFrame = false;
+        if (CurrentAction != target)
+        {
+            CurrentAction = target;
+            _animTime = 0.0;
+        }
+    }
+
     public override void Update(GameTime gameTime)
     {
         base.Update(gameTime);
+
+        // Dark Horse (vehicle index 0): on Icarus (worldIndex 11, the original WD_10HEAVEN)
+        // the gallop produces ground shock-wave rings + smoke instead of hoof dust
+        // (GOBoid.cpp MODEL_DARK_HORSE / PLAYER_RUN_RIDE_HORSE). Toggled every frame so it
+        // also stops when the mount is hidden/dismounted even if SetRiderAnimation is
+        // no longer invoked.
+        UpdateDarkHorseAction();
 
         bool isVehicleRunning = !Hidden && Model != null && _isMoving;
         bool isDarkHorseRunning = isVehicleRunning && ItemIndex == 0;
@@ -253,19 +346,26 @@ public class VehicleObject : ModelObject
         if (Model == null || Hidden)
             return;
 
+        // The Dark Horse follows its rider's action every frame (UpdateDarkHorseAction).
+        if (ItemIndex == DarkHorseIndex && Parent is Player.PlayerObject)
+            return;
+
         int targetAnim;
+        bool isFlightMap = World != null && (World.WorldIndex == 8 || World.WorldIndex == 9 || World.WorldIndex == 10 || World.WorldIndex == 11);
+        bool isDinorant = ItemIndex == 8;
+
         if (isUsingSkill)
         {
-            targetAnim = skillActionIndex;
+            targetAnim = (isDinorant && isFlightMap) ? 7 : skillActionIndex;
             // Skill animation should play once and hold on last frame
             HoldOnLastFrame = true;
         }
         else
         {
             if (isMoving)
-                targetAnim = runActionIndex;
+                targetAnim = (isDinorant && isFlightMap) ? 3 : runActionIndex;
             else
-                targetAnim = idleActionIndex;
+                targetAnim = (isDinorant && isFlightMap) ? 1 : idleActionIndex;
 
             // Normal animations should loop
             HoldOnLastFrame = false;

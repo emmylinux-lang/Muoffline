@@ -11,7 +11,7 @@ namespace Client.Main.Graphics
         public static readonly BlendState NonPremultiplied = BlendState.NonPremultiplied;
         public static readonly BlendState Opaque = BlendState.Opaque;
 
-        /// <summary>Additive blending with src=One, dst=One (SourceMain5.2 EnableAlphaBlend).</summary>
+        // Custom Blend States
         public static readonly BlendState OneOneAdditive = new()
         {
             ColorBlendFunction = BlendFunction.Add,
@@ -22,7 +22,7 @@ namespace Client.Main.Graphics
             AlphaDestinationBlend = Blend.One
         };
 
-        /// <summary>Inverse-source additive blending (SourceMain5.2 EnableAlphaBlend2).</summary>
+        // SourceMain5.2 EnableAlphaBlend2: glBlendFunc(GL_ONE_MINUS_SRC_COLOR, GL_ONE)
         public static readonly BlendState InverseSourceColorAdditive = new()
         {
             ColorBlendFunction = BlendFunction.Add,
@@ -33,7 +33,7 @@ namespace Client.Main.Graphics
             AlphaDestinationBlend = Blend.One
         };
 
-        /// <summary>SourceMain5.2 EnableAlphaBlend4: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR).</summary>
+        // SourceMain5.2 EnableAlphaBlend4: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR)
         public static readonly BlendState OneInverseSourceColor = new()
         {
             ColorBlendFunction = BlendFunction.Add,
@@ -44,7 +44,6 @@ namespace Client.Main.Graphics
             AlphaDestinationBlend = Blend.InverseSourceColor
         };
 
-        // Custom Blend States
         public static readonly BlendState Negative = new()
         {
             ColorSourceBlend = Blend.Zero,
@@ -74,9 +73,17 @@ namespace Client.Main.Graphics
             ColorSourceBlend = Blend.SourceAlpha,
             ColorDestinationBlend = Blend.InverseSourceAlpha,
             ColorBlendFunction = BlendFunction.Add,
-            AlphaSourceBlend = (System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS()) ? Blend.Zero : Blend.One,
+#if ANDROID
+            // MonoGame's Android (GLES) backend has no Min/Max blend equations: applying Max throws, and every
+            // shadow draw was silently dropped. Keep the destination alpha instead (opaque scene: same result).
+            AlphaSourceBlend = Blend.Zero,
             AlphaDestinationBlend = Blend.One,
-            AlphaBlendFunction = (System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS()) ? BlendFunction.Add : BlendFunction.Max
+            AlphaBlendFunction = BlendFunction.Add
+#else
+            AlphaSourceBlend = Blend.One,
+            AlphaDestinationBlend = Blend.One,
+            AlphaBlendFunction = BlendFunction.Max
+#endif
         };
 
         public static readonly BlendState ColorState = new()

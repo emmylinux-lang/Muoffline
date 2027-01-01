@@ -1,5 +1,4 @@
 using System;
-using System.Threading.Tasks;
 using Client.Main.Controls.UI.Game;
 using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Controls.UI.Game.Trade;
@@ -20,12 +19,12 @@ namespace Client.Main.Scenes
 
         public void OnHeroMoved(object sender, EventArgs e)
         {
-            if (NpcShopControl.Instance.Visible)
+            bool npcClosed = false;
+            if (NpcShopControl.Instance.CloseWindow())
             {
                 _logger?.LogInformation("Hero moved, closing NPC shop window.");
-                NpcShopControl.Instance.Visible = false;
                 CloseInventoryIfVisible();
-                SendCloseNpcRequestAsync();
+                npcClosed = true;
             }
 
             if (VaultControl.Instance.Visible)
@@ -34,6 +33,7 @@ namespace Client.Main.Scenes
                 VaultControl.Instance.CloseWindow();
                 CloseInventoryIfVisible();
                 SendCloseNpcRequestAsync();
+                npcClosed = true;
             }
 
             if (ChaosMixControl.Instance.Visible)
@@ -44,6 +44,20 @@ namespace Client.Main.Scenes
                 {
                     CloseInventoryIfVisible();
                 }
+            }
+
+            if (LahapJewelMixControl.Instance.Visible)
+            {
+                LahapJewelMixControl.Instance.CloseWindow();
+                npcClosed = true;
+            }
+
+            // Any other NPC conversation the server still considers open (dialogs without a window,
+            // guild master dialog, ...) ends when the hero walks away, as in the original client.
+            if (!npcClosed && MuGame.Network?.GetCharacterService()?.IsNpcDialogOpen == true)
+            {
+                _logger?.LogInformation("Hero moved, ending NPC conversation.");
+                SendCloseNpcRequestAsync();
             }
 
             if (TradeControl.Instance.Visible)
@@ -60,6 +74,9 @@ namespace Client.Main.Scenes
 
         public void OnHeroTookDamage(object sender, EventArgs e)
         {
+            if (LahapJewelMixControl.Instance.Visible)
+                LahapJewelMixControl.Instance.CloseWindow();
+
             if (VaultControl.Instance.Visible)
             {
                 _logger?.LogInformation("Hero took damage, closing Vault (storage) window.");
@@ -98,7 +115,7 @@ namespace Client.Main.Scenes
             }
         }
 
-        private void SendCloseNpcRequestAsync()
+        private async void SendCloseNpcRequestAsync()
         {
             var svc = MuGame.Network?.GetCharacterService();
             if (svc == null)
@@ -106,17 +123,14 @@ namespace Client.Main.Scenes
                 return;
             }
 
-            Task.Run(async () =>
+            try
             {
-                try
-                {
-                    await svc.SendCloseNpcRequestAsync();
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Failed to send close NPC request");
-                }
-            });
+                await svc.SendCloseNpcRequestAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Failed to send close NPC request");
+            }
         }
     }
 }

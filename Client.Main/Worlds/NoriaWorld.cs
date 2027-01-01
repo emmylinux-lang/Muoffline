@@ -1,4 +1,5 @@
 using Client.Main.Configuration;
+using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Core.Utilities;
 using Client.Main.Objects.Monsters;
@@ -12,13 +13,14 @@ namespace Client.Main.Worlds
     [WorldInfo(3, "Noria")]
     public class NoriaWorld : WalkableWorldControl
     {
-        protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
+        // Gameplay colour grade / atmosphere (World Glow, height fog).
+        private protected override void ConfigureWorldGlow(Client.Main.Graphics.SceneBloom glow)
         {
             glow.Tint = new Microsoft.Xna.Framework.Vector3(0.900f, 1.000f, 0.850f);
-            glow.Saturation = 1.10f;
+            glow.Saturation = 1.1f;
             glow.Contrast = 1.04f;
             glow.Lift = new Microsoft.Xna.Framework.Vector3(0.000f, 0.015f, 0.005f);
-            glow.Vignette = 0.20f;
+            glow.Vignette = 0.2f;
         }
 
         public override Client.Main.Graphics.HeightFogPreset HeightFog { get; } =
@@ -30,7 +32,7 @@ namespace Client.Main.Worlds
         public NoriaWorld() : base(worldIndex: 4)
         {
             BackgroundMusicPath = "Music/Noria.mp3";
-            AmbientSoundPath = "Sound/aForest.wav"; // Forest atmosphere for Noria
+            AmbientSoundPath = "Sound/aWind.wav"; // SourceMain5.2 loops wind; forest sounds are occasional.
             Name = "Noria";
         }
 
@@ -82,8 +84,7 @@ namespace Client.Main.Worlds
             Terrain.DistortionAmplitude = 0.1f;      // Example: stronger distortion
             Terrain.DistortionFrequency = 2.0f;      // Example: lower frequency for distortion
 
-            // Configure grass settings for Noria - brighter grass for desert-like environment
-            Terrain.ConfigureGrass(brightness: 1.0f, textureIndices: new byte[] { 0, 2 });
+            Terrain.ConfigureGrass();
 
             // Initialize butterfly system for outdoor areas
             _butterflyManager = new ButterflyManager(this);
@@ -96,6 +97,15 @@ namespace Client.Main.Worlds
             base.CreateMapTileObjects();
 
             MapTileObjects[39] = typeof(ChaosMachineObject);
+
+            MapTileObjects[1] = typeof(NoriaObject);
+            MapTileObjects[9] = typeof(NoriaObject);
+            MapTileObjects[17] = typeof(NoriaObject);
+            MapTileObjects[19] = typeof(NoriaObject);
+            MapTileObjects[35] = typeof(NoriaObject);
+            MapTileObjects[41] = typeof(NoriaObject);
+            MapTileObjects[42] = typeof(NoriaObject);
+            MapTileObjects[43] = typeof(NoriaObject);
 
             MapTileObjects[38] = typeof(RestPlaceObject);
 
@@ -111,6 +121,10 @@ namespace Client.Main.Worlds
         public override void Update(GameTime time)
         {
             base.Update(time);
+
+            // SourceMain5.2 ZzzScene.cpp: forest sound is an occasional one-shot.
+            if (Status == Models.GameControlStatus.Ready && Visible && FPSCounter.Instance.RandFPSCheck(512))
+                SoundController.Instance.PlayBuffer("Sound/aForest.wav");
 
             // Update butterfly system
             _butterflyManager?.Update(time);

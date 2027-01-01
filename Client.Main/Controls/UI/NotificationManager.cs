@@ -12,13 +12,18 @@ namespace Client.Main.Controls.UI
     public class NotificationManager : UIControl
     {
         // ──────────────────────────── Fields ────────────────────────────
+        // A null slot advances older notices without creating an invisible UI control.
         private readonly List<FloatingText> _active = new List<FloatingText>();
         private readonly object _sync = new object();
 
         private Vector2 _spawnCenter;
         private float _latestTotalSeconds;
+        private float _noticeCountdownSeconds = NOTICE_INTERVAL_SECONDS;
 
-        private const float VERTICAL_GAP = 4f; // Vertical gap between notifications
+        private const int MAX_NOTICES = 6;
+        private const float NOTICE_INTERVAL_SECONDS = 12f;
+        private const float ORIGINAL_NOTICE_FIRST_LINE = 300f / 480f;
+        private const float ORIGINAL_NOTICE_LINE_HEIGHT = 13f / 480f;
 
         // ───────────────────────── Constructors ─────────────────────────
         public NotificationManager()
@@ -26,7 +31,10 @@ namespace Client.Main.Controls.UI
             Visible = true;
             Interactive = false;
 
-            _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
+            float lineHeight = UiScaler.VirtualSize.Y * ORIGINAL_NOTICE_LINE_HEIGHT;
+            _spawnCenter = new Vector2(
+                UiScaler.VirtualSize.X * 0.5f,
+                UiScaler.VirtualSize.Y * ORIGINAL_NOTICE_FIRST_LINE + lineHeight * 0.5f);
         }
 
         // ────────────────────────── Public API ──────────────────────────
@@ -46,61 +54,6 @@ namespace Client.Main.Controls.UI
             AddNotificationInternal(text, color, (float)gameTime.TotalGameTime.TotalSeconds);
         }
 
-        /// <summary>
-        /// Displays a single-line transient notification keyed by <paramref name="key"/>.
-        /// Calling again with the same key refreshes the existing line and resets its timer without stacking.
-        /// </summary>
-        public void ShowTransientNotification(string key, string text, Color color, float lifetimeSeconds = 1.5f)
-        {
-            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(key))
-                return;
-
-            lock (_sync)
-            {
-                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
-
-                FloatingText existing = null;
-                for (int i = _active.Count - 1; i >= 0; i--)
-                {
-                    var note = _active[i];
-                    if (note.Key == key)
-                    {
-                        if (existing == null && note.Status != GameControlStatus.Disposed)
-                        {
-                            existing = note;
-                        }
-                        else
-                        {
-                            note.Visible = false;
-                            if (Parent != null)
-                                Parent.Controls.Remove(note);
-                            _active.RemoveAt(i);
-                            note.Dispose();
-                        }
-                    }
-                }
-
-                if (existing != null)
-                {
-                    existing.Refresh(text, color, _latestTotalSeconds, lifetimeSeconds);
-                    existing.BringToFront();
-                    RecalculateStack();
-                    return;
-                }
-
-                var created = new FloatingText(text, color, _spawnCenter, _latestTotalSeconds, lifetimeSeconds, key);
-                _active.Insert(0, created);
-
-                if (Parent != null)
-                {
-                    Parent.Controls.Add(created);
-                    created.BringToFront();
-                }
-
-                RecalculateStack();
-            }
-        }
-
         // ──────────────────────── Private Methods ───────────────────────
         private void AddNotificationInternal(string text, Color color, float creationTime)
         {
@@ -109,15 +62,36 @@ namespace Client.Main.Controls.UI
 
             lock (_sync)
             {
-                _spawnCenter = new Vector2(UiScaler.VirtualSize.X * 0.5f, UiScaler.VirtualSize.Y * 0.56f);
-                var note = new FloatingText(text, color, _spawnCenter, creationTime);
-                _active.Insert(0, note);
-
-                if (Parent != null)
-                    Parent.Controls.Add(note);
-
-                RecalculateStack();
+                AddNoticeSlot(text, color, creationTime);
+                _noticeCountdownSeconds = NOTICE_INTERVAL_SECONDS;
             }
+        }
+
+        private void AddNoticeSlot(string text, Color color, float creationTime)
+        {
+            if (_active.Count >= MAX_NOTICES)
+            {
+                _active[0]?.Dispose();
+                _active.RemoveAt(0);
+            }
+
+            if (string.IsNullOrEmpty(text))
+            {
+                if (!_active.Exists(static note => note != null))
+                {
+                    _active.Clear();
+                    return;
+                }
+                _active.Add(null);
+            }
+            else
+            {
+                var note = new FloatingText(text, color, _spawnCenter, creationTime);
+                _active.Add(note);
+                Parent?.Controls.Add(note);
+            }
+
+            RecalculateStack();
         }
 
         /// <summary>
@@ -128,8 +102,8 @@ namespace Client.Main.Controls.UI
             float currentY = _spawnCenter.Y;
             foreach (var note in _active)
             {
-                note.SetCenterY(currentY);
-                currentY -= (note.ScaledHeight + VERTICAL_GAP);
+                note?.SetCenterY(currentY);
+                currentY += UiScaler.VirtualSize.Y * ORIGINAL_NOTICE_LINE_HEIGHT;
             }
         }
 
@@ -141,14 +115,22 @@ namespace Client.Main.Controls.UI
 
             lock (_sync)
             {
+                if (_active.Count == 0)
+                    return;
+
+                _noticeCountdownSeconds -= (float)gameTime.ElapsedGameTime.TotalSeconds;
+                while (_active.Count > 0 && _noticeCountdownSeconds <= 0f)
+                {
+                    AddNoticeSlot(string.Empty, Color.Goldenrod, _latestTotalSeconds);
+                    _noticeCountdownSeconds += NOTICE_INTERVAL_SECONDS;
+                }
+
                 for (int i = _active.Count - 1; i >= 0; i--)
                 {
                     var note = _active[i];
-                    if (!note.Visible || note.Status == GameControlStatus.Disposed)
+                    if (note != null && (!note.Visible || note.Status == GameControlStatus.Disposed))
                     {
-                        if (Parent != null)
-                            Parent.Controls.Remove(note);
-
+                        note.Dispose();
                         _active.RemoveAt(i);
                         removedAny = true;
                     }

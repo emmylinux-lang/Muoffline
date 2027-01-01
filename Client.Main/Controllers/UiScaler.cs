@@ -1,6 +1,5 @@
 using System;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
 
 namespace Client.Main.Controllers
 {
@@ -60,12 +59,68 @@ namespace Client.Main.Controllers
         public static float InverseScale { get; private set; } = 1f;
 
         public static Vector2 Offset { get; private set; } = Vector2.Zero;
+        /// <summary>
+        /// Transform for UI sprite batches: virtual units to the pixels of the target being drawn. The interface is
+        /// normally drawn after post-processing at the window's own resolution (<see cref="NativeResolutionPass"/>);
+        /// otherwise it lands in the scene target, which is <see cref="Constants.RENDER_SCALE"/> times the window.
+        /// </summary>
+        public static Matrix SpriteTransform
+        {
+            get
+            {
+                Matrix transform = NativeResolutionPass ? _nativeTransform : _sceneTransform;
+                return _localScaleDepth > 0 ? _localTransform * transform : transform;
+            }
+            private set => _sceneTransform = value;
+        }
 
+        private static Matrix _sceneTransform = Matrix.Identity;
+        private static Matrix _nativeTransform = Matrix.Identity;
+        private static Matrix _localTransform = Matrix.Identity;
+        private static int _localScaleDepth;
+
+        /// <summary>
+        /// Draws a window smaller or larger than its layout: until the returned scope is disposed every UI batch
+        /// (each takes <see cref="SpriteTransform"/>) scales virtual positions by <paramref name="scale"/> around
+        /// <paramref name="origin"/>. The window lays itself out and hit-tests in unscaled units around the same origin.
+        /// </summary>
+        public static LocalScaleScope PushLocalScale(Vector2 origin, float scale)
+        {
+            Matrix previous = _localTransform;
+            int previousDepth = _localScaleDepth;
+            Matrix local = Matrix.CreateTranslation(-origin.X, -origin.Y, 0f) *
+                           Matrix.CreateScale(scale, scale, 1f) *
+                           Matrix.CreateTranslation(origin.X, origin.Y, 0f);
+            _localTransform = previousDepth > 0 ? local * previous : local;
+            _localScaleDepth = previousDepth + 1;
+            return new LocalScaleScope(previous, previousDepth);
+        }
+
+        public readonly struct LocalScaleScope : IDisposable
+        {
+            private readonly Matrix _previous;
+            private readonly int _previousDepth;
+
+            internal LocalScaleScope(Matrix previous, int previousDepth)
+            {
+                _previous = previous;
+                _previousDepth = previousDepth;
+            }
+
+            public void Dispose()
+            {
+                _localTransform = _previous;
+                _localScaleDepth = _previousDepth;
+            }
+        }
+
+        /// <summary>True while the interface is drawn straight to the window (not into the render-scaled scene).</summary>
+        public static bool NativeResolutionPass { get; set; }
+
+        /// <summary>Virtual position moved to the nearest whole screen pixel under <see cref="SpriteTransform"/>.</summary>
         public static Vector2 SnapToPixel(Vector2 virtualPosition) => new(
             (MathF.Round(virtualPosition.X * ScaleX + Offset.X) - Offset.X) * InverseScaleX,
             (MathF.Round(virtualPosition.Y * ScaleY + Offset.Y) - Offset.Y) * InverseScaleY);
-
-        public static Matrix SpriteTransform { get; private set; } = Matrix.Identity;
         public static ScaleMode Mode { get; private set; } = ScaleMode.Uniform;
 
         /// <summary>
@@ -124,6 +179,8 @@ namespace Client.Main.Controllers
             var transform = Matrix.CreateScale(finalScale, finalScale, 1f);
             transform.Translation = new Vector3(Offset * Constants.RENDER_SCALE, 0f);
             SpriteTransform = transform;
+            _nativeTransform = Matrix.CreateScale(Scale, Scale, 1f);
+            _nativeTransform.Translation = new Vector3(Offset, 0f);
         }
 
         private static void ConfigureStretch()
@@ -142,6 +199,7 @@ namespace Client.Main.Controllers
             float finalScaleX = ScaleX * Constants.RENDER_SCALE;
             float finalScaleY = ScaleY * Constants.RENDER_SCALE;
             SpriteTransform = Matrix.CreateScale(finalScaleX, finalScaleY, 1f);
+            _nativeTransform = Matrix.CreateScale(ScaleX, ScaleY, 1f);
         }
 
         /// <summary>
@@ -193,61 +251,6 @@ namespace Client.Main.Controllers
             return new Vector2(
                 (actual.X - Offset.X) * InverseScaleX,
                 (actual.Y - Offset.Y) * InverseScaleY);
-        }
-
-        /// <summary>
-        /// Returns a transform matrix mapping native back-buffer pixel coordinates (UiScaler.ToActual / ActualSize)
-        /// into the currently bound MainRenderTarget when RENDER_SCALE != 1.0f.
-        /// Returns Matrix.Identity when drawing directly to the full-resolution back buffer.
-        /// </summary>
-        public static Matrix GetNativeUiTransform(GraphicsDevice gd)
-        {
-            if (gd == null || gd.IsDisposed || ActualSize.X <= 0 || ActualSize.Y <= 0)
-                return Matrix.Identity;
-
-            var vp = gd.Viewport;
-            if (vp.Width == ActualSize.X && vp.Height == ActualSize.Y)
-                return Matrix.Identity;
-
-            var gm = GraphicsManager.Instance;
-            if (gm?.MainRenderTarget != null && !gm.MainRenderTarget.IsDisposed &&
-                vp.Width == gm.MainRenderTarget.Width && vp.Height == gm.MainRenderTarget.Height)
-            {
-                float sx = (float)vp.Width / ActualSize.X;
-                float sy = (float)vp.Height / ActualSize.Y;
-                return Matrix.CreateScale(sx, sy, 1f);
-            }
-
-            return Matrix.Identity;
-        }
-
-        /// <summary>
-        /// Maps a scissor rectangle specified in native back-buffer pixel coordinates (UiScaler.ToActual / ActualSize)
-        /// into the currently bound MainRenderTarget viewport when RENDER_SCALE != 1.0f.
-        /// </summary>
-        public static Rectangle ScaleToRenderTarget(Rectangle actualRect, GraphicsDevice gd)
-        {
-            if (gd == null || gd.IsDisposed || ActualSize.X <= 0 || ActualSize.Y <= 0)
-                return actualRect;
-
-            var vp = gd.Viewport;
-            if (vp.Width == ActualSize.X && vp.Height == ActualSize.Y)
-                return actualRect;
-
-            var gm = GraphicsManager.Instance;
-            if (gm?.MainRenderTarget != null && !gm.MainRenderTarget.IsDisposed &&
-                vp.Width == gm.MainRenderTarget.Width && vp.Height == gm.MainRenderTarget.Height)
-            {
-                float sx = (float)vp.Width / ActualSize.X;
-                float sy = (float)vp.Height / ActualSize.Y;
-                int x = (int)MathF.Floor(actualRect.X * sx);
-                int y = (int)MathF.Floor(actualRect.Y * sy);
-                int r = (int)MathF.Ceiling(actualRect.Right * sx);
-                int b = (int)MathF.Ceiling(actualRect.Bottom * sy);
-                return new Rectangle(x, y, Math.Max(0, r - x), Math.Max(0, b - y));
-            }
-
-            return actualRect;
         }
     }
 }

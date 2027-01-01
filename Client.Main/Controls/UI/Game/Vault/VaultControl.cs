@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -10,7 +11,9 @@ using Client.Main.Core.Utilities;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Common;
 using Client.Main.Controls.UI.Game.Common;
+using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Controls.UI.Game.Inventory;
+using Client.Main.Controls.UI.Ornate;
 using Client.Main.Networking;
 using Client.Main.Models;
 using Client.Main.Helpers;
@@ -23,52 +26,65 @@ using MUnique.OpenMU.Network.Packets.ClientToServer;
 
 namespace Client.Main.Controls.UI.Game
 {
-    public class VaultControl : UIControl
+    public class VaultControl : UIControl, IKeyboardCapture
     {
         // ═══════════════════════════════════════════════════════════════
         // WINDOW DIMENSIONS
         // ═══════════════════════════════════════════════════════════════
         public const int Columns = 8;
         public const int Rows = 15;
+        private static bool IsSeason6 => UiThemeManager.CurrentId == UiThemeId.Season6;
+        private static int VisibleRows => IsSeason6 ? VaultLayout.GridRows : Rows;
+        private static int Season6PageCount => (Rows + VaultLayout.GridRows - 1) / VaultLayout.GridRows;
         private const int VAULT_SQUARE_WIDTH = 32;
         private const int VAULT_SQUARE_HEIGHT = 32;
 
-        private const int HEADER_HEIGHT = 46;
+        private static int HEADER_HEIGHT => IsSeason6 ? VaultLayout.DragBarH : 58;
         private const int SECTION_HEADER_HEIGHT = 22;
         private const int GRID_PADDING = 10;
         private const int FOOTER_HEIGHT = 50;
         private const int WINDOW_MARGIN = 12;
 
-        private static readonly int GRID_WIDTH = Columns * VAULT_SQUARE_WIDTH;
-        private static readonly int GRID_HEIGHT = Rows * VAULT_SQUARE_HEIGHT;
-        private static readonly int WINDOW_WIDTH = GRID_WIDTH + GRID_PADDING * 2 + WINDOW_MARGIN * 2;
-        private static readonly int WINDOW_HEIGHT = HEADER_HEIGHT + SECTION_HEADER_HEIGHT + GRID_PADDING * 2 + GRID_HEIGHT + FOOTER_HEIGHT + WINDOW_MARGIN;
+        // Modern: drawn at this fraction of its layout (like the inventory); layout and hit tests stay in layout
+        // units around the window's top-left (LayoutRectangle, ToLayout), UiScaler.PushLocalScale shrinks the drawing.
+        private const float ModernWindowScale = 0.85f;
+
+        // Modern (ornate) footer: Zen field over the deposit/withdraw buttons.
+        private const int ORNATE_ZEN_HEIGHT = 30;
+        private const int ORNATE_BUTTON_HEIGHT = 32;
+        private const int ORNATE_FOOTER_GAP = 18;
+
+        private static int GRID_WIDTH => Columns * VAULT_SQUARE_WIDTH;
+        private static int GRID_HEIGHT => VisibleRows * VAULT_SQUARE_HEIGHT;
+        private static int WINDOW_WIDTH => IsSeason6
+            ? VaultLayout.PanelW
+            : GRID_WIDTH + GRID_PADDING * 2 + WINDOW_MARGIN * 2;
+        private static int WINDOW_HEIGHT => IsSeason6
+            ? VaultLayout.PanelH
+            : HEADER_HEIGHT + GRID_PADDING + GRID_HEIGHT + ORNATE_FOOTER_GAP + ORNATE_ZEN_HEIGHT + 10 + ORNATE_BUTTON_HEIGHT + 22;
 
         // ═══════════════════════════════════════════════════════════════
         // MODERN DARK THEME
         // ═══════════════════════════════════════════════════════════════
         private static class Theme
         {
-            public static readonly Color BgDarkest = new(8, 10, 14, 252);
-            public static readonly Color BgDark = new(16, 20, 26, 250);
-            public static readonly Color BgMid = new(24, 30, 38, 248);
-            public static readonly Color BgLight = new(35, 42, 52, 245);
+            public static Color BgDarkest => ModernHudTheme.BgDarkest;
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BgMid => ModernHudTheme.BgMid;
+            public static Color BgLight => ModernHudTheme.BgLight;
 
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color AccentBright = new(255, 215, 120);
-            public static readonly Color AccentDim = new(140, 115, 55);
-            public static readonly Color AccentGlow = new(255, 200, 80, 40);
-
-            public static readonly Color Secondary = new(90, 140, 200);
-
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color BorderHighlight = new(100, 110, 130, 120);
-
-            public static readonly Color SlotBg = new(12, 15, 20, 240);
-            public static readonly Color SlotBorder = new(45, 52, 65, 180);
-            public static readonly Color SlotHover = new(70, 85, 110, 150);
-            public static readonly Color SlotSelected = new(212, 175, 85, 100);
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color AccentBright => ModernHudTheme.AccentBright;
+            public static Color AccentDim => ModernHudTheme.AccentDim;
+            public static Color AccentGlow => ModernHudTheme.AccentGlow;
+            public static Color Secondary => ModernHudTheme.Secondary;
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color BorderHighlight => ModernHudTheme.BorderHighlight;
+            public static Color SlotBg => ModernHudTheme.SlotBg;
+            public static Color SlotBorder => ModernHudTheme.SlotBorder;
+            public static Color SlotHover => ModernHudTheme.SlotHover;
+            public static Color SlotSelected => ModernHudTheme.SlotSelected;
 
             public static readonly Color GlowNormal = new(150, 150, 150, 25);
             public static readonly Color GlowMagic = new(100, 150, 255, 50);
@@ -76,12 +92,12 @@ namespace Client.Main.Controls.UI.Game
             public static readonly Color GlowAncient = new(80, 200, 255, 70);
             public static readonly Color GlowLegendary = new(255, 180, 80, 70);
 
-            public static readonly Color TextWhite = new(240, 240, 245);
-            public static readonly Color TextGold = new(255, 220, 130);
-            public static readonly Color TextGray = new(160, 165, 175);
-
-            public static readonly Color Success = new(80, 200, 120);
-            public static readonly Color Danger = new(220, 80, 80);
+            public static Color TextWhite => ModernHudTheme.TextWhite;
+            public static Color TextGold => ModernHudTheme.TextGold;
+            public static Color TextGray => ModernHudTheme.TextGray;
+            public static Color TextDark => ModernHudTheme.TextDark;
+            public static Color Success => ModernHudTheme.Success;
+            public static Color Danger => ModernHudTheme.Danger;
         }
 
         private static readonly ItemGlowPalette GlowPalette = new(
@@ -94,7 +110,12 @@ namespace Client.Main.Controls.UI.Game
         private static VaultControl _instance;
 
         private readonly List<InventoryItem> _items = new();
+        private readonly List<(InventoryItem Item, Rectangle Rect)> _jewelEntries = new();
         private InventoryItem[,] _itemGrid = new InventoryItem[Columns, Rows];
+        private readonly Dictionary<InventoryItem, byte> _serverSlots = new();
+        private int _season6Page;
+        private bool _pagePreviousHovered;
+        private bool _pageNextHovered;
 
         private readonly Dictionary<string, Texture2D> _itemTextureCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(InventoryItem item, int width, int height, bool animated), Texture2D> _bmdPreviewCache = new();
@@ -107,9 +128,21 @@ namespace Client.Main.Controls.UI.Game
         private Rectangle _depositButtonRect;
         private Rectangle _withdrawButtonRect;
         private Rectangle _closeButtonRect;
+        private Rectangle _pagePreviousRect;
+        private Rectangle _pageNextRect;
 
         private RenderTarget2D _staticSurface;
         private bool _staticSurfaceDirty = true;
+
+        private Texture2D _s6Panel;
+        private Texture2D _s6Rect;
+        private Texture2D _s6DarkCard;
+        private Texture2D _s6GridRow;
+        private Texture2D _s6Field;
+        private Texture2D _s6ButtonDark;
+        private Texture2D _s6ButtonGold;
+        private Texture2D _s6Close;
+        private Task _season6AssetsTask;
 
         private SpriteFont _font;
 
@@ -127,6 +160,7 @@ namespace Client.Main.Controls.UI.Game
         private GameTime _currentGameTime;
         private bool _wasVisible;
         private bool _closeRequestSent;
+        private int _contentGeneration;
         private bool _closeHovered;
         private bool _pendingShow;
         private bool _warmupComplete;
@@ -139,6 +173,15 @@ namespace Client.Main.Controls.UI.Game
         private bool _depositHovered;
         private bool _withdrawHovered;
         private bool _isZenInputActive;
+
+        /// <summary>The amount field reads digits itself while it is active.</summary>
+        private readonly VaultPinWindow _pinWindow;
+        private byte? _vaultAccess;
+        private bool VaultLocked => _vaultAccess == 1;
+        private Rectangle PinBounds => Translate(IsSeason6
+            ? new Rectangle(_withdrawButtonRect.Right + 8, _withdrawButtonRect.Y, 92, _withdrawButtonRect.Height)
+            : new Rectangle(14, 12, 64, 32));
+        public bool IsCapturingKeyboard => Visible && (_isZenInputActive || _pinWindow.Visible);
         private string _zenInputText = string.Empty;
         private double _zenInputBlinkTimer;
         private bool _zenInputShowCursor;
@@ -158,6 +201,7 @@ namespace Client.Main.Controls.UI.Game
 
             BuildLayoutMetrics();
 
+            Scale = IsSeason6 ? 1f : ModernWindowScale;
             ControlSize = new Point(WINDOW_WIDTH, WINDOW_HEIGHT);
             ViewSize = ControlSize;
             AutoViewSize = false;
@@ -165,10 +209,12 @@ namespace Client.Main.Controls.UI.Game
             Visible = false;
             Align = ControlAlign.VerticalCenter | ControlAlign.Left;
 
+            _pinWindow = new VaultPinWindow((pin, password) =>
+                _networkManager?.GetCharacterService()?.SendVaultProtectionAsync(pin, password) ?? Task.FromResult(false));
+            Controls.Add(_pinWindow);
             EnsureCharacterState();
         }
 
-        public override bool NonDisposable => true;
         public static VaultControl Instance => _instance ??= new VaultControl();
 
         /// <summary>
@@ -199,45 +245,93 @@ namespace Client.Main.Controls.UI.Game
 
         private void BuildLayoutMetrics()
         {
+            if (IsSeason6)
+            {
+                _headerRect = new Rectangle(0, 0, VaultLayout.PanelW, VaultLayout.DragBarH);
+                _gridFrameRect = new Rectangle(VaultLayout.CardX, VaultLayout.CardY,
+                    VaultLayout.CardW, VaultLayout.CardH);
+                _gridRect = new Rectangle(VaultLayout.GridX, VaultLayout.GridY,
+                    VaultLayout.GridCols * VAULT_SQUARE_WIDTH,
+                    VaultLayout.GridRows * VAULT_SQUARE_HEIGHT);
+                _footerRect = new Rectangle(0, VaultLayout.ButtonRowY - 82,
+                    VaultLayout.PanelW, VaultLayout.PanelH - (VaultLayout.ButtonRowY - 82));
+                _zenFieldRect = new Rectangle(VaultLayout.ZenFieldX,
+                    VaultLayout.ZenRowY - VaultLayout.ZenFieldH / 2,
+                    VaultLayout.ZenFieldW, VaultLayout.ZenFieldH);
+                _depositButtonRect = new Rectangle(VaultLayout.ButtonRowX, VaultLayout.ButtonRowY,
+                    VaultLayout.ButtonW, VaultLayout.ButtonH);
+                _withdrawButtonRect = new Rectangle(
+                    VaultLayout.ButtonRowX + VaultLayout.ButtonW + VaultLayout.ButtonGap,
+                    VaultLayout.ButtonRowY, VaultLayout.ButtonW, VaultLayout.ButtonH);
+                _closeButtonRect = new Rectangle(VaultLayout.CloseX, VaultLayout.CloseY,
+                    VaultLayout.CloseW, VaultLayout.CloseH);
+                _pagePreviousRect = new Rectangle(VaultLayout.PagePreviousX, VaultLayout.PageY,
+                    VaultLayout.PageButtonW, VaultLayout.PageButtonH);
+                _pageNextRect = new Rectangle(VaultLayout.PageNextX, VaultLayout.PageY,
+                    VaultLayout.PageButtonW, VaultLayout.PageButtonH);
+                return;
+            }
+
+            // Modern: title plaque, the slot grid in an ornate well, Zen field, deposit/withdraw buttons.
             _headerRect = new Rectangle(0, 0, WINDOW_WIDTH, HEADER_HEIGHT);
+            _gridRect = new Rectangle((WINDOW_WIDTH - GRID_WIDTH) / 2, HEADER_HEIGHT + GRID_PADDING, GRID_WIDTH, GRID_HEIGHT);
+            _gridFrameRect = new Rectangle(_gridRect.X - 8, _gridRect.Y - 8, _gridRect.Width + 16, _gridRect.Height + 16);
 
-            int gridFrameX = WINDOW_MARGIN;
-            int gridFrameY = HEADER_HEIGHT;
-            int gridFrameWidth = GRID_WIDTH + GRID_PADDING * 2;
-            int gridFrameHeight = SECTION_HEADER_HEIGHT + GRID_PADDING * 2 + GRID_HEIGHT;
-            _gridFrameRect = new Rectangle(gridFrameX, gridFrameY, gridFrameWidth, gridFrameHeight);
-
-            _gridRect = new Rectangle(
-                gridFrameX + GRID_PADDING,
-                gridFrameY + SECTION_HEADER_HEIGHT + GRID_PADDING,
-                GRID_WIDTH,
-                GRID_HEIGHT);
-
-            _footerRect = new Rectangle(WINDOW_MARGIN, _gridFrameRect.Bottom + 4, _gridFrameRect.Width, FOOTER_HEIGHT - 8);
-
-            const int buttonWidth = 44;
-            const int buttonGap = 6;
-            const int fieldHeight = 28;
-            int fieldX = _footerRect.X + 36;
-            int fieldWidth = _footerRect.Width - (fieldX - _footerRect.X) - (buttonWidth * 2 + buttonGap * 2);
-            _zenFieldRect = new Rectangle(fieldX, _footerRect.Y + 8, fieldWidth, fieldHeight);
-            _depositButtonRect = new Rectangle(_zenFieldRect.Right + buttonGap, _zenFieldRect.Y, buttonWidth, fieldHeight);
-            _withdrawButtonRect = new Rectangle(_depositButtonRect.Right + buttonGap, _zenFieldRect.Y, buttonWidth, fieldHeight);
-            _closeButtonRect = new Rectangle(WINDOW_WIDTH - 30, 10, 20, 20);
+            int footerY = _gridRect.Bottom + ORNATE_FOOTER_GAP;
+            _footerRect = new Rectangle(_gridRect.X, footerY, GRID_WIDTH, ORNATE_ZEN_HEIGHT + 10 + ORNATE_BUTTON_HEIGHT);
+            _zenFieldRect = new Rectangle(_gridRect.X, footerY, GRID_WIDTH, ORNATE_ZEN_HEIGHT);
+            int buttonWidth = (GRID_WIDTH - 8) / 2;
+            int buttonY = _zenFieldRect.Bottom + 10;
+            _depositButtonRect = new Rectangle(_gridRect.X, buttonY, buttonWidth, ORNATE_BUTTON_HEIGHT);
+            _withdrawButtonRect = new Rectangle(_gridRect.Right - buttonWidth, buttonY, buttonWidth, ORNATE_BUTTON_HEIGHT);
+            _closeButtonRect = new Rectangle(WINDOW_WIDTH - 46, 12, 32, 32);
+            _pagePreviousRect = Rectangle.Empty;
+            _pageNextRect = Rectangle.Empty;
         }
 
         public override async Task Load()
         {
             await base.Load();
             _font = GraphicsManager.Instance.Font;
+            if (IsSeason6)
+                await EnsureSeason6AssetsAsync();
+            InvalidateStaticSurface();
+        }
+
+        public Task EnsureSeason6AssetsAsync()
+        {
+            if (!IsSeason6)
+                return Task.CompletedTask;
+            return _season6AssetsTask ??= LoadSeason6AssetsAsync();
+        }
+
+        private async Task LoadSeason6AssetsAsync()
+        {
+            async Task<Texture2D> Load(string path, string fallback = null)
+            {
+                try { return await UiThemeManager.LoadThemeTextureAsync(path, fallback); }
+                catch { return null; }
+            }
+
+            _s6Panel = await Load("Interface/Imprint/imprint_panel.OZP", "Interface/GFx/NpcShop_I3.ozd");
+            _s6Rect = await Load("Interface/Inventory/inv_rect.OZP");
+            _s6DarkCard = await Load("Interface/Inventory/inv_darkcard.OZP");
+            _s6GridRow = await Load("Interface/Inventory/inv_grid_row.OZP");
+            _s6Field = await Load("Interface/Inventory/inv_field.OZP");
+            _s6ButtonDark = await Load("Interface/Inventory/inv_btn_dark.OZP");
+            _s6ButtonGold = await Load("Interface/Inventory/inv_btn_gold.OZP");
+            _s6Close = await Load("Interface/Imprint/imprint_close.OZP", "Interface/newui_exit_00.tga");
             InvalidateStaticSurface();
         }
 
         public override void Update(GameTime gameTime)
         {
+            bool editingPin = _pinWindow.Visible;
             base.Update(gameTime);
             EnsureCharacterState();
             _currentGameTime = gameTime;
+            if (editingPin && Visible)
+                return;
 
             // Handle deferred show - wait one frame after warmup to avoid black screen
             if (_pendingShow && !Visible)
@@ -247,10 +341,6 @@ namespace Client.Main.Controls.UI.Game
                     // Warmup done in previous frame, now safe to show
                     Visible = true;
                     BringToFront();
-                    if (Scene != null)
-                    {
-                        Scene.FocusControl = this;
-                    }
                     SoundController.Instance.PlayBuffer("Sound/iCreateWindow.wav");
                     _pendingShow = false;
                     _warmupComplete = false;
@@ -260,7 +350,10 @@ namespace Client.Main.Controls.UI.Game
                     // Do warmup this frame, show next frame
                     WarmupTexturesSync();
                     InvalidateStaticSurface();
-                    EnsureStaticSurface();
+                    if (IsSeason6)
+                        EnsureStaticSurface();
+                    else
+                        _ = OrnateAssets.PreloadAsync(OrnateItemUi.PreloadPaths);
                     _warmupComplete = true;
                 }
             }
@@ -302,7 +395,17 @@ namespace Client.Main.Controls.UI.Game
                     return;
                 }
 
-                HandleZenInputKeyboard();
+            if (leftJustPressed && _vaultAccess.HasValue && PinBounds.Contains(ToLayout(mousePos)) &&
+                _draggedItem == null && InventoryControl.Instance.GetDraggedItem() == null)
+            {
+                CancelZenInput();
+                _hoveredItem = null;
+                _pinWindow.Open(VaultLocked, _vaultAccess != 0);
+                Scene?.SetMouseInputConsumed();
+                return;
+            }
+
+            HandleZenInputKeyboard();
 
                 // Handle window dragging
                 if (leftJustPressed && IsMouseOverDragArea(mousePos) && !_isDragging && _draggedItem == null)
@@ -356,6 +459,7 @@ namespace Client.Main.Controls.UI.Game
 
         private bool IsMouseOverDragArea(Point mousePos)
         {
+            mousePos = ToLayout(mousePos);
             Rectangle headerScreen = Translate(_headerRect);
             Rectangle closeScreen = Translate(_closeButtonRect);
             return headerScreen.Contains(mousePos) && !closeScreen.Contains(mousePos);
@@ -363,6 +467,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void UpdateChromeHover(Point mousePos)
         {
+            mousePos = ToLayout(mousePos);
             var closeRect = Translate(_closeButtonRect);
             _closeHovered = closeRect.Contains(mousePos);
 
@@ -379,31 +484,46 @@ namespace Client.Main.Controls.UI.Game
         public override void Draw(GameTime gameTime)
         {
             if (!Visible) return;
+            DrawVault();
+            // Text fields and their hit tests use regular virtual coordinates.
+            if (_pinWindow.Visible)
+                _pinWindow.Draw(gameTime);
+        }
 
-            EnsureStaticSurface();
+        private void DrawVault()
+        {
+            // Modern draws the ornate frame live (its ornaments reach past the window edge); Classic caches it.
+            if (IsSeason6)
+                EnsureStaticSurface();
 
             var gm = GraphicsManager.Instance;
             var spriteBatch = gm?.Sprite;
             if (spriteBatch == null) return;
 
-            SpriteBatchScope? scope = null;
-            if (!SpriteBatchScope.BatchIsBegun)
-            {
-                scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, transform: UiScaler.SpriteTransform);
-            }
+            using var localScale = UiScaler.PushLocalScale(DisplayRectangle.Location.ToVector2(), Scale);
+            SpriteBatchScope? scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend,
+                SamplerState.LinearClamp, transform: UiScaler.SpriteTransform);
 
             try
             {
-                if (_staticSurface != null && !_staticSurface.IsDisposed)
+                if (!IsSeason6)
+                {
+                    DrawOrnateFrame(spriteBatch);
+                }
+                else if (_staticSurface != null && !_staticSurface.IsDisposed)
                 {
                     spriteBatch.Draw(_staticSurface, DisplayRectangle, Color.White * Alpha);
                 }
 
                 DrawGridOverlays(spriteBatch);
                 DrawVaultItems(spriteBatch);
+                DrawSeason6PageButtons(spriteBatch);
                 DrawCloseButton(spriteBatch);
                 DrawZenButtons(spriteBatch);
                 DrawZenText(spriteBatch);
+                if (_vaultAccess.HasValue)
+                    OrnateWidgets.Button(spriteBatch, PinBounds, VaultLocked ? "Unlock" : "PIN",
+                        new WidgetState(Hover: PinBounds.Contains(ToLayout(MuGame.Instance.UiMouseState.Position))), Alpha);
             }
             finally
             {
@@ -422,7 +542,7 @@ namespace Client.Main.Controls.UI.Game
             SpriteBatchScope? scope = null;
             if (!SpriteBatchScope.BatchIsBegun)
             {
-                scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, transform: UiScaler.SpriteTransform);
+                scope = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, transform: UiScaler.SpriteTransform);
             }
 
             try
@@ -437,15 +557,19 @@ namespace Client.Main.Controls.UI.Game
 
         public override void Dispose()
         {
+            _pinWindow.Dismiss();
+            if (ReferenceEquals(_instance, this)) _instance = null;
             base.Dispose();
 
             if (_characterState != null)
             {
-                _characterState.VaultItemsChanged -= RefreshVaultContent;
+                _characterState.VaultItemsChanged -= OnVaultItemsChanged;
+                _characterState.VaultProtectionChanged -= OnVaultProtectionChanged;
+                Interlocked.Increment(ref _contentGeneration);
                 _characterState = null;
             }
 
-            _staticSurface?.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
             _staticSurface = null;
         }
 
@@ -455,41 +579,12 @@ namespace Client.Main.Controls.UI.Game
             InvalidateStaticSurface();
         }
 
-        public void OpenWindow()
-        {
-            EnsureCharacterState();
-            if (Visible)
-            {
-                BringToFront();
-                if (Scene != null)
-                    Scene.FocusControl = this;
-                return;
-            }
-
-            ForceAlignNow();
-            Align = ControlAlign.None;
-            _closeRequestSent = false;
-            _isDragging = false;
-            _pendingShow = true;
-            _warmupComplete = false;
-        }
-
-        public void ToggleWindow()
-        {
-            if (Visible || _pendingShow)
-                CloseWindow();
-            else
-                OpenWindow();
-        }
-
         public void CloseWindow()
         {
-            if (!Visible && !_pendingShow) return;
+            if (!Visible) return;
             Visible = false;
             HandleVisibilityLost();
             _wasVisible = false;
-            if (Scene?.FocusControl == this)
-                Scene.FocusControl = null;
         }
 
         public InventoryItem GetDraggedItem() => _draggedItem;
@@ -525,12 +620,16 @@ namespace Client.Main.Controls.UI.Game
 
         public Point GetSlotAtScreenPosition(Point screenPos)
         {
-            return ItemGridRenderHelper.GetSlotAtScreenPosition(DisplayRectangle, _gridRect, Columns, Rows, VAULT_SQUARE_WIDTH, VAULT_SQUARE_HEIGHT, screenPos);
+            return ItemGridRenderHelper.GetSlotAtScreenPosition(LayoutRectangle, _gridRect, Columns, VisibleRows, VAULT_SQUARE_WIDTH, VAULT_SQUARE_HEIGHT, ToLayout(screenPos));
         }
 
         public bool CanPlaceAt(Point gridSlot, InventoryItem item)
         {
-            if (item?.Definition == null) return false;
+            if (VaultLocked || _pinWindow.Visible) return false;
+            if (item?.Definition == null || item.Definition.Width <= 0 || item.Definition.Height <= 0)
+                return false;
+            if (GetServerSlotForVisualSlot(gridSlot) / Columns + item.Definition.Height > Rows)
+                return false;
 
             for (int y = 0; y < item.Definition.Height; y++)
             {
@@ -539,7 +638,8 @@ namespace Client.Main.Controls.UI.Game
                     int gx = gridSlot.X + x;
                     int gy = gridSlot.Y + y;
 
-                    if (gx < 0 || gx >= Columns || gy < 0 || gy >= Rows)
+                    if (gx < 0 || gx >= Columns || gy < 0 || gy >= Rows ||
+                        (IsSeason6 && gy >= VisibleRows))
                         return false;
 
                     var occupant = _itemGrid[gx, gy];
@@ -620,35 +720,222 @@ namespace Client.Main.Controls.UI.Game
             var gd = GraphicsManager.Instance?.GraphicsDevice;
             if (gd == null) return;
 
-            _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(gd, WINDOW_WIDTH, WINDOW_HEIGHT, false, SurfaceFormat.Color, DepthFormat.None);
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
+            _staticSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(gd, WINDOW_WIDTH, WINDOW_HEIGHT);
 
+            using var suspendedBatch = SpriteBatchScope.Suspend();
             var previousTargets = gd.GetRenderTargets();
-            gd.SetRenderTarget(_staticSurface);
-            gd.Clear(Color.Transparent);
-
-            var spriteBatch = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend))
+            try
             {
+                gd.SetRenderTarget(_staticSurface);
+                gd.Clear(Color.Transparent);
+
+                var spriteBatch = GraphicsManager.Instance.Sprite;
+                using var surfaceBatch = new SpriteBatchScope(spriteBatch, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp);
                 DrawStaticElements(spriteBatch);
             }
-
-            gd.SetRenderTargets(previousTargets);
+            finally
+            {
+                gd.SetRenderTargets(previousTargets);
+            }
             _staticSurfaceDirty = false;
         }
 
         private void InvalidateStaticSurface() => _staticSurfaceDirty = true;
+
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            BuildLayoutMetrics();
+            _season6Page = 0;
+            RebuildVisibleVaultGrid();
+            ControlSize = new Point(WINDOW_WIDTH, WINDOW_HEIGHT);
+            ViewSize = ControlSize;
+            Scale = IsSeason6 ? 1f : ModernWindowScale;
+            if (Visible)
+                ForceAlignNow();
+            if (IsSeason6)
+            {
+                _season6AssetsTask = null;
+                _ = EnsureSeason6AssetsAsync();
+            }
+            else
+            {
+                _s6Panel = null;
+                _s6Rect = null;
+                _s6DarkCard = null;
+                _s6GridRow = null;
+                _s6Field = null;
+                _s6ButtonDark = null;
+                _s6ButtonGold = null;
+                _s6Close = null;
+                _season6AssetsTask = null;
+            }
+            InvalidateStaticSurface();
+        }
 
         private void DrawStaticElements(SpriteBatch spriteBatch)
         {
             var pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null) return;
 
+            if (IsSeason6)
+            {
+                DrawSeason6StaticElements(spriteBatch);
+                return;
+            }
+
             var fullRect = new Rectangle(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
             DrawWindowBackground(spriteBatch, fullRect);
             DrawModernHeader(spriteBatch);
             DrawModernGridSection(spriteBatch);
             DrawModernFooter(spriteBatch);
+        }
+
+        private void DrawSeason6StaticElements(SpriteBatch spriteBatch)
+        {
+            var pixel = GraphicsManager.Instance.Pixel;
+            var fullRect = new Rectangle(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
+            if (IsUsableTexture(_s6Panel))
+                spriteBatch.Draw(_s6Panel, fullRect, Color.White);
+            else
+                DrawWindowBackground(spriteBatch, fullRect);
+
+            if (_font != null)
+            {
+                string title = "Storage";
+                float scale = 13f / 25f;
+                Vector2 size = _font.MeasureString(title) * scale;
+                Vector2 pos = new((WINDOW_WIDTH - size.X) / 2f, 65f - size.Y / 2f);
+                spriteBatch.DrawString(_font, title, pos + Vector2.One, Color.Black * 0.6f,
+                    0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                spriteBatch.DrawString(_font, title, pos, Theme.TextWhite,
+                    0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            }
+
+            if (IsUsableTexture(_s6DarkCard))
+                spriteBatch.Draw(_s6DarkCard, new Rectangle(VaultLayout.DarkCardX, VaultLayout.DarkCardY,
+                    VaultLayout.DarkCardW, VaultLayout.DarkCardH), Color.White);
+            if (IsUsableTexture(_s6Rect))
+                DrawNineSlice(spriteBatch, _s6Rect, _gridFrameRect);
+            else if (!IsUsableTexture(_s6DarkCard))
+                DrawPanel(spriteBatch, _gridFrameRect, Theme.BgMid);
+
+            if (IsUsableTexture(_s6GridRow))
+            {
+                for (int row = 0; row < VisibleRows; row++)
+                {
+                    var rowRect = new Rectangle(_gridRect.X, _gridRect.Y + row * VAULT_SQUARE_HEIGHT,
+                        _gridRect.Width, VAULT_SQUARE_HEIGHT);
+                    spriteBatch.Draw(_s6GridRow, rowRect, Color.White);
+                }
+            }
+            else
+            {
+                spriteBatch.Draw(pixel, _gridRect, Theme.SlotBg);
+                for (int x = 1; x < Columns; x++)
+                    spriteBatch.Draw(pixel, new Rectangle(_gridRect.X + x * VAULT_SQUARE_WIDTH, _gridRect.Y, 1, _gridRect.Height), Theme.SlotBorder);
+                for (int y = 1; y < VisibleRows; y++)
+                    spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, _gridRect.Y + y * VAULT_SQUARE_HEIGHT, _gridRect.Width, 1), Theme.SlotBorder);
+            }
+
+            if (IsUsableTexture(_s6Field))
+            {
+                spriteBatch.Draw(_s6Field, _zenFieldRect, Color.White);
+            }
+            else
+            {
+                DrawPanel(spriteBatch, _zenFieldRect, Theme.SlotBg);
+            }
+
+            DrawSeason6Button(spriteBatch, _depositButtonRect, "Deposit", _s6ButtonGold);
+            DrawSeason6Button(spriteBatch, _withdrawButtonRect, "Withdraw", _s6ButtonDark);
+        }
+
+        private void DrawSeason6PageButtons(SpriteBatch spriteBatch)
+        {
+            if (!IsSeason6 || _font == null || Season6PageCount <= 1)
+                return;
+
+            DrawPageButton(spriteBatch, _pagePreviousRect, "<", _season6Page > 0, _pagePreviousHovered);
+            DrawPageButton(spriteBatch, _pageNextRect, ">", _season6Page < Season6PageCount - 1, _pageNextHovered);
+
+            Rectangle labelRect = new(VaultLayout.PagePreviousX + VaultLayout.PageButtonW,
+                VaultLayout.PageY, VaultLayout.PageNextX - VaultLayout.PagePreviousX - VaultLayout.PageButtonW,
+                VaultLayout.PageButtonH);
+            string label = $"{_season6Page + 1}/{Season6PageCount}";
+            float scale = 0.23f;
+            Vector2 size = _font.MeasureString(label) * scale;
+            Vector2 position = new(DisplayRectangle.X + labelRect.X + (labelRect.Width - size.X) / 2f,
+                DisplayRectangle.Y + labelRect.Y + (labelRect.Height - size.Y) / 2f);
+            spriteBatch.DrawString(_font, label, position + Vector2.One, Color.Black * 0.6f,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_font, label, position, Theme.TextWhite,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private void DrawPageButton(SpriteBatch spriteBatch, Rectangle localRect, string label,
+            bool enabled, bool hovered)
+        {
+            Rectangle rect = Translate(localRect);
+            Color background = !enabled ? Theme.BgDarkest * 0.45f : hovered ? Theme.SlotHover : Theme.SlotBg;
+            spriteBatch.Draw(GraphicsManager.Instance.Pixel, rect, background);
+            UiDrawHelper.DrawBorder(spriteBatch, rect, enabled ? Theme.BorderInner : Theme.BorderOuter, 1);
+
+            float scale = 0.28f;
+            Vector2 size = _font.MeasureString(label) * scale;
+            Vector2 position = new(rect.X + (rect.Width - size.X) / 2f,
+                rect.Y + (rect.Height - size.Y) / 2f);
+            spriteBatch.DrawString(_font, label, position, enabled ? Theme.TextWhite : Theme.TextDark,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private static bool IsUsableTexture(Texture2D texture)
+            => texture != null && !texture.IsDisposed;
+
+        private static void DrawNineSlice(SpriteBatch spriteBatch, Texture2D texture, Rectangle destination, int margin = 8)
+        {
+            if (!IsUsableTexture(texture) || destination.Width <= margin * 2 || destination.Height <= margin * 2)
+            {
+                if (IsUsableTexture(texture)) spriteBatch.Draw(texture, destination, Color.White);
+                return;
+            }
+
+            int sw = texture.Width - margin * 2;
+            int sh = texture.Height - margin * 2;
+            int dw = destination.Width - margin * 2;
+            int dh = destination.Height - margin * 2;
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y, margin, margin), new Rectangle(0, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y, margin, margin), new Rectangle(texture.Width - margin, 0, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Bottom - margin, margin, margin), new Rectangle(0, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Bottom - margin, margin, margin), new Rectangle(texture.Width - margin, texture.Height - margin, margin, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y, dw, margin), new Rectangle(margin, 0, sw, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Bottom - margin, dw, margin), new Rectangle(margin, texture.Height - margin, sw, margin), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X, destination.Y + margin, margin, dh), new Rectangle(0, margin, margin, sh), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.Right - margin, destination.Y + margin, margin, dh), new Rectangle(texture.Width - margin, margin, margin, sh), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(destination.X + margin, destination.Y + margin, dw, dh), new Rectangle(margin, margin, sw, sh), Color.White);
+        }
+
+        private void DrawSeason6Button(SpriteBatch spriteBatch, Rectangle localRect, string label, Texture2D texture)
+        {
+            // This method is called while the static surface is bound. Coordinates must stay
+            // local to the render target; screen translation is only valid in live Draw().
+            var rect = localRect;
+            if (IsUsableTexture(texture))
+                spriteBatch.Draw(texture, rect, Color.White);
+            else
+            {
+                spriteBatch.Draw(GraphicsManager.Instance.Pixel, rect, Theme.SlotBg);
+                UiDrawHelper.DrawBorder(spriteBatch, rect, Theme.BorderInner, 1);
+            }
+            if (_font == null) return;
+            float scale = 0.25f;
+            Vector2 size = _font.MeasureString(label) * scale;
+            Vector2 pos = new(rect.X + (rect.Width - size.X) / 2f, rect.Y + (rect.Height - size.Y) / 2f);
+            spriteBatch.DrawString(_font, label, pos + Vector2.One, Color.Black * 0.55f,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_font, label, pos, Theme.TextWhite,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
         private void DrawModernHeader(SpriteBatch spriteBatch)
@@ -708,10 +995,10 @@ namespace Client.Main.Controls.UI.Game
                 spriteBatch.Draw(pixel, new Rectangle(lineX, _gridRect.Y, 1, _gridRect.Height), isMajor ? gridLineMajor : gridLine);
             }
 
-            for (int y = 1; y < Rows; y++)
+            for (int y = 1; y < VisibleRows; y++)
             {
                 int lineY = _gridRect.Y + y * VAULT_SQUARE_HEIGHT;
-                bool isMajor = y == Rows / 2;
+                bool isMajor = y == VisibleRows / 2;
                 spriteBatch.Draw(pixel, new Rectangle(_gridRect.X, lineY, _gridRect.Width, 1), isMajor ? gridLineMajor : gridLine);
             }
 
@@ -751,12 +1038,41 @@ namespace Client.Main.Controls.UI.Game
         // DYNAMIC DRAWING
         // ═══════════════════════════════════════════════════════════════
 
+        /// <summary>Window, title plaque, slot grid and divider of the Modern theme (screen coordinates).</summary>
+        private void DrawOrnateFrame(SpriteBatch spriteBatch)
+        {
+            float alpha = Alpha;
+            Rectangle frame = LayoutRectangle;
+            Rectangle grid = Translate(_gridRect);
+            OrnateDraw.Window(spriteBatch, frame, alpha);
+            OrnateItemUi.Grid(spriteBatch, grid, Columns, VisibleRows, VAULT_SQUARE_WIDTH, alpha);
+            OrnateDraw.Divider(spriteBatch, new Rectangle(frame.X + 40, grid.Bottom + 4, frame.Width - 80, 14), alpha);
+            OrnateDraw.TitlePlaque(spriteBatch, "Vault", frame.Center.X, frame.Y + 2, 40, alpha);
+        }
+
+        /// <summary>Rim colour of an item's backing plate by rarity (as in the inventory); null for plain items.</summary>
+        private static Color? OrnateRarity(InventoryItem item) =>
+            item.Details.IsExcellent ? new Color(110, 230, 110) :
+            item.Details.IsAncient ? new Color(90, 190, 255) :
+            item.Details.Level >= 7 ? OrnateStyle.Gold :
+            null;
+
         private void DrawCloseButton(SpriteBatch spriteBatch)
         {
             var pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null) return;
 
             var rect = Translate(_closeButtonRect);
+            if (!IsSeason6)
+            {
+                OrnateWidgets.CloseButton(spriteBatch, rect, _closeHovered, Alpha);
+                return;
+            }
+            if (IsUsableTexture(_s6Close))
+            {
+                spriteBatch.Draw(_s6Close, rect, Color.White);
+                return;
+            }
             Color btnColor = _closeHovered ? Theme.Accent : Theme.TextGray;
 
             // Draw X symbol
@@ -779,6 +1095,26 @@ namespace Client.Main.Controls.UI.Game
             var zenRect = Translate(_zenFieldRect);
             var pixel = GraphicsManager.Instance.Pixel;
 
+            if (!IsSeason6)
+            {
+                if (!_isZenInputActive)
+                {
+                    OrnateItemUi.ZenField(spriteBatch, zenRect, _vaultZen, Alpha, "Vault");
+                    return;
+                }
+
+                // Typing an amount: focused field with the direction as caption.
+                OrnateWidgets.InputFrame(spriteBatch, zenRect, true, false, Alpha);
+                int coin = zenRect.Height - 6;
+                OrnateItemUi.Glyph(spriteBatch, "zen", new Rectangle(zenRect.X + 4, zenRect.Center.Y - coin / 2, coin, coin), Color.White, Alpha);
+                var area = new Rectangle(zenRect.X + coin + 10, zenRect.Y, zenRect.Width - coin - 20, zenRect.Height);
+                bool deposit = _zenMoveDirection == VaultMoveMoneyRequest.VaultMoneyMoveDirection.InventoryToVault;
+                OrnateDraw.TextLeft(spriteBatch, deposit ? "Deposit" : "Withdraw", area, 12f, OrnateStyle.TextMuted, Alpha);
+                string amount = (_zenInputText.Length == 0 ? "0" : _zenInputText) + (_zenInputShowCursor ? "|" : " ");
+                OrnateDraw.TextRight(spriteBatch, amount, area, 14f, OrnateStyle.Gold, Alpha, bold: true);
+                return;
+            }
+
             if (_isZenInputActive && pixel != null)
             {
                 var borderColor = Theme.AccentBright * 0.9f;
@@ -790,7 +1126,7 @@ namespace Client.Main.Controls.UI.Game
 
             string zenText = _isZenInputActive
                 ? $"{(_zenMoveDirection == VaultMoveMoneyRequest.VaultMoneyMoveDirection.InventoryToVault ? "IN" : "OUT")}: {(_zenInputText.Length == 0 ? "0" : _zenInputText)}{(_zenInputShowCursor ? "|" : string.Empty)}"
-                : _vaultZen.ToString();
+                : OrnateItemUi.FormatZen(_vaultZen);
             float scale = 0.35f;
             Vector2 size = _font.MeasureString(zenText) * scale;
             Vector2 pos = new(zenRect.X + 8, zenRect.Y + (zenRect.Height - size.Y) / 2);
@@ -803,6 +1139,17 @@ namespace Client.Main.Controls.UI.Game
         {
             var pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null || _font == null) return;
+
+            if (!IsSeason6)
+            {
+                bool depositOn = _isZenInputActive && _zenMoveDirection == VaultMoveMoneyRequest.VaultMoneyMoveDirection.InventoryToVault;
+                bool withdrawOn = _isZenInputActive && _zenMoveDirection == VaultMoveMoneyRequest.VaultMoneyMoveDirection.VaultToInventory;
+                OrnateItemUi.ActionButton(spriteBatch, Translate(_depositButtonRect), "zen", "Deposit",
+                    new WidgetState(Hover: _depositHovered, Selected: depositOn), Alpha, fitLabel: "Withdraw");
+                OrnateItemUi.ActionButton(spriteBatch, Translate(_withdrawButtonRect), "zen", "Withdraw",
+                    new WidgetState(Hover: _withdrawHovered, Selected: withdrawOn), Alpha, fitLabel: "Withdraw");
+                return;
+            }
 
             DrawZenButton(spriteBatch, _depositButtonRect, "IN", _depositHovered, VaultMoveMoneyRequest.VaultMoneyMoveDirection.InventoryToVault);
             DrawZenButton(spriteBatch, _withdrawButtonRect, "OUT", _withdrawHovered, VaultMoveMoneyRequest.VaultMoneyMoveDirection.VaultToInventory);
@@ -842,14 +1189,14 @@ namespace Client.Main.Controls.UI.Game
             var pixel = GraphicsManager.Instance.Pixel;
             if (pixel == null) return;
 
-            Point gridOrigin = new(DisplayRectangle.X + _gridRect.X, DisplayRectangle.Y + _gridRect.Y);
+            Point gridOrigin = new(LayoutRectangle.X + _gridRect.X, LayoutRectangle.Y + _gridRect.Y);
             var activeDragged = _draggedItem ?? InventoryControl.Instance?.GetDraggedItem();
 
             // Drag preview highlight
             if (activeDragged != null && _pendingDropSlot.X >= 0)
             {
                 // Match inventory: highlight the entire footprint (green=valid, red=invalid)
-                for (int y = 0; y < Rows; y++)
+                for (int y = 0; y < VisibleRows; y++)
                 {
                     for (int x = 0; x < Columns; x++)
                     {
@@ -869,7 +1216,10 @@ namespace Client.Main.Controls.UI.Game
             // Hovered slot highlight (when not dragging item)
             if (activeDragged == null)
             {
-                ItemGridRenderHelper.DrawGridOverlays(spriteBatch, pixel, DisplayRectangle, _gridRect, _hoveredItem, _hoveredSlot,
+                var hovered = _hoveredItem;
+                if (hovered != null && (hovered.GridPosition.Y < 0 || hovered.GridPosition.Y + hovered.Definition.Height > VisibleRows))
+                    hovered = null;
+                ItemGridRenderHelper.DrawGridOverlays(spriteBatch, pixel, LayoutRectangle, _gridRect, hovered, _hoveredSlot,
                                  VAULT_SQUARE_WIDTH, VAULT_SQUARE_HEIGHT, Theme.SlotHover, Theme.Secondary, Alpha);
             }
         }
@@ -877,26 +1227,39 @@ namespace Client.Main.Controls.UI.Game
         private void DrawVaultItems(SpriteBatch spriteBatch)
         {
             var font = _font ?? GraphicsManager.Instance.Font;
-            Point gridOrigin = new(DisplayRectangle.X + _gridRect.X, DisplayRectangle.Y + _gridRect.Y);
+            Point gridOrigin = new(LayoutRectangle.X + _gridRect.X, LayoutRectangle.Y + _gridRect.Y);
             var pixel = GraphicsManager.Instance.Pixel;
-            var jewelEntries = new List<(InventoryItem Item, Rectangle Rect)>();
+            _jewelEntries.Clear();
 
             foreach (var item in _items)
             {
                 if (item == _draggedItem) continue;
+                // The server has a single 15-row grid. An item can straddle two classic pages.
+                int firstRow = Math.Max(0, item.GridPosition.Y);
+                int lastRow = Math.Min(VisibleRows, item.GridPosition.Y + item.Definition.Height);
+                if (firstRow >= lastRow)
+                    continue;
 
                 var rect = new Rectangle(
                     gridOrigin.X + item.GridPosition.X * VAULT_SQUARE_WIDTH,
-                    gridOrigin.Y + item.GridPosition.Y * VAULT_SQUARE_HEIGHT,
+                    gridOrigin.Y + firstRow * VAULT_SQUARE_HEIGHT,
                     item.Definition.Width * VAULT_SQUARE_WIDTH,
-                    item.Definition.Height * VAULT_SQUARE_HEIGHT);
+                    (lastRow - firstRow) * VAULT_SQUARE_HEIGHT);
 
                 bool isHovered = item == _hoveredItem;
-                Texture2D texture = ResolveItemTexture(item, rect.Width, rect.Height, isHovered, allowGenerate: true);
+                Texture2D texture = ResolveItemTexture(item, rect.Width, item.Definition.Height * VAULT_SQUARE_HEIGHT, isHovered, allowGenerate: true);
+
+                if (!IsSeason6)
+                {
+                    // Modern: the inventory's backing plate (rarity rim), gold outline while hovered.
+                    OrnateItemUi.ItemBacking(spriteBatch, rect, OrnateRarity(item), Alpha);
+                    if (isHovered)
+                        OrnateItemUi.CellHighlight(spriteBatch, rect, OrnateStyle.Gold, Alpha);
+                }
 
                 // Glow similar to inventory
-                Color glowColor = ItemUiHelper.GetItemGlowColor(item, GlowPalette);
-                if (glowColor.A > 0 || isHovered)
+                Color glowColor = IsSeason6 ? ItemUiHelper.GetItemGlowColor(item, GlowPalette) : Color.Transparent;
+                if (IsSeason6 && (glowColor.A > 0 || isHovered))
                 {
                     Color finalGlow = isHovered ? Color.Lerp(glowColor, Theme.Accent, 0.4f) : glowColor;
                     finalGlow.A = (byte)Math.Min(255, finalGlow.A + (isHovered ? 40 : 0));
@@ -904,7 +1267,7 @@ namespace Client.Main.Controls.UI.Game
                 }
 
                 // Cell background
-                if (pixel != null)
+                if (IsSeason6 && pixel != null)
                 {
                     var bgRect = new Rectangle(rect.X + 1, rect.Y + 1, rect.Width - 2, rect.Height - 2);
                     spriteBatch.Draw(pixel, bgRect, isHovered ? Theme.SlotHover : Theme.SlotBg);
@@ -912,11 +1275,13 @@ namespace Client.Main.Controls.UI.Game
 
                 if (texture != null)
                 {
-                    spriteBatch.Draw(texture, rect, Color.White * Alpha);
+                    int sourceTop = (firstRow - item.GridPosition.Y) * texture.Height / item.Definition.Height;
+                    int sourceBottom = (lastRow - item.GridPosition.Y) * texture.Height / item.Definition.Height;
+                    spriteBatch.Draw(texture, rect, new Rectangle(0, sourceTop, texture.Width, sourceBottom - sourceTop), Color.White * Alpha);
 
                     if (JewelShineOverlay.ShouldShine(item))
                     {
-                        jewelEntries.Add((item, rect));
+                        _jewelEntries.Add((item, rect));
                     }
                 }
                 else if (pixel != null)
@@ -940,9 +1305,9 @@ namespace Client.Main.Controls.UI.Game
                 }
             }
 
-            if (jewelEntries.Count > 0)
+            if (_jewelEntries.Count > 0)
             {
-                JewelShineOverlay.DrawBatch(spriteBatch, jewelEntries, _currentGameTime, Alpha, UiScaler.SpriteTransform);
+                JewelShineOverlay.DrawBatch(spriteBatch, _jewelEntries, _currentGameTime, Alpha, UiScaler.SpriteTransform);
             }
         }
 
@@ -951,10 +1316,22 @@ namespace Client.Main.Controls.UI.Game
             if (_hoveredItem == null || _font == null) return;
 
             var lines = ItemUiHelper.BuildTooltipLines(_hoveredItem);
-            const float scale = 0.44f;
-            const int lineSpacing = 4;
-            const int paddingX = 14;
-            const int paddingY = 12;
+            if (!IsSeason6)
+            {
+                var hovered = ToScreen(new Rectangle(
+                    LayoutRectangle.X + _gridRect.X + _hoveredItem.GridPosition.X * VAULT_SQUARE_WIDTH,
+                    LayoutRectangle.Y + _gridRect.Y + _hoveredItem.GridPosition.Y * VAULT_SQUARE_HEIGHT,
+                    _hoveredItem.Definition.Width * VAULT_SQUARE_WIDTH,
+                    _hoveredItem.Definition.Height * VAULT_SQUARE_HEIGHT));
+                OrnateItemUi.Tooltip(spriteBatch, lines, OrnateRarity(_hoveredItem) ?? OrnateStyle.TextLight, hovered,
+                    MuGame.Instance.UiMouseState.Position);
+                return;
+            }
+
+            const float scale = 0.37f;
+            const int lineSpacing = 3;
+            const int paddingX = 10;
+            const int paddingY = 9;
 
             int maxWidth = 0;
             int totalHeight = 0;
@@ -1025,16 +1402,17 @@ namespace Client.Main.Controls.UI.Game
 
             int textY = tooltipRect.Y + paddingY;
             bool firstLine = true;
-            foreach (var (text, color) in lines)
+            for (int row = 0; row < lines.Count; row++)
             {
+                var (text, color) = lines[row];
                 Vector2 textSize = _font.MeasureString(text) * scale;
                 int textX = tooltipRect.X + (tooltipRect.Width - (int)textSize.X) / 2;
 
                 spriteBatch.DrawString(_font, text, new Vector2(textX + 1, textY + 1), Color.Black * 0.7f,
                                        0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-                Color lineColor = firstLine ? borderColor : color;
-                spriteBatch.DrawString(_font, text, new Vector2(textX, textY), lineColor,
-                                       0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                Color lineColor = color;
+                ItemUiHelper.DrawTooltipRow(spriteBatch, _font, lines, row, text, new Vector2(textX, textY), lineColor, scale,
+                    new Rectangle(tooltipRect.X + 4, textY, tooltipRect.Width - 8, (int)MathF.Ceiling(textSize.Y)));
 
                 textY += (int)textSize.Y + lineSpacing;
 
@@ -1064,6 +1442,23 @@ namespace Client.Main.Controls.UI.Game
 
             Point mousePos = mouse.Position;
 
+            if (IsSeason6 && _draggedItem == null)
+            {
+                if (Translate(_pagePreviousRect).Contains(ToLayout(mousePos)))
+                {
+                    SetSeason6Page(_season6Page - 1);
+                    Scene?.SetMouseInputConsumed();
+                    return;
+                }
+
+                if (Translate(_pageNextRect).Contains(ToLayout(mousePos)))
+                {
+                    SetSeason6Page(_season6Page + 1);
+                    Scene?.SetMouseInputConsumed();
+                    return;
+                }
+            }
+
             if (_draggedItem == null)
             {
                 if (_hoveredItem != null)
@@ -1081,6 +1476,8 @@ namespace Client.Main.Controls.UI.Game
         private void UpdateHoverState()
         {
             var mouse = MuGame.Instance.UiMouseState.Position;
+            _pagePreviousHovered = IsSeason6 && Translate(_pagePreviousRect).Contains(ToLayout(mouse));
+            _pageNextHovered = IsSeason6 && Translate(_pageNextRect).Contains(ToLayout(mouse));
             var externalDragged = InventoryControl.Instance?.GetDraggedItem();
 
             if (_draggedItem != null)
@@ -1146,6 +1543,8 @@ namespace Client.Main.Controls.UI.Game
 
         private void BeginDrag(InventoryItem item)
         {
+            if (VaultLocked) return;
+            if (_characterState?.IsStorageMovePending == true) return;
             _draggedItem = item;
             _draggedOriginalSlot = item.GridPosition;
             RemoveItemFromGrid(item);
@@ -1164,135 +1563,42 @@ namespace Client.Main.Controls.UI.Game
 
             var dropSlot = GetSlotAtScreenPosition(mousePos);
             var inventory = InventoryControl.Instance;
-            bool dropped = false;
-
             if (dropSlot.X >= 0 && CanPlaceAt(dropSlot, _draggedItem))
             {
-                PlaceDraggedItem(dropSlot);
-                int w = _draggedItem.Definition.Width * VAULT_SQUARE_WIDTH;
-                int h = _draggedItem.Definition.Height * VAULT_SQUARE_HEIGHT;
-                _ = ResolveItemTexture(_draggedItem, w, h, animated: Constants.ENABLE_ITEM_MATERIAL_ANIMATION);
                 if (dropSlot != _draggedOriginalSlot)
-                {
-                    SendVaultMove(_draggedOriginalSlot, dropSlot);
-                }
-                dropped = true;
+                    SendVaultMove(ItemStorageKind.Vault, (byte)GetServerSlotForVisualSlot(dropSlot));
+            }
+            else if (inventory != null && inventory.GetFreeEquipSlotAtScreenPosition(mousePos) is int equipSlot && equipSlot >= 0)
+            {
+                SendVaultMove(ItemStorageKind.Inventory, (byte)equipSlot);
+                inventory.BringToFront();
             }
             else if (inventory != null && inventory.Visible && inventory.DisplayRectangle.Contains(mousePos))
             {
                 Point invSlot = inventory.GetSlotAtScreenPositionPublic(mousePos);
                 if (invSlot.X >= 0 && inventory.CanPlaceAt(invSlot, _draggedItem))
                 {
-                    MoveItemToInventory(invSlot, inventory);
-                    dropped = true;
+                    SendVaultMove(ItemStorageKind.Inventory, (byte)(InventoryControl.InventorySlotOffsetConstant +
+                        invSlot.Y * InventoryControl.Columns + invSlot.X));
+                    inventory.BringToFront();
                 }
             }
 
-            if (!dropped)
-            {
-                ReturnDraggedItem();
-            }
-
+            // Keep the original occupied until the server confirms the destination.
+            PlaceItemOnGrid(_draggedItem, _draggedOriginalSlot);
             _draggedItem = null;
             _draggedOriginalSlot = new Point(-1, -1);
             _pendingDropSlot = new Point(-1, -1);
         }
 
-        private void ReturnDraggedItem()
+        private void SendVaultMove(ItemStorageKind target, byte to)
         {
-            if (_draggedItem != null && _draggedOriginalSlot.X >= 0)
-            {
-                PlaceItemOnGrid(_draggedItem, _draggedOriginalSlot);
-            }
-        }
-
-        private void PlaceDraggedItem(Point newSlot)
-        {
-            if (_draggedItem == null) return;
-            PlaceItemOnGrid(_draggedItem, newSlot);
-        }
-
-        private void MoveItemToInventory(Point targetSlot, InventoryControl inventory)
-        {
-            if (_draggedItem == null) return;
-
-            byte fromSlot = (byte)(_draggedOriginalSlot.Y * Columns + _draggedOriginalSlot.X);
-            byte toSlot = (byte)(InventoryControl.InventorySlotOffsetConstant +
-                                 (targetSlot.Y * InventoryControl.Columns) + targetSlot.X);
-
+            byte from = (byte)GetServerSlot(_draggedItem, _draggedOriginalSlot);
             var svc = _networkManager?.GetCharacterService();
-            var state = _networkManager?.GetCharacterState();
-            var version = _networkManager?.TargetVersion ?? TargetProtocolVersion.Season6;
+            if (svc == null || _characterState?.TryBeginStorageMove(ItemStorageKind.Vault, from, target, to) != true)
+                return;
 
-            if (svc != null && state != null)
-            {
-                state.StashPendingVaultMove(fromSlot, 0xFF);
-
-                var raw = _draggedItem.RawData ?? Array.Empty<byte>();
-
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await svc.SendStorageItemMoveAsync(ItemStorageKind.Vault, fromSlot, ItemStorageKind.Inventory, toSlot, version, raw);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogError(ex, "Failed to move item from vault to inventory.");
-                    }
-
-                    await Task.Delay(1200);
-
-                    if (_networkManager != null && state.IsVaultMovePending(fromSlot, 0xFF))
-                    {
-                        MuGame.ScheduleOnMainThread(state.RaiseVaultItemsChanged);
-                    }
-
-                    if (_networkManager != null && state.IsInventoryMovePending(toSlot, toSlot))
-                    {
-                        MuGame.ScheduleOnMainThread(state.RaiseInventoryChanged);
-                    }
-                });
-            }
-
-            _items.Remove(_draggedItem);
-            inventory?.BringToFront();
-        }
-
-        private void SendVaultMove(Point fromSlot, Point toSlot)
-        {
-            byte from = (byte)(fromSlot.Y * Columns + fromSlot.X);
-            byte to = (byte)(toSlot.Y * Columns + toSlot.X);
-
-            if (_networkManager == null) return;
-
-            var svc = _networkManager.GetCharacterService();
-            var state = _networkManager.GetCharacterState();
-
-            if (svc == null || state == null) return;
-
-            state.StashPendingVaultMove(from, to);
-
-            var raw = _draggedItem?.RawData ?? Array.Empty<byte>();
-            var version = _networkManager.TargetVersion;
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await svc.SendStorageItemMoveAsync(ItemStorageKind.Vault, from, ItemStorageKind.Vault, to, version, raw);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Failed to move item inside vault.");
-                }
-
-                await Task.Delay(1200);
-                if (_networkManager != null && state.IsVaultMovePending(from, to))
-                {
-                    MuGame.ScheduleOnMainThread(state.RaiseVaultItemsChanged);
-                }
-            });
+            _ = svc.SendStorageItemMoveAsync(ItemStorageKind.Vault, from, target, to, _networkManager.TargetVersion, _draggedItem.RawData);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -1300,39 +1606,48 @@ namespace Client.Main.Controls.UI.Game
         // ═══════════════════════════════════════════════════════════════
 
         private Rectangle Translate(Rectangle rect)
-            => new(DisplayRectangle.X + rect.X, DisplayRectangle.Y + rect.Y, rect.Width, rect.Height);
+            => new(LayoutRectangle.X + rect.X, LayoutRectangle.Y + rect.Y, rect.Width, rect.Height);
+
+        /// <summary>The window in layout units (it is drawn at <see cref="GameControl.Scale"/>).</summary>
+        private Rectangle LayoutRectangle => new(DisplayRectangle.Location, ViewSize);
+
+        /// <summary>A screen (virtual UI) position in the window's layout units.</summary>
+        private Point ToLayout(Point screen)
+        {
+            Point origin = DisplayRectangle.Location;
+            float scale = MathF.Max(Scale, 0.01f);
+            return new Point(
+                origin.X + (int)MathF.Floor((screen.X - origin.X) / scale),
+                origin.Y + (int)MathF.Floor((screen.Y - origin.Y) / scale));
+        }
+
+        /// <summary>A rectangle in layout units on screen.</summary>
+        private Rectangle ToScreen(Rectangle layout)
+        {
+            Point origin = DisplayRectangle.Location;
+            return new Rectangle(
+                origin.X + (int)MathF.Round((layout.X - origin.X) * Scale),
+                origin.Y + (int)MathF.Round((layout.Y - origin.Y) * Scale),
+                (int)MathF.Round(layout.Width * Scale),
+                (int)MathF.Round(layout.Height * Scale));
+        }
 
         private InventoryItem GetItemAt(Point mousePos)
         {
-            if (!DisplayRectangle.Contains(mousePos)) return null;
-
-            Point gridOrigin = new(DisplayRectangle.X + _gridRect.X, DisplayRectangle.Y + _gridRect.Y);
-
-            foreach (var item in _items)
-            {
-                if (item == _draggedItem) continue;
-
-                var rect = new Rectangle(
-                    gridOrigin.X + item.GridPosition.X * VAULT_SQUARE_WIDTH,
-                    gridOrigin.Y + item.GridPosition.Y * VAULT_SQUARE_HEIGHT,
-                    item.Definition.Width * VAULT_SQUARE_WIDTH,
-                    item.Definition.Height * VAULT_SQUARE_HEIGHT);
-
-                if (rect.Contains(mousePos)) return item;
-            }
-
-            return null;
+            var slot = GetSlotAtScreenPosition(mousePos);
+            return slot.X < 0 ? null : _itemGrid[slot.X, slot.Y];
         }
 
         private void HandleVisibilityLost()
         {
+            _pinWindow.Dismiss();
+            _vaultAccess = null;
             CancelZenInput();
-            if (MuGame.AppSettings?.OfflineMode != true)
-            {
-                SendCloseNpcRequest();
-                _characterState?.ClearVaultItems();
-            }
+            SendCloseNpcRequest();
+            _characterState?.ClearVaultItems();
+            Interlocked.Increment(ref _contentGeneration);
             _items.Clear();
+            _serverSlots.Clear();
             ClearGrid();
             _itemTextureCache.Clear();
             _bmdPreviewCache.Clear();
@@ -1342,6 +1657,7 @@ namespace Client.Main.Controls.UI.Game
             _isDragging = false;
             _pendingShow = false;
             _warmupComplete = false;
+            _season6Page = 0;
         }
 
         public void SetVaultZen(uint amount)
@@ -1351,7 +1667,6 @@ namespace Client.Main.Controls.UI.Game
 
         private void SendCloseNpcRequest()
         {
-            if (MuGame.AppSettings?.OfflineMode == true) return;
             if (_closeRequestSent) return;
             _closeRequestSent = true;
             var svc = _networkManager?.GetCharacterService();
@@ -1368,8 +1683,34 @@ namespace Client.Main.Controls.UI.Game
             _characterState = MuGame.Network?.GetCharacterState();
             if (_characterState != null)
             {
-                _characterState.VaultItemsChanged += RefreshVaultContent;
+                _characterState.VaultItemsChanged += OnVaultItemsChanged;
+                _characterState.VaultProtectionChanged += OnVaultProtectionChanged;
             }
+        }
+
+        private void OnVaultProtectionChanged(byte state)
+        {
+            // 11 and 13 are failed operations, not a change of access.
+            if (state is 0 or 1 or 12) _vaultAccess = state;
+            if (state == 10) _vaultAccess = 1;
+            _pinWindow.Dismiss();
+            if (!VaultLocked) return;
+            CancelZenInput();
+            if (_draggedItem != null)
+            {
+                _draggedItem = null;
+                RebuildVisibleVaultGrid();
+            }
+        }
+
+        private void OnVaultItemsChanged()
+        {
+            int generation = Volatile.Read(ref _contentGeneration);
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                if (generation == Volatile.Read(ref _contentGeneration))
+                    RefreshVaultContent();
+            });
         }
 
         private void RefreshVaultContent()
@@ -1378,7 +1719,12 @@ namespace Client.Main.Controls.UI.Game
 
             bool wasVisible = Visible;
 
+            _draggedItem = null;
+            _draggedOriginalSlot = new Point(-1, -1);
+            _pendingDropSlot = new Point(-1, -1);
+            _bmdPreviewCache.Clear();
             _items.Clear();
+            _serverSlots.Clear();
             ClearGrid();
 
             var vaultItems = _characterState.GetVaultItems();
@@ -1388,7 +1734,7 @@ namespace Client.Main.Controls.UI.Game
                 byte[] data = kv.Value;
 
                 int gridX = slot % Columns;
-                int gridY = slot / Columns;
+                int gridY = GetVisualRow(slot);
 
                 var def = ItemDatabase.GetItemDefinition(data)
                     ?? new ItemDefinition(0, ItemDatabase.GetItemName(data) ?? "Unknown Item", 1, 1, "Interface/newui_item_box.tga");
@@ -1396,12 +1742,14 @@ namespace Client.Main.Controls.UI.Game
                 var item = new InventoryItem(def, new Point(gridX, gridY), data);
                 if (data.Length > 2)
                 {
-                    item.Durability = data[2];
+                    item.Durability = ItemDatabase.GetItemDurability(data);
                 }
 
                 _items.Add(item);
-                PlaceItemOnGrid(item, item.GridPosition);
+                _serverSlots[item] = slot;
             }
+
+            RebuildVisibleVaultGrid();
 
             foreach (var item in _items)
             {
@@ -1493,6 +1841,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void BeginZenInput(VaultMoveMoneyRequest.VaultMoneyMoveDirection direction)
         {
+            if (VaultLocked) return;
             _zenMoveDirection = direction;
             if (!_isZenInputActive)
             {
@@ -1529,10 +1878,13 @@ namespace Client.Main.Controls.UI.Game
                 }
             }
 
-            var keysPressed = MuGame.Instance.Keyboard.GetPressedKeys();
-            foreach (var key in keysPressed)
+            KeyboardState keyboard = MuGame.Instance.Keyboard;
+            KeyboardState previousKeyboard = MuGame.Instance.PrevKeyboard;
+            Keys[] inputKeys = DesktopTextInputKeys.DigitsAndCommands;
+            for (int i = 0; i < inputKeys.Length; i++)
             {
-                if (MuGame.Instance.PrevKeyboard.IsKeyUp(key))
+                Keys key = inputKeys[i];
+                if (keyboard.IsKeyDown(key) && previousKeyboard.IsKeyUp(key))
                 {
                     if (key == Keys.Back)
                     {
@@ -1562,6 +1914,53 @@ namespace Client.Main.Controls.UI.Game
                     }
                 }
             }
+        }
+
+        private int GetVisualRow(byte serverSlot)
+        {
+            int serverRow = serverSlot / Columns;
+            return IsSeason6 ? serverRow - _season6Page * VisibleRows : serverRow;
+        }
+
+        internal int GetServerSlotForVisualSlot(Point visualSlot)
+        {
+            int serverRow = IsSeason6 ? _season6Page * VisibleRows + visualSlot.Y : visualSlot.Y;
+            return serverRow * Columns + visualSlot.X;
+        }
+
+        private int GetServerSlot(InventoryItem item, Point visualSlot)
+        {
+            return item != null && _serverSlots.TryGetValue(item, out byte serverSlot)
+                ? serverSlot
+                : GetServerSlotForVisualSlot(visualSlot);
+        }
+
+        private void RebuildVisibleVaultGrid()
+        {
+            ClearGrid();
+            foreach (var item in _items)
+            {
+                if (!_serverSlots.TryGetValue(item, out byte serverSlot))
+                    continue;
+
+                PlaceItemOnGrid(item, new Point(serverSlot % Columns, GetVisualRow(serverSlot)));
+            }
+        }
+
+        private void SetSeason6Page(int page)
+        {
+            if (!IsSeason6)
+                return;
+
+            int nextPage = Math.Clamp(page, 0, Season6PageCount - 1);
+            if (_season6Page == nextPage)
+                return;
+
+            _season6Page = nextPage;
+            _hoveredItem = null;
+            _hoveredSlot = new Point(-1, -1);
+            _pendingDropSlot = new Point(-1, -1);
+            RebuildVisibleVaultGrid();
         }
 
         private static bool TryGetDigitKey(Keys key, out char digit)
@@ -1659,7 +2058,7 @@ namespace Client.Main.Controls.UI.Game
                 {
                     int gx = slot.X + x;
                     int gy = slot.Y + y;
-                    if (gx >= 0 && gx < Columns && gy >= 0 && gy < Rows)
+                    if (gx >= 0 && gx < Columns && gy >= 0 && gy < VisibleRows)
                     {
                         _itemGrid[gx, gy] = item;
                     }

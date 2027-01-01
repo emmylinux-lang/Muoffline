@@ -21,7 +21,6 @@ namespace Client.Main.Controls.UI.Game.Hud
     /// </summary>
     public sealed class VirtualJoystickControl : UIControl
     {
-        public static bool IsSupportedPlatform => OperatingSystem.IsIOS() || OperatingSystem.IsAndroid();
         // Base and knob radii, based on the MU Immortal proportions (174 and 78).
         private const float BaseRadius = 87f;
         private const float KnobRadius = 33.345f; // Reduced from the original 39px knob.

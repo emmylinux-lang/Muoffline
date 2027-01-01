@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework;
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Client.Main.Core.Utilities
 {
@@ -30,7 +31,6 @@ namespace Client.Main.Core.Utilities
 
     public static class Pathfinding
     {
-        internal static bool IsDirectPathWalkable(Vector2 from, Vector2 to, WalkableWorldControl world) => false;
         // Reused direction offsets to avoid per-call array allocations in GetNeighbors
         private static readonly Vector2[] Directions = new[]
         {
@@ -46,86 +46,145 @@ namespace Client.Main.Core.Utilities
 
         // Thread-local buffers to avoid per-call allocations in A*
         private static readonly ThreadLocal<PathfindingContext> _ctx = new(() => new PathfindingContext());
+        private static readonly SemaphoreSlim _workerGate = new(Math.Clamp(Environment.ProcessorCount / 4, 1, 2));
 
-        public static List<Vector2> FindPath(Vector2 start, Vector2 goal, WorldControl world, HashSet<Vector2> blockedTiles = null)
+        public static List<Vector2> FindPath(Vector2 start, Vector2 goal, WorldControl world)
+            => FindPath(start, goal, world, CancellationToken.None);
+
+        public static Task<List<Vector2>> FindPathAsync(
+            Vector2 start,
+            Vector2 goal,
+            WorldControl world,
+            CancellationToken cancellationToken)
+            => RunBoundedAsync(
+                token => FindPath(start, goal, world, token),
+                cancellationToken);
+
+        /// <summary>
+        /// Executes a CPU pathfinding job through the shared bounded worker gate. Compound
+        /// searches (for example, finding an accessible tile around an NPC) use this method so
+        /// they cannot bypass the global pathfinding concurrency limit with a raw Task.Run.
+        /// </summary>
+        public static async Task<T> RunBoundedAsync<T>(
+            Func<CancellationToken, T> work,
+            CancellationToken cancellationToken)
         {
-            var ctx = _ctx.Value;
-            ctx.Clear();
+            ArgumentNullException.ThrowIfNull(work);
 
-            PathNode startNode = ctx.GetOrCreateNode(start);
-            PathNode goalNode = ctx.GetOrCreateNode(goal);
-
-            startNode.GCost = 0;
-            startNode.HCost = Heuristic(start, goal);
-            ctx.OpenSet.Enqueue(startNode, startNode.FCost);
-
-            while (ctx.OpenSet.Count > 0)
+            // Cancellation is an expected result when a newer movement request supersedes
+            // the current one. Avoid propagating a canceled Task/OperationCanceledException,
+            // because debuggers treat the cooperative cancellation as an unhandled user-code
+            // exception even though callers catch it later.
+            bool enteredGate = false;
+            try
             {
-                PathNode currentNode = ctx.OpenSet.Dequeue();
-
-                if (currentNode.Position == goalNode.Position)
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    var path = RetracePath(startNode, currentNode);
-                    ctx.ReleaseNodes();
-                    return path;
-                }
-
-                if (!ctx.ClosedSet.Add(currentNode.Position))
-                {
-                    continue; // Node has already been processed
-                }
-
-                Vector2 curPos = currentNode.Position;
-                for (int i = 0; i < Directions.Length; i++)
-                {
-                    Vector2 dir = Directions[i];
-                    Vector2 neighborPos = curPos + dir;
-
-                    if (ctx.ClosedSet.Contains(neighborPos))
-                        continue;
-
-                    if (!IsTileTraversable(neighborPos, goal, world, blockedTiles))
-                        continue;
-
-                    // Prevent diagonal corner-cutting across walls or dynamic blockers.
-                    if (dir.X != 0f && dir.Y != 0f)
+                    if (await _workerGate.WaitAsync(16).ConfigureAwait(false))
                     {
-                        Vector2 sideX = new Vector2(curPos.X + dir.X, curPos.Y);
-                        Vector2 sideY = new Vector2(curPos.X, curPos.Y + dir.Y);
-                        if (!IsTileTraversable(sideX, goal, world, blockedTiles) ||
-                            !IsTileTraversable(sideY, goal, world, blockedTiles))
-                        {
-                            continue;
-                        }
-                    }
-
-                    PathNode neighborNode = ctx.GetOrCreateNode(neighborPos);
-                    float tentativeGCost = currentNode.GCost + Distance(curPos, neighborPos);
-
-                    if (tentativeGCost < neighborNode.GCost)
-                    {
-                        neighborNode.GCost = tentativeGCost;
-                        neighborNode.HCost = Heuristic(neighborPos, goal);
-                        neighborNode.Parent = currentNode;
-
-                        ctx.OpenSet.Enqueue(neighborNode, neighborNode.FCost);
+                        enteredGate = true;
+                        break;
                     }
                 }
+
+                if (!enteredGate || cancellationToken.IsCancellationRequested)
+                    return default;
+
+                // Do not pass the token to Task.Run. The worker observes it cooperatively and
+                // returns default instead of creating a canceled Task that throws on await.
+                return await Task.Run(() => work(cancellationToken)).ConfigureAwait(false);
             }
-
-            ctx.ReleaseNodes();
-            return null; // Path not found
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return default;
+            }
+            finally
+            {
+                if (enteredGate)
+                    _workerGate.Release();
+            }
         }
 
-        private static bool IsTileTraversable(Vector2 pos, Vector2 goal, WorldControl world, HashSet<Vector2> blockedTiles)
+        public static List<Vector2> FindPath(
+            Vector2 start,
+            Vector2 goal,
+            WorldControl world,
+            CancellationToken cancellationToken)
+            => FindPath(start, goal, world, cancellationToken, int.MaxValue);
+
+        /// <summary>
+        /// A* limited to <paramref name="maxExpandedNodes"/> expansions; returns null when the goal is not reached
+        /// within the budget (an unreachable goal would otherwise flood the whole 256 x 256 map).
+        /// </summary>
+        public static List<Vector2> FindPath(
+            Vector2 start,
+            Vector2 goal,
+            WorldControl world,
+            CancellationToken cancellationToken,
+            int maxExpandedNodes)
         {
-            if (!IsWithinMapBounds(pos, world) || !world.IsWalkable(pos))
-                return false;
+            ArgumentNullException.ThrowIfNull(world);
+            if (cancellationToken.IsCancellationRequested)
+                return null;
 
-            if (blockedTiles != null && pos != goal && blockedTiles.Contains(pos))
-                return false;
+            var ctx = _ctx.Value;
+            ctx.Clear();
+            int expandedNodes = 0;
 
-            return true;
+            try
+            {
+                PathNode startNode = ctx.GetOrCreateNode(start);
+                PathNode goalNode = ctx.GetOrCreateNode(goal);
+
+                startNode.GCost = 0;
+                startNode.HCost = Heuristic(start, goal);
+                ctx.OpenSet.Enqueue(startNode, startNode.FCost);
+
+                while (ctx.OpenSet.Count > 0)
+                {
+                    if ((expandedNodes++ & 63) == 0 && cancellationToken.IsCancellationRequested)
+                        return null;
+
+                    if (expandedNodes > maxExpandedNodes)
+                        return null;
+
+                    PathNode currentNode = ctx.OpenSet.Dequeue();
+
+                    if (currentNode.Position == goalNode.Position)
+                        return RetracePath(startNode, currentNode);
+
+                    if (!ctx.ClosedSet.Add(currentNode.Position))
+                        continue;
+
+                    // Avoid the iterator allocation previously created for every expanded node.
+                    for (int directionIndex = 0; directionIndex < Directions.Length; directionIndex++)
+                    {
+                        Vector2 neighborPos = currentNode.Position + Directions[directionIndex];
+                        if (!IsWithinMapBounds(neighborPos, world) || !world.IsWalkable(neighborPos))
+                            continue;
+
+                        if (ctx.ClosedSet.Contains(neighborPos))
+                            continue;
+
+                        PathNode neighborNode = ctx.GetOrCreateNode(neighborPos);
+                        float tentativeGCost = currentNode.GCost + Distance(currentNode.Position, neighborPos);
+
+                        if (tentativeGCost < neighborNode.GCost)
+                        {
+                            neighborNode.GCost = tentativeGCost;
+                            neighborNode.HCost = Heuristic(neighborPos, goal);
+                            neighborNode.Parent = currentNode;
+                            ctx.OpenSet.Enqueue(neighborNode, neighborNode.FCost);
+                        }
+                    }
+                }
+
+                return null;
+            }
+            finally
+            {
+                ctx.ReleaseNodes();
+            }
         }
 
         private static float Heuristic(Vector2 a, Vector2 b)
@@ -157,6 +216,25 @@ namespace Client.Main.Core.Utilities
 
             path.Reverse(); // Reverse the path to go from start to goal
             return path;
+        }
+
+        /// <summary>
+        /// True when every tile of <see cref="BuildDirectPath"/> from start to goal is walkable (no allocation).
+        /// </summary>
+        public static bool IsDirectPathWalkable(Vector2 start, Vector2 goal, WorldControl world)
+        {
+            Vector2 current = start;
+            while (current != goal)
+            {
+                if (current.X != goal.X)
+                    current.X += (float)Math.Sign(goal.X - current.X);
+                if (current.Y != goal.Y)
+                    current.Y += (float)Math.Sign(goal.Y - current.Y);
+                if (!IsWithinMapBounds(current, world) || !world.IsWalkable(current))
+                    return false;
+            }
+
+            return true;
         }
 
         /// <summary>

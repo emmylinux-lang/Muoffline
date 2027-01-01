@@ -1,33 +1,11 @@
-using Client.Main.Content;
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using System.Threading.Tasks;
-
 namespace Client.Main.Objects.Worlds.Noria
 {
-    public class LightBeamObject : ModelObject
+    /// <summary>
+    /// Noria object type 37. SourceMain5.2 only applies BlendMesh = 0 here;
+    /// it does not emit the custom fi01 particle stream previously attached
+    /// to this object.
+    /// </summary>
+    public class LightBeamObject : NoriaObject
     {
-        public override async Task Load()
-        {
-            BlendState = BlendState.NonPremultiplied;
-            BlendMesh = 0;
-            BlendMeshState = BlendState.Additive;
-            LightEnabled = true;
-            IsTransparent = true;
-            Scale = 1.5f;
-            Model = await BMDLoader.Instance.Prepare($"Object4/Object38.bmd");
-
-            await base.Load();
-        }
-
-        public override void Update(GameTime gameTime)
-        {
-            base.Update(gameTime);
-        }
-
-        public override void Draw(GameTime gameTime)
-        {
-            base.Draw(gameTime);
-        }
     }
 }

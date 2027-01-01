@@ -44,8 +44,9 @@ namespace Client.Main.Worlds
             Terrain.WaterSpeed = 0.05f;
             Terrain.DistortionAmplitude = 0.25f;
             Terrain.DistortionFrequency = 1.0f;
-
+            
             base.AfterLoad();
         }
     }
 }
+

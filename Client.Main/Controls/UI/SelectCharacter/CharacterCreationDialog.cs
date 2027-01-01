@@ -1,10 +1,7 @@
-#nullable enable
-using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using Client.Main.Controllers;
+﻿using Client.Main.Controllers;
+using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Common;
-using Client.Main.Controls.UI.Mobile;
+using Client.Main.Controls.UI.Game.Common;
 using Client.Main.Core.Utilities;
 using Client.Main.Graphics;
 using Client.Main.Helpers;
@@ -13,219 +10,624 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using MUnique.OpenMU.Network.Packets;
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading.Tasks;
 
 namespace Client.Main.Controls.UI.SelectCharacter
 {
     /// <summary>
-    /// Authentic Season 6 Character Creation screen using CharCreate/*.OZT textures,
-    /// class buttons, spider stat portraits, base stats readout, class description,
-    /// and a native TextBoxControl name field (supports iOS/Android keyboard).
+    /// Dialog for creating a new character with class selection.
     /// </summary>
     public class CharacterCreationDialog : UIControl
     {
-        private static readonly Rectangle ClassDefaultSource = new(0, 0, 152, 30);
-        private static readonly Rectangle ClassHoverSource = new(167, 0, 152, 30);
-        private static readonly Rectangle ClassSelectedSource = new(333, 0, 152, 30);
-        private static readonly Rectangle OkSource = new(0, 0, 233, 80);
-        private static readonly Rectangle OkHoverSource = new(234, 0, 233, 80);
-        private static readonly Rectangle PanelSource = new(0, 0, 344, 358);
-        private static readonly Rectangle DescriptionSource = new(0, 0, 581, 366);
-        private static readonly Rectangle NameInputSource = new(0, 0, 220, 58);
-        private static readonly Rectangle NamePlateSource = new(0, 0, 123, 74);
-        private static readonly Rectangle DarkLabelSource = new(0, 0, 220, 46);
-        private static readonly Rectangle AttrRowSource = new(0, 0, 118, 33);
-        private static readonly Rectangle SpiderSource = new(0, 0, 512, 512);
+        private static class Theme
+        {
+            // Background layers
+            public static Color BgDarkest => ModernHudTheme.BgDarkest;
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BgMid => ModernHudTheme.BgMid;
+            public static Color BgLight => ModernHudTheme.BgLight;
+            public static Color BgLighter => ModernHudTheme.BgLighter;
 
-        private readonly IReadOnlyList<CharacterClasses.Info> _availableClasses = CharacterClasses.Creatable;
-        private readonly List<Rectangle> _classRects = new();
+            // Accent - Warm Gold
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color AccentBright => ModernHudTheme.AccentBright;
+            public static Color AccentDim => ModernHudTheme.AccentDim;
+            public static Color AccentGlow => ModernHudTheme.AccentGlow;
 
-        private int _selectedClassIndex = 1; // Default Dark Knight
-        private int _pressedClassIndex = -1;
-        private bool _pressedOk;
-        private bool _pressedCancel;
-        private float _scale = 1f;
+            // Secondary accent - Cool Blue
+            public static Color Secondary => ModernHudTheme.Secondary;
+            public static Color SecondaryBright => ModernHudTheme.SecondaryBright;
+            public static Color SecondaryDim => ModernHudTheme.SecondaryDim;
 
-        private TextBoxControl _nameInput = null!;
-        private Rectangle _panelRect;
-        private Rectangle _spiderRect;
-        private Rectangle _statsBoxRect;
-        private Rectangle _descFrameRect;
-        private Rectangle _descInnerRect;
-        private Rectangle _namePlateRect;
-        private Rectangle _nameInputRect;
-        private Rectangle _okRect;
-        private Rectangle _cancelRect;
-        private Rectangle _titleRect;
+            // Borders
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color BorderHighlight => ModernHudTheme.BorderHighlight;
 
-        public event EventHandler<(string Name, CharacterClassNumber Class)>? CharacterCreateRequested;
-        public event EventHandler? CancelRequested;
+            // Text
+            public static Color TextWhite => ModernHudTheme.TextWhite;
+            public static Color TextGold => ModernHudTheme.TextGold;
+            public static Color TextGray => ModernHudTheme.TextGray;
+            public static Color TextDark => ModernHudTheme.TextDark;
 
-        public CharacterClassNumber SelectedClass => _availableClasses[_selectedClassIndex].Class;
+            // Status colors
+            public static Color Success => ModernHudTheme.Success;
+            public static Color Warning => ModernHudTheme.Warning;
+            public static Color Danger => ModernHudTheme.Danger;
+        }
+
+        private readonly List<CharacterClassInfo> _availableClasses;
+        private int _selectedClassIndex = 0;
+        
+        private LabelControl _titleLabel;
+        private LabelControl _nameLabel;
+        private LabelControl _classSectionLabel;
+        private TextFieldControl _nameInput;
+        private LabelControl _classLabel;
+        private LabelControl _classDescriptionLabel;
+        private ButtonControl _previousClassButton;
+        private ButtonControl _nextClassButton;
+        private ButtonControl _createButton;
+        private ButtonControl _cancelButton;
+        
+        // Static surface cache for background (following muonline-ui-design pattern)
+        private RenderTarget2D _backgroundSurface;
+        private bool _surfaceNeedsRedraw = true;
+        private double _bringToFrontTimer = 0;
+        private const double BRING_TO_FRONT_INTERVAL = 0.1; // Throttle to every 100ms
+
+        private Texture2D _s6PanelFrame;
+        private Texture2D _s6NameDescription;
+        private Texture2D _s6NameInput;
+        private Texture2D _s6NamePlate;
+        private Texture2D _s6OkCancel;
+        private Texture2D _s6ClassButton;
+        private Texture2D _s6DarkLabel;
+        private Texture2D[] _s6Spiders = new Texture2D[6];
+        private UiThemeId _loadedTheme = (UiThemeId)(-1);
+
+        private static readonly Rectangle ClassicClassDefaultSource = new(0, 0, 152, 30);
+        private static readonly Rectangle ClassicClassHoverSource = new(167, 0, 152, 30);
+        private static readonly Rectangle ClassicClassSelectedSource = new(333, 0, 152, 30);
+        // The current project asset is a 467x80 sheet with two 233x80 button states.
+        private static readonly Rectangle ClassicOkSource = new(0, 0, 233, 80);
+        private static readonly Rectangle ClassicOkHoverSource = new(234, 0, 233, 80);
+        private static readonly Rectangle ClassicOkLegacySource = new(0, 0, 74, 32);
+        private static readonly Rectangle ClassicOkLegacyHoverSource = new(74, 0, 75, 32);
+        private static readonly Rectangle ClassicPanelSource = new(0, 0, 344, 358);
+        private static readonly Rectangle ClassicDescriptionSource = new(0, 0, 581, 366);
+        private static readonly Rectangle ClassicNameInputSource = new(0, 0, 220, 58);
+        private static readonly Rectangle ClassicNamePlateSource = new(0, 0, 123, 74);
+        private static readonly Rectangle ClassicDarkLabelSource = new(0, 0, 220, 46);
+        private static readonly Rectangle ClassicSpiderSource = new(0, 0, 512, 512);
+
+        private readonly List<Rectangle> _classicClassRects = new();
+        private Rectangle _classicPanelRect;
+        private Rectangle _classicDescriptionRect;
+        private Rectangle _classicNameInputRect;
+        private Rectangle _classicNamePlateRect;
+        private Rectangle _classicNameTextRect;
+        private Rectangle _classicDescriptionTextRect;
+        private Rectangle _classicAttributeLabelRect;
+        private Rectangle _classicSpiderRect;
+        private Rectangle _classicOkRect;
+        private Rectangle _classicCancelRect;
+        private int _classicPressedClass = -1;
+
+        private const float ClassicPanelX = 298.5f;
+        private const float ClassicPanelY = 120.7f;
+        private const float ClassicPanelW = 392.7f;
+        private const float ClassicPanelH = 488.2f;
+        private const float ClassicClassCenterX = 373.8f;
+        private const float ClassicClassTopY = 302.5f;
+        private const float ClassicClassW = 177.8f;
+        private const float ClassicClassH = 39.4f;
+        private const float ClassicClassPitch = 39.4f;
+        private const float ClassicDescriptionX = 18.8f;
+        private const float ClassicDescriptionY = -181.2f;
+        private const float ClassicDescriptionW = 643.7f;
+        private const float ClassicDescriptionH = 416.5f;
+        private const float ClassicNameInputX = -37.7f;
+        private const float ClassicNameInputY = -66.6f;
+        private const float ClassicNameInputW = 300f;
+        private const float ClassicNameInputH = 24.7f;
+        private const float ClassicNamePlateX = -235f;
+        private const float ClassicNamePlateY = -59.9f;
+        private const float ClassicNamePlateW = 144.1f;
+        private const float ClassicNamePlateH = 85.1f;
+        private const float ClassicNameTextX = -58.8f;
+        private const float ClassicNameTextY = -66.6f;
+        private const float ClassicNameTextW = 193.8f;
+        private const float ClassicNameTextH = 25.4f;
+        private const float ClassicDescriptionTextX = -37.9f;
+        private const float ClassicDescriptionTextY = -204.4f;
+        private const float ClassicDescriptionTextW = 316.9f;
+        private const float ClassicDescriptionTextH = 203f;
+        private const float ClassicAttributeLabelX = 212.2f;
+        private const float ClassicAttributeLabelY = 134f;
+        private const float ClassicAttributeLabelW = 135.5f;
+        private const float ClassicAttributeLabelH = 371.1f;
+        private const float ClassicSpiderX = 210.7f;
+        private const float ClassicSpiderY = 107.8f;
+        private const float ClassicSpiderW = 137.8f;
+        private const float ClassicSpiderH = 132.2f;
+        private const float ClassicOkX = 224.4f;
+        private const float ClassicOkY = -66.2f;
+        private const float ClassicOkW = 104.4f;
+        private const float ClassicOkH = 41.1f;
+        private const float ClassicCancelX = 224.3f;
+        private const float ClassicCancelY = -112f;
+        private const float ClassicCancelW = 104.4f;
+        private const float ClassicCancelH = 41.1f;
+        private const float ClassicNamePlateTextDX = -5.3f;
+        private const float ClassicNamePlateTextDY = 7.5f;
+        
+        public event EventHandler<(string Name, CharacterClassNumber Class)> CharacterCreateRequested;
+        public event EventHandler CancelRequested;
+        public event EventHandler SelectionChanged;
+
+        public CharacterClassNumber SelectedClass =>
+            _availableClasses[_selectedClassIndex].Class;
+
+        public string SelectedClassPreviewModel =>
+            GetPreviewModel(SelectedClass);
+
+        private struct CharacterClassInfo
+        {
+            public CharacterClassNumber Class;
+            public string Name;
+            public string Description;
+        }
 
         public CharacterCreationDialog()
         {
-            AutoViewSize = false;
-            Align = ControlAlign.None;
-            X = 0;
-            Y = 0;
-            CharCreateArt.Preload();
-            InitializeNameInput();
-            ViewSize = UiScaler.VirtualSize;
-            ControlSize = ViewSize;
-            Interactive = true;
+            _availableClasses = new List<CharacterClassInfo>
+            {
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.DarkWizard, 
+                    Name = "Dark Wizard",
+                    Description = "Masters of magical destruction.\nHigh magic damage, low defense."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.DarkKnight, 
+                    Name = "Dark Knight",
+                    Description = "Warriors of strength and honor.\nHigh health and physical damage."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.FairyElf, 
+                    Name = "Fairy Elf",
+                    Description = "Agile archers and healers.\nHigh agility, support abilities."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.MagicGladiator, 
+                    Name = "Magic Gladiator",
+                    Description = "Hybrid warriors with magic.\nBalanced melee and magic skills."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.DarkLord, 
+                    Name = "Dark Lord",
+                    Description = "Commanders with dark powers.\nSummons pets and commands armies."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.Summoner, 
+                    Name = "Summoner",
+                    Description = "Mystics with curse powers.\nCurses enemies and summons."
+                },
+                new CharacterClassInfo 
+                { 
+                    Class = CharacterClassNumber.RageFighter, 
+                    Name = "Rage Fighter",
+                    Description = "Hand-to-hand combat masters.\nHighest HP, powerful combos."
+                }
+            };
 
-            LayoutRects();
+            AutoViewSize = false;
+            ViewSize = new Point(650, 550);
+            Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter;
+            Interactive = true;
+            
+            InitializeControls();
+            UpdateClassDisplay();
+            ApplyThemeLayout();
+            
             BringToFront();
         }
 
-        private void InitializeNameInput()
+        public override async Task Load()
         {
-            _nameInput = new TextBoxControl
+            await base.Load();
+            UiThemeId theme = UiThemeManager.CurrentId;
+            if (_loadedTheme == theme)
+                return;
+
+            if (theme == UiThemeId.Season6)
             {
-                AutoViewSize = false,
-                MaxLength = CharacterClasses.MaxNameLength,
-                Label = "Character Name",
-                PlaceholderText = "Enter name (3-10 chars)...",
-                FontSize = 13f,
-                BackgroundColor = Color.Transparent,
-                TextColor = Color.White,
-                BorderColor = Color.Transparent,
-                BorderThickness = 0,
-                Interactive = true
-            };
-            Controls.Add(_nameInput);
-        }
+                async Task<Texture2D> LoadAsset(UiThemeAsset asset) =>
+                    await UiThemeManager.LoadNativeTextureAsync(asset);
 
-        public override Task Load()
-        {
-            CharCreateArt.Preload();
-            return base.Load();
-        }
-
-        protected override void OnScreenSizeChanged()
-        {
-            base.OnScreenSizeChanged();
-            ViewSize = UiScaler.VirtualSize;
-            ControlSize = ViewSize;
-            LayoutRects();
-        }
-
-        private void LayoutRects()
-        {
-            Point vs = UiScaler.VirtualSize;
-            float safeLeft = 18f, safeTop = 18f, safeRightInset = 18f, safeBottomInset = 18f;
-            if (VirtualJoystickControl.IsSupportedPlatform)
-            {
-                var safe = MobileHudMetrics.GetSafeInsets(vs.ToVector2());
-                safeLeft = safe.Left;
-                safeTop = safe.Top;
-                safeRightInset = safe.Right;
-                safeBottomInset = safe.Bottom;
-            }
-            float safeW = Math.Max(420f, vs.X - safeLeft - safeRightInset);
-            float safeH = Math.Max(320f, vs.Y - safeTop - safeBottomInset);
-            float cx = safeLeft + safeW * 0.5f;
-
-            _scale = Math.Clamp(Math.Min(safeW / 1080f, safeH / 660f), 0.65f, 1.12f);
-            int S(float v) => Math.Max(1, (int)MathF.Round(v * _scale));
-
-            _titleRect = new Rectangle((int)safeLeft, (int)(safeTop + 6f), (int)safeW, S(34));
-
-            // Left/Center-Top: Class preview panel (spider chart + stats) + Right class list
-            int panelW = S(420);
-            int panelH = S(330);
-            int descW = S(680);
-            int descH = S(228);
-            int gapY = S(14);
-            int totalH = panelH + gapY + descH;
-            int topY = (int)MathF.Round(safeTop + S(42) + Math.Max(0f, (safeH - S(48) - totalH) * 0.5f));
-
-            // Top row: Spider/Stats frame (left) + Class buttons column (right) inside panelRect
-            int totalTopW = descW;
-            int topX = (int)MathF.Round(cx - totalTopW * 0.5f);
-            _panelRect = new Rectangle(topX, topY, totalTopW, panelH);
-
-            int pad = S(18);
-            int classColW = S(220);
-            int classBtnH = S(36);
-            int classGap = S(5);
-            int classesTotalH = _availableClasses.Count * classBtnH + (_availableClasses.Count - 1) * classGap;
-            int classesStartY = _panelRect.Y + (_panelRect.Height - classesTotalH) / 2;
-            int classesX = _panelRect.Right - pad - classColW;
-
-            _classRects.Clear();
-            for (int i = 0; i < _availableClasses.Count; i++)
-            {
-                _classRects.Add(new Rectangle(classesX, classesStartY + i * (classBtnH + classGap), classColW, classBtnH));
+                _s6PanelFrame = await LoadAsset(UiThemeAsset.CharacterPanelFrame);
+                _s6NameDescription = await LoadAsset(UiThemeAsset.CharacterNameDescription);
+                _s6NameInput = await LoadAsset(UiThemeAsset.CharacterNameInput);
+                _s6NamePlate = await LoadAsset(UiThemeAsset.CharacterNamePlate);
+                _s6OkCancel = await LoadAsset(UiThemeAsset.CharacterOkCancel);
+                _s6ClassButton = await LoadAsset(UiThemeAsset.CharacterClassButton);
+                _s6DarkLabel = await LoadAsset(UiThemeAsset.CharacterDarkLabel);
+                _s6Spiders[0] = await LoadAsset(UiThemeAsset.CharacterSpider01);
+                _s6Spiders[1] = await LoadAsset(UiThemeAsset.CharacterSpider02);
+                _s6Spiders[2] = await LoadAsset(UiThemeAsset.CharacterSpider03);
+                _s6Spiders[3] = await LoadAsset(UiThemeAsset.CharacterSpider04);
+                _s6Spiders[4] = await LoadAsset(UiThemeAsset.CharacterSpider05);
+                _s6Spiders[5] = await LoadAsset(UiThemeAsset.CharacterSpider06);
             }
 
-            // Left area inside top panel: spider radar portrait + base stats column
-            int leftAreaW = classesX - _panelRect.X - pad * 2;
-            int spiderSize = Math.Min(leftAreaW * 55 / 100, panelH - pad * 2 - S(10));
-            _spiderRect = new Rectangle(
-                _panelRect.X + pad,
-                _panelRect.Y + (_panelRect.Height - spiderSize) / 2,
-                spiderSize,
-                spiderSize);
+            _loadedTheme = theme;
+        }
 
-            int statsX = _spiderRect.Right + S(14);
-            int statsW = Math.Max(S(130), classesX - statsX - S(14));
-            _statsBoxRect = new Rectangle(statsX, _panelRect.Y + pad + S(8), statsW, panelH - pad * 2 - S(16));
+        protected override void OnThemeChanged(UiThemeChangedEventArgs e)
+        {
+            base.OnThemeChanged(e);
+            _loadedTheme = (UiThemeId)(-1);
+            ApplyThemeLayout();
+            if (UiThemeManager.CurrentId == UiThemeId.Season6 && Status == GameControlStatus.Ready)
+                _ = Load();
+        }
 
-            // Bottom row: Season 6 Name plate + input + description + OK/Cancel buttons
-            _descFrameRect = new Rectangle(topX, _panelRect.Bottom + gapY, descW, descH);
-            int innerPad = S(22);
-
-            _namePlateRect = new Rectangle(_descFrameRect.X + innerPad, _descFrameRect.Y + S(24), S(108), S(42));
-            _nameInputRect = new Rectangle(_namePlateRect.Right + S(8), _descFrameRect.Y + S(24), S(320), S(42));
-
-            int btnW = S(132);
-            int btnH = S(44);
-            int btnX = _descFrameRect.Right - innerPad - btnW;
-            _okRect = new Rectangle(btnX, _descFrameRect.Y + S(24), btnW, btnH);
-            _cancelRect = new Rectangle(btnX, _okRect.Bottom + S(12), btnW, btnH);
-
-            _descInnerRect = new Rectangle(
-                _descFrameRect.X + innerPad,
-                _nameInputRect.Bottom + S(14),
-                Math.Max(S(200), _okRect.X - _descFrameRect.X - innerPad * 2),
-                Math.Max(S(70), _descFrameRect.Bottom - _nameInputRect.Bottom - S(30)));
-
-            // Position TextBoxControl precisely inside _nameInputRect
-            if (_nameInput != null)
+        private void ApplyThemeLayout()
+        {
+            bool season6 = UiThemeManager.CurrentId == UiThemeId.Season6;
+            if (season6)
             {
-                _nameInput.X = _nameInputRect.X + S(10);
-                _nameInput.Y = _nameInputRect.Y + S(4);
-                _nameInput.ViewSize = new Point(Math.Max(80, _nameInputRect.Width - S(20)), Math.Max(26, _nameInputRect.Height - S(8)));
+                AutoViewSize = false;
+                Align = ControlAlign.None;
+                X = 0;
+                Y = 0;
+                ViewSize = UiScaler.VirtualSize;
+                ControlSize = ViewSize;
+
+                LayoutClassicRects();
+
+                Place(_titleLabel, 0, 24, UiScaler.VirtualSize.X, 28, HorizontalAlign.Center, 16f);
+                Place(_nameLabel, _classicNamePlateRect.X, _classicNamePlateRect.Y,
+                    _classicNamePlateRect.Width, _classicNamePlateRect.Height,
+                    HorizontalAlign.Center, 12f);
+                Place(_nameInput, _classicNameInputRect.X, _classicNameInputRect.Y,
+                    _classicNameInputRect.Width, _classicNameInputRect.Height);
+                Place(_classSectionLabel, _classicClassRects.Count > 0 ? _classicClassRects[0].X : 0,
+                    _classicClassRects.Count > 0 ? _classicClassRects[0].Y : 0,
+                    _classicClassRects.Count > 0 ? _classicClassRects[0].Width : 1,
+                    _classicClassRects.Count > 0 ? _classicClassRects[0].Height : 1,
+                    HorizontalAlign.Center, 13f);
+                Place(_classLabel, 0, 0, 1, 1, HorizontalAlign.Center, 15f);
+                Place(_classDescriptionLabel, _classicDescriptionTextRect.X, _classicDescriptionTextRect.Y,
+                    _classicDescriptionTextRect.Width, _classicDescriptionTextRect.Height,
+                    HorizontalAlign.Left, 10f);
+                Place(_createButton, _classicOkRect.X, _classicOkRect.Y,
+                    _classicOkRect.Width, _classicOkRect.Height);
+                Place(_cancelButton, _classicCancelRect.X, _classicCancelRect.Y,
+                    _classicCancelRect.Width, _classicCancelRect.Height);
+
+                _previousClassButton.Visible = false;
+                _previousClassButton.Interactive = false;
+                _nextClassButton.Visible = false;
+                _nextClassButton.Interactive = false;
+
+                _titleLabel.TextColor = ModernHudTheme.TextWhite;
+                _nameLabel.TextColor = ModernHudTheme.TextWhite;
+                _classSectionLabel.TextColor = ModernHudTheme.TextWhite;
+                _classLabel.TextColor = ModernHudTheme.TextGold;
+                _classDescriptionLabel.TextColor = ModernHudTheme.TextGray;
+                _nameInput.Skin = TextFieldSkin.Flat;
+                _nameInput.TextColor = Color.Transparent;
+                _nameInput.BackgroundColor = Color.Transparent;
+                _nameInput.BorderColor = Color.Transparent;
+                _nameInput.BorderThickness = 0;
+                _createButton.BackgroundColor = ModernHudTheme.Success;
+                _cancelButton.BackgroundColor = ModernHudTheme.BgLight;
+            }
+            else
+            {
+                AutoViewSize = false;
+                Align = ControlAlign.HorizontalCenter | ControlAlign.VerticalCenter;
+                ViewSize = new Point(650, 550);
+                ControlSize = ViewSize;
+                _titleLabel.Align = ControlAlign.Top | ControlAlign.HorizontalCenter;
+                _nameLabel.Align = ControlAlign.None;
+                _classSectionLabel.Align = ControlAlign.None;
+                _classLabel.Align = ControlAlign.HorizontalCenter;
+                _classDescriptionLabel.Align = ControlAlign.HorizontalCenter;
+                _nameInput.X = 50;
+                _nameInput.Y = 100;
+                _nameInput.ViewSize = new Point(550, 36);
+                _classSectionLabel.X = 50;
+                _classSectionLabel.Y = 165;
+                _previousClassButton.X = 50;
+                _previousClassButton.Y = 200;
+                _classLabel.Y = 200;
+                _nextClassButton.X = ViewSize.X - 50 - _nextClassButton.ViewSize.X;
+                _nextClassButton.Y = 200;
+                _classDescriptionLabel.X = 50;
+                _classDescriptionLabel.Y = 240;
+                _previousClassButton.Visible = true;
+                _previousClassButton.Interactive = true;
+                _nextClassButton.Visible = true;
+                _nextClassButton.Interactive = true;
+                _nameInput.Skin = TextFieldSkin.Flat;
+                _nameInput.TextColor = Theme.TextWhite;
+                _nameInput.BackgroundColor = Theme.BgDark;
+                _nameInput.BorderColor = Theme.BorderInner;
+                _nameInput.BorderThickness = 1;
+                _createButton.X = 50;
+                _createButton.Y = 380;
+                _createButton.ViewSize = new Point(260, 40);
+                _createButton.ControlSize = _createButton.ViewSize;
+                _cancelButton.X = 340;
+                _cancelButton.Y = 380;
+                _cancelButton.ViewSize = new Point(260, 40);
+                _cancelButton.ControlSize = _cancelButton.ViewSize;
                 _nameInput.ControlSize = _nameInput.ViewSize;
-                _nameInput.FontSize = Math.Clamp(12f * _scale, 10f, 15f);
             }
+        }
+
+        private static void Place(LabelControl control, int x, int y, int width, int height,
+            HorizontalAlign align, float fontSize)
+        {
+            control.Align = ControlAlign.None;
+            control.X = x;
+            control.Y = y;
+            control.AutoViewSize = false;
+            control.ViewSize = new Point(width, height);
+            control.TextAlign = align;
+            control.FontSize = fontSize;
+        }
+
+        private static void Place(GameControl control, int x, int y, int width, int height)
+        {
+            control.Align = ControlAlign.None;
+            control.X = x;
+            control.Y = y;
+            control.AutoViewSize = false;
+            control.ViewSize = new Point(width, height);
+            control.ControlSize = control.ViewSize;
+        }
+
+        private void InitializeControls()
+        {
+            // Title
+            _titleLabel = new LabelControl
+            {
+                Text = "CREATE CHARACTER",
+                FontSize = 20f,
+                TextColor = Theme.TextGold,
+                Align = ControlAlign.Top | ControlAlign.HorizontalCenter,
+                Margin = new Margin { Top = 10 }
+            };
+            Controls.Add(_titleLabel);
+
+            // Character name input label
+            _nameLabel = new LabelControl
+            {
+                Text = "Character Name:",
+                FontSize = 13f,
+                TextColor = Theme.TextWhite,
+                X = 50,
+                Y = 75
+            };
+            Controls.Add(_nameLabel);
+
+            // Character name input
+            _nameInput = TextFieldControl.Create();
+            _nameInput.X = 50;
+            _nameInput.Y = 100;
+            _nameInput.ViewSize = new Point(550, 36);
+            _nameInput.FontSize = 8f;
+            _nameInput.Placeholder = "Enter name (3-10 chars)...";
+            _nameInput.Skin = TextFieldSkin.Flat;
+            _nameInput.TextColor = Theme.TextWhite;
+            _nameInput.BackgroundColor = Theme.BgDark;
+            _nameInput.BorderColor = Theme.BorderInner;
+            _nameInput.BorderThickness = 1;
+            _nameInput.ValueChanged += OnNameInputValueChanged;
+            Controls.Add(_nameInput);
+
+            // Class selection section
+            _classSectionLabel = new LabelControl
+            {
+                Text = "Select Class:",
+                FontSize = 13f,
+                TextColor = Theme.TextWhite,
+                X = 50,
+                Y = 165
+            };
+            Controls.Add(_classSectionLabel);
+
+            // Class navigation buttons
+            _previousClassButton = CreateModernNavigationButton("<");
+            _previousClassButton.X = 50;
+            _previousClassButton.Y = 200;
+            _previousClassButton.Click += (s, e) => ChangeClass(-1);
+            Controls.Add(_previousClassButton);
+
+            _nextClassButton = CreateModernNavigationButton(">");
+            _nextClassButton.X = ViewSize.X - 50 - _nextClassButton.ViewSize.X;
+            _nextClassButton.Y = 200;
+            _nextClassButton.Click += (s, e) => ChangeClass(1);
+            Controls.Add(_nextClassButton);
+
+            // Class name label
+            _classLabel = new LabelControl
+            {
+                Text = "Dark Wizard",
+                FontSize = 18f,
+                TextColor = Theme.TextGold,
+                Align = ControlAlign.HorizontalCenter,
+                Y = 200
+            };
+            Controls.Add(_classLabel);
+
+            // Class description
+            _classDescriptionLabel = new LabelControl
+            {
+                Text = "",
+                FontSize = 12f,
+                TextColor = Theme.TextGray,
+                Align = ControlAlign.HorizontalCenter,
+                Y = 240,
+                ViewSize = new Point(550, 100),
+                X = 50
+            };
+            Controls.Add(_classDescriptionLabel);
+
+            // Create button
+            _createButton = CreateModernButton("CREATE CHARACTER", Theme.Success);
+            _createButton.X = 50;
+            _createButton.Y = 380;
+            _createButton.ViewSize = new Point(260, 40);
+            _createButton.Click += OnCreateButtonClick;
+            Controls.Add(_createButton);
+
+            // Cancel button
+            _cancelButton = CreateModernButton("CANCEL", Theme.BgLight);
+            _cancelButton.X = 340;
+            _cancelButton.Y = 380;
+            _cancelButton.ViewSize = new Point(260, 40);
+            _cancelButton.Click += (s, e) => CancelRequested?.Invoke(this, EventArgs.Empty);
+            Controls.Add(_cancelButton);
+        }
+
+        private ButtonControl CreateModernNavigationButton(string arrow)
+        {
+            return new ButtonControl
+            {
+                Text = arrow,
+                FontSize = 32f,
+                AutoViewSize = false,
+                ViewSize = new Point(60, 60),
+                BackgroundColor = Theme.BgMid,
+                HoverBackgroundColor = Theme.BgLight,
+                PressedBackgroundColor = Theme.BgDark,
+                TextColor = Theme.Accent,
+                HoverTextColor = Theme.AccentBright,
+                DisabledTextColor = Theme.TextDark,
+                Interactive = true,
+                BorderThickness = 2,
+                BorderColor = Theme.BorderInner
+            };
+        }
+
+        private ButtonControl CreateModernButton(string text, Color baseColor)
+        {
+            return new ButtonControl
+            {
+                Text = text,
+                FontSize = 13f,
+                AutoViewSize = false,
+                BackgroundColor = baseColor,
+                HoverBackgroundColor = Color.Lerp(baseColor, Color.White, 0.2f),
+                PressedBackgroundColor = Color.Lerp(baseColor, Color.Black, 0.2f),
+                TextColor = Theme.TextWhite,
+                HoverTextColor = Theme.TextWhite,
+                DisabledTextColor = Theme.TextDark,
+                Interactive = true,
+                BorderThickness = 1,
+                BorderColor = Theme.BorderInner
+            };
+        }
+
+        private void ChangeClass(int direction)
+        {
+            do
+            {
+                _selectedClassIndex = (_selectedClassIndex + direction + _availableClasses.Count) % _availableClasses.Count;
+            } while (!CharacterClasses.IsUnlocked(SelectedClass));
+            UpdateClassDisplay();
+        }
+
+        private static string GetPreviewModel(CharacterClassNumber characterClass) =>
+            CharacterClasses.PreviewModelFor(characterClass);
+
+        private void UpdateClassDisplay()
+        {
+            if (!CharacterClasses.IsUnlocked(SelectedClass))
+            {
+                MessageWindow.Show("This class is locked for your account.");
+                return;
+            }
+
+            var selectedClass = _availableClasses[_selectedClassIndex];
+            _classLabel.Text = selectedClass.Name;
+            _classDescriptionLabel.Text = selectedClass.Description;
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void OnNameInputValueChanged(object sender, EventArgs e)
+        {
+            string value = _nameInput.Value;
+            var sanitized = new StringBuilder(value.Length);
+            for (int i = 0; i < value.Length && sanitized.Length < 10; i++)
+            {
+                if (char.IsLetterOrDigit(value[i]))
+                    sanitized.Append(value[i]);
+            }
+
+            string sanitizedValue = sanitized.ToString();
+            if (!string.Equals(value, sanitizedValue, StringComparison.Ordinal))
+                _nameInput.Value = sanitizedValue;
+        }
+
+        private void OnCreateButtonClick(object sender, EventArgs e)
+        {
+            string characterName = _nameInput?.Value?.Trim() ?? "";
+            
+            if (string.IsNullOrWhiteSpace(characterName))
+            {
+                MessageWindow.Show("Please enter a character name.");
+                return;
+            }
+
+            if (characterName.Length < 3)
+            {
+                MessageWindow.Show("Character name must be at least 3 characters long.");
+                return;
+            }
+
+            if (characterName.Length > 10)
+            {
+                MessageWindow.Show("Character name must be 10 characters or less.");
+                return;
+            }
+
+            var selectedClass = _availableClasses[_selectedClassIndex];
+            CharacterCreateRequested?.Invoke(this, (characterName, selectedClass.Class));
         }
 
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
-            if (!Visible)
-                return;
 
-            // Keyboard shortcuts: Escape cancels, Enter creates
-            KeyboardState keys = MuGame.Instance.Keyboard;
-            KeyboardState prev = MuGame.Instance.PrevKeyboard;
-            if (keys.IsKeyDown(Keys.Escape) && prev.IsKeyUp(Keys.Escape))
+            if (UiThemeManager.CurrentId == UiThemeId.Classic && Visible)
+                UpdateClassicClassInteraction();
+            
+            _bringToFrontTimer += gameTime.ElapsedGameTime.TotalSeconds;
+            if (_bringToFrontTimer >= BRING_TO_FRONT_INTERVAL && Parent != null)
             {
-                CancelRequested?.Invoke(this, EventArgs.Empty);
-                return;
+                _bringToFrontTimer = 0;
+                BringToFront();
             }
-            if (keys.IsKeyDown(Keys.Enter) && prev.IsKeyUp(Keys.Enter))
-            {
-                SubmitCreate();
-                return;
-            }
+        }
 
-            // Sanitize name input in real time (alphanumeric only, max 10)
-            string sanitized = CharacterClasses.SanitizeName(_nameInput.Text);
-            if (!string.Equals(_nameInput.Text, sanitized, StringComparison.Ordinal))
-                _nameInput.Text = sanitized;
+        private void UpdateClassicClassInteraction()
+        {
+            if (_classicClassRects.Count == 0)
+                return;
 
             MouseState current = MuGame.Instance.UiMouseState;
             MouseState previous = MuGame.Instance.PrevUiMouseState;
@@ -235,244 +637,371 @@ namespace Client.Main.Controls.UI.SelectCharacter
 
             if (pressed && !wasPressed)
             {
-                _pressedClassIndex = _classRects.FindIndex(r => r.Contains(mouse));
-                _pressedOk = _okRect.Contains(mouse);
-                _pressedCancel = _cancelRect.Contains(mouse);
+                _classicPressedClass = _classicClassRects.FindIndex(rect => rect.Contains(mouse));
             }
             else if (!pressed && wasPressed)
             {
-                if (_pressedClassIndex >= 0 && _pressedClassIndex < _classRects.Count && _classRects[_pressedClassIndex].Contains(mouse))
+                if (_classicPressedClass >= 0 &&
+                    _classicPressedClass < _classicClassRects.Count &&
+                    _classicClassRects[_classicPressedClass].Contains(mouse))
                 {
-                    _selectedClassIndex = _pressedClassIndex;
-                }
-                else if (_pressedOk && _okRect.Contains(mouse))
-                {
-                    SubmitCreate();
-                }
-                else if (_pressedCancel && _cancelRect.Contains(mouse))
-                {
-                    CancelRequested?.Invoke(this, EventArgs.Empty);
+                    if (!CharacterClasses.IsUnlocked(_availableClasses[_classicPressedClass].Class))
+                        MessageWindow.Show("This class is locked for your account.");
+                    else if (_selectedClassIndex != _classicPressedClass)
+                    {
+                        _selectedClassIndex = _classicPressedClass;
+                        UpdateClassDisplay();
+                    }
                 }
 
-                _pressedClassIndex = -1;
-                _pressedOk = false;
-                _pressedCancel = false;
+                _classicPressedClass = -1;
             }
-        }
-
-        private void SubmitCreate()
-        {
-            string name = CharacterClasses.SanitizeName(_nameInput?.Text?.Trim() ?? string.Empty);
-            string? err = CharacterClasses.ValidateName(name);
-            if (err != null)
-            {
-                MessageWindow.Show(err);
-                return;
-            }
-
-            CharacterCreateRequested?.Invoke(this, (name, SelectedClass));
         }
 
         public override void Draw(GameTime gameTime)
         {
-            if (!Visible)
-                return;
-
-            SpriteBatch? sprite = GraphicsManager.Instance.Sprite;
-            Texture2D? pixel = GraphicsManager.Instance.Pixel;
-            SpriteFont? font = GraphicsManager.Instance.Font;
-            if (sprite == null || pixel == null || font == null)
-                return;
-
-            Point mouse = MuGame.Instance.UiMouseState.Position;
-            var selected = _availableClasses[_selectedClassIndex];
-
-            using (var scope = new SpriteBatchScope(
-                sprite, SpriteSortMode.Deferred, BlendState.AlphaBlend,
-                SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone,
-                null, UiScaler.SpriteTransform))
+            if (UiThemeManager.CurrentId == UiThemeId.Season6)
             {
-                // Dim backdrop so the S6 creation screen reads clearly over the 3D world
-                sprite.Draw(pixel, new Rectangle(0, 0, UiScaler.VirtualSize.X, UiScaler.VirtualSize.Y), Color.Black * 0.52f);
-
-                // Header title
-                DrawCentered(sprite, font, "CREATE CHARACTER", _titleRect, new Color(255, 218, 120), 0.62f * _scale);
-
-                // Top panel frame (spider portrait + base stats + 7 class buttons)
-                DrawFrame(sprite, pixel, CharCreateArt.PanelFrame, _panelRect, PanelSource);
-
-                // Spider radar portrait
-                Texture2D? spider = CharCreateArt.SpiderPortrait(selected.SpiderPortraitIndex);
-                if (CharCreateArt.IsUsable(spider))
-                {
-                    sprite.Draw(spider!, CharCreateArt.AspectFit(_spiderRect, SpiderSource), SpiderSource, Color.White);
-                }
-                else
-                {
-                    DrawFallbackBox(sprite, pixel, _spiderRect, new Color(16, 18, 24, 210));
-                    DrawCentered(sprite, font, selected.Name, _spiderRect, new Color(255, 218, 120), 0.44f * _scale);
-                }
-
-                // Stats panel
-                DrawStatsBox(sprite, pixel, font, selected.Class);
-
-                // Class selector buttons
-                Texture2D? classTex = CharCreateArt.ClassButton;
-                for (int i = 0; i < _classRects.Count; i++)
-                {
-                    Rectangle r = _classRects[i];
-                    bool isSelected = i == _selectedClassIndex;
-                    bool isHover = r.Contains(mouse) || _pressedClassIndex == i;
-                    Rectangle src = isSelected ? ClassSelectedSource : (isHover ? ClassHoverSource : ClassDefaultSource);
-                    if (CharCreateArt.IsUsable(classTex))
-                        sprite.Draw(classTex!, r, src, Color.White);
-                    else
-                        DrawFallbackBox(sprite, pixel, r, isSelected ? new Color(92, 70, 32, 235) : new Color(24, 28, 36, 225));
-
-                    DrawCentered(sprite, font, _availableClasses[i].Name, r,
-                        isSelected ? new Color(255, 226, 130) : new Color(230, 232, 238), 0.40f * _scale);
-                }
-
-                // Bottom panel (name + description + OK / CANCEL)
-                DrawFrame(sprite, pixel, CharCreateArt.NameDescription, _descFrameRect, DescriptionSource);
-
-                // Name plate & input box
-                DrawFrame(sprite, pixel, CharCreateArt.NamePlate, _namePlateRect, NamePlateSource);
-                DrawCentered(sprite, font, "Name", _namePlateRect, new Color(255, 224, 145), 0.44f * _scale);
-                DrawFrame(sprite, pixel, CharCreateArt.NameInput, _nameInputRect, NameInputSource);
-
-                // Class description box
-                DrawFrame(sprite, pixel, CharCreateArt.DarkLabel, _descInnerRect, DarkLabelSource);
-                DrawDescription(sprite, font, selected);
-
-                // OK / CANCEL buttons
-                DrawOkCancelButton(sprite, pixel, font, _okRect, "OK", _okRect.Contains(mouse) || _pressedOk, new Color(42, 132, 72));
-                DrawOkCancelButton(sprite, pixel, font, _cancelRect, "CANCEL", _cancelRect.Contains(mouse) || _pressedCancel, new Color(96, 48, 48));
+                DrawClassicCreationSurface();
+                return;
             }
 
-            // Draw native TextBoxControl on top so caret/placeholder/input text render accurately
+            DrawCachedBackground();
+            
             base.Draw(gameTime);
         }
 
-        private void DrawStatsBox(SpriteBatch sprite, Texture2D pixel, SpriteFont font, CharacterClassNumber cls)
-        {
-            DrawFrame(sprite, pixel, CharCreateArt.DarkLabel, _statsBoxRect, DarkLabelSource);
+        private static float ClassicScale => UiScaler.VirtualSize.Y / 750f;
 
-            var stats = CharacterStatCalculator.GetBaseStats(cls);
-            var rows = new List<(string Label, ushort Value)>
+        private static Vector2 ClassicPoint(float x, float y)
+        {
+            float scale = ClassicScale;
+            return new(
+                UiScaler.VirtualSize.X / 2f + x * scale,
+                UiScaler.VirtualSize.Y / 2f - y * scale);
+        }
+
+        private static Rectangle ClassicRect(float x, float y, float width, float height)
+        {
+            Vector2 center = ClassicPoint(x, y);
+            float scale = ClassicScale;
+            return new Rectangle(
+                (int)MathF.Round(center.X - width * scale / 2f),
+                (int)MathF.Round(center.Y - height * scale / 2f),
+                Math.Max(1, (int)MathF.Round(width * scale)),
+                Math.Max(1, (int)MathF.Round(height * scale)));
+        }
+
+        private void LayoutClassicRects()
+        {
+            _classicPanelRect = ClassicRect(ClassicPanelX, ClassicPanelY, ClassicPanelW, ClassicPanelH);
+            _classicDescriptionRect = ClassicRect(
+                ClassicDescriptionX, ClassicDescriptionY, ClassicDescriptionW, ClassicDescriptionH);
+            _classicNameInputRect = ClassicRect(
+                ClassicNameInputX, ClassicNameInputY, ClassicNameInputW, ClassicNameInputH);
+            _classicNamePlateRect = ClassicRect(
+                ClassicNamePlateX, ClassicNamePlateY, ClassicNamePlateW, ClassicNamePlateH);
+            _classicNameTextRect = ClassicRect(
+                ClassicNameTextX, ClassicNameTextY, ClassicNameTextW, ClassicNameTextH);
+            _classicDescriptionTextRect = ClassicRect(
+                ClassicDescriptionTextX, ClassicDescriptionTextY,
+                ClassicDescriptionTextW, ClassicDescriptionTextH);
+            _classicAttributeLabelRect = ClassicRect(
+                ClassicAttributeLabelX, ClassicAttributeLabelY,
+                ClassicAttributeLabelW, ClassicAttributeLabelH);
+            _classicSpiderRect = ClassicRect(ClassicSpiderX, ClassicSpiderY, ClassicSpiderW, ClassicSpiderH);
+            _classicOkRect = ClassicRect(ClassicOkX, ClassicOkY, ClassicOkW, ClassicOkH);
+            _classicCancelRect = ClassicRect(
+                ClassicCancelX, ClassicCancelY, ClassicCancelW, ClassicCancelH);
+
+            _classicClassRects.Clear();
+            for (int i = 0; i < _availableClasses.Count; i++)
             {
-                ("STR", stats.Strength),
-                ("AGI", stats.Agility),
-                ("VIT", stats.Vitality),
-                ("ENE", stats.Energy)
+                float y = ClassicClassTopY - ClassicClassPitch * i;
+                _classicClassRects.Add(ClassicRect(
+                    ClassicClassCenterX, y, ClassicClassW, ClassicClassH));
+            }
+        }
+
+        private void DrawClassicCreationSurface()
+        {
+            SpriteBatch sprite = GraphicsManager.Instance.Sprite;
+            Texture2D pixel = GraphicsManager.Instance.Pixel;
+            SpriteFont font = GraphicsManager.Instance.Font;
+            if (sprite == null || pixel == null || font == null)
+                return;
+
+            using var scope = new SpriteBatchScope(
+                sprite, SpriteSortMode.Deferred, BlendState.AlphaBlend,
+                SamplerState.LinearClamp, DepthStencilState.None, RasterizerState.CullNone,
+                null, UiScaler.SpriteTransform);
+
+            DrawPiece(sprite, pixel, _s6PanelFrame, _classicPanelRect, ClassicPanelSource);
+            DrawPiece(sprite, pixel, _s6DarkLabel, _classicAttributeLabelRect, ClassicDarkLabelSource);
+
+            Texture2D spider = GetSelectedSpiderTexture();
+            if (spider != null && !spider.IsDisposed)
+                DrawPiece(sprite, pixel, spider, _classicSpiderRect, ClassicSpiderSource);
+
+            Point mouse = MuGame.Instance.UiMouseState.Position;
+            for (int i = 0; i < _classicClassRects.Count; i++)
+            {
+                Rectangle rect = _classicClassRects[i];
+                bool selected = i == _selectedClassIndex;
+                bool unlocked = CharacterClasses.IsUnlocked(_availableClasses[i].Class);
+                bool hover = unlocked && (rect.Contains(mouse) || _classicPressedClass == i);
+                Rectangle source = selected
+                    ? ClassicClassSelectedSource
+                    : hover ? ClassicClassHoverSource : ClassicClassDefaultSource;
+                DrawPieceAspectFit(sprite, pixel, _s6ClassButton, rect, source);
+                DrawCentered(sprite, font, _availableClasses[i].Name, rect,
+                    !unlocked ? Color.Gray : selected ? ModernHudTheme.TextGold : ModernHudTheme.TextWhite, 0.42f);
+
+            }
+
+            DrawPiece(sprite, pixel, _s6NameDescription, _classicDescriptionRect,
+                ClassicDescriptionSource);
+            DrawPiece(sprite, pixel, _s6DarkLabel,
+                ClassicRect(13.2f, -226.6f, 467f, 293f), ClassicDarkLabelSource);
+            DrawClassicDescription(sprite, font);
+
+            DrawPiece(sprite, pixel, _s6NameInput, _classicNameInputRect, ClassicNameInputSource);
+            DrawPiece(sprite, pixel, _s6NamePlate, _classicNamePlateRect, ClassicNamePlateSource);
+            DrawCentered(sprite, font, "Name", OffsetRect(
+                _classicNamePlateRect, ClassicNamePlateTextDX, ClassicNamePlateTextDY),
+                ModernHudTheme.TextWhite, 0.42f);
+            DrawString(sprite, font, _nameInput.Value, _classicNameTextRect,
+                ModernHudTheme.TextWhite, 0.45f);
+
+            DrawClassicButton(sprite, pixel, font, _classicOkRect, _createButton.Text,
+                _createButton.IsMouseOver || _createButton.IsMousePressed);
+            DrawClassicButton(sprite, pixel, font, _classicCancelRect, _cancelButton.Text,
+                _cancelButton.IsMouseOver || _cancelButton.IsMousePressed);
+
+            DrawCentered(sprite, font, _titleLabel.Text,
+                new Rectangle(0, 18, UiScaler.VirtualSize.X, 34),
+                ModernHudTheme.TextWhite, 0.58f);
+        }
+
+        private static Rectangle OffsetRect(Rectangle rect, float dx, float dy)
+        {
+            int scaleX = (int)MathF.Round(dx * ClassicScale);
+            int scaleY = (int)MathF.Round(dy * ClassicScale);
+            return new Rectangle(rect.X + scaleX, rect.Y + scaleY, rect.Width, rect.Height);
+        }
+
+        private void DrawClassicButton(SpriteBatch sprite, Texture2D pixel, SpriteFont font,
+            Rectangle rect, string text, bool hover)
+        {
+            Rectangle source = GetOkCancelSource(_s6OkCancel, hover);
+            DrawPieceAspectFit(sprite, pixel, _s6OkCancel, rect, source);
+            DrawCenteredFit(sprite, font, text, rect, ModernHudTheme.TextWhite, 0.42f);
+        }
+
+        private static Rectangle GetOkCancelSource(Texture2D texture, bool hover)
+        {
+            // OZT textures are uploaded at the next power-of-two size. The bundled
+            // project sheet is 467x80 (512x128 on the GPU); older data uses 149x32.
+            bool isWideSheet = texture != null && (texture.Width >= 512 || texture.Height >= 128);
+            if (isWideSheet)
+                return hover ? ClassicOkHoverSource : ClassicOkSource;
+
+            return hover ? ClassicOkLegacyHoverSource : ClassicOkLegacySource;
+        }
+
+        private static void DrawCenteredFit(SpriteBatch sprite, SpriteFont font, string text,
+            Rectangle rect, Color color, float maximumScale)
+        {
+            if (font == null || string.IsNullOrEmpty(text))
+                return;
+
+            Vector2 measured = font.MeasureString(text);
+            float scale = maximumScale;
+            if (measured.X * scale > rect.Width - 8)
+                scale = Math.Max(0.2f, (rect.Width - 8f) / measured.X);
+
+            DrawCentered(sprite, font, text, rect, color, scale);
+        }
+
+        private Texture2D GetSelectedSpiderTexture()
+        {
+            int spiderIndex = SelectedClass switch
+            {
+                CharacterClassNumber.DarkKnight => 0,
+                CharacterClassNumber.DarkWizard => 1,
+                CharacterClassNumber.FairyElf => 2,
+                CharacterClassNumber.MagicGladiator => 3,
+                CharacterClassNumber.DarkLord => 4,
+                CharacterClassNumber.Summoner => 5,
+                _ => -1
             };
-            if (cls == CharacterClassNumber.DarkLord || cls == CharacterClassNumber.LordEmperor)
-                rows.Add(("CMD", stats.Leadership));
 
-            int padX = Math.Max(8, (int)MathF.Round(10f * _scale));
-            int headerH = Math.Max(26, (int)MathF.Round(30f * _scale));
-            DrawCentered(sprite, font, "BASE STATS",
-                new Rectangle(_statsBoxRect.X, _statsBoxRect.Y + 6, _statsBoxRect.Width, headerH),
-                new Color(255, 218, 120), 0.40f * _scale);
-
-            Texture2D? rowTex = CharCreateArt.AttrRow;
-            int rowH = Math.Max(28, (int)MathF.Round(34f * _scale));
-            int gap = Math.Max(5, (int)MathF.Round(8f * _scale));
-            int y = _statsBoxRect.Y + headerH + 12;
-
-            for (int i = 0; i < rows.Count; i++)
-            {
-                Rectangle row = new(_statsBoxRect.X + padX, y, _statsBoxRect.Width - padX * 2, rowH);
-                if (CharCreateArt.IsUsable(rowTex))
-                    sprite.Draw(rowTex!, row, AttrRowSource, Color.White);
-                else
-                    DrawFallbackBox(sprite, pixel, row, new Color(26, 30, 40, 215));
-
-                DrawAligned(sprite, font, rows[i].Label, new Rectangle(row.X + 10, row.Y, row.Width - 20, row.Height),
-                    new Color(215, 200, 165), 0.38f * _scale, right: false);
-                DrawAligned(sprite, font, rows[i].Value.ToString(), new Rectangle(row.X + 10, row.Y, row.Width - 20, row.Height),
-                    Color.White, 0.42f * _scale, right: true);
-
-                y += rowH + gap;
-            }
+            return spiderIndex >= 0 && spiderIndex < _s6Spiders.Length
+                ? _s6Spiders[spiderIndex]
+                : null;
         }
 
-        private void DrawDescription(SpriteBatch sprite, SpriteFont font, CharacterClasses.Info info)
+        private static void DrawPieceAspectFit(SpriteBatch sprite, Texture2D pixel, Texture2D texture,
+            Rectangle destination, Rectangle source, Color? tint = null)
         {
-            int pad = Math.Max(10, (int)MathF.Round(14f * _scale));
-            float scale = 0.38f * _scale;
-            float lineH = Math.Max(16f, font.LineSpacing * scale * 1.15f);
-            float y = _descInnerRect.Y + pad * 0.7f;
-
-            DrawAligned(sprite, font, info.Name,
-                new Rectangle(_descInnerRect.X + pad, (int)y, _descInnerRect.Width - pad * 2, (int)lineH + 4),
-                new Color(255, 222, 125), 0.44f * _scale, right: false);
-            y += lineH + 6f;
-
-            string[] lines = info.Description.Replace("\r", string.Empty).Split('\n');
-            for (int i = 0; i < lines.Length && y + lineH <= _descInnerRect.Bottom - 6; i++)
+            if (texture == null || texture.IsDisposed || source.Width <= 0 || source.Height <= 0)
             {
-                DrawAligned(sprite, font, lines[i],
-                    new Rectangle(_descInnerRect.X + pad, (int)y, _descInnerRect.Width - pad * 2, (int)lineH + 2),
-                    new Color(224, 226, 232), scale, right: false);
-                y += lineH;
+                DrawPiece(sprite, pixel, texture, destination, source, tint);
+                return;
             }
+
+            float sourceAspect = source.Width / (float)source.Height;
+            float destinationAspect = destination.Width / (float)destination.Height;
+            Rectangle fitted = destination;
+
+            if (destinationAspect > sourceAspect)
+            {
+                fitted.Width = Math.Max(1, (int)MathF.Round(destination.Height * sourceAspect));
+                fitted.X = destination.Center.X - fitted.Width / 2;
+            }
+            else if (destinationAspect < sourceAspect)
+            {
+                fitted.Height = Math.Max(1, (int)MathF.Round(destination.Width / sourceAspect));
+                fitted.Y = destination.Center.Y - fitted.Height / 2;
+            }
+
+            DrawPiece(sprite, pixel, texture, fitted, source, tint);
         }
 
-        private void DrawOkCancelButton(SpriteBatch sprite, Texture2D pixel, SpriteFont font, Rectangle rect, string text, bool hover, Color fallbackColor)
+        private static void DrawPiece(SpriteBatch sprite, Texture2D pixel, Texture2D texture,
+            Rectangle destination, Rectangle source, Color? tint = null)
         {
-            Texture2D? tex = CharCreateArt.OkCancel;
-            if (CharCreateArt.IsUsable(tex))
-            {
-                Rectangle src = hover ? OkHoverSource : OkSource;
-                sprite.Draw(tex!, rect, src, Color.White);
-            }
+            if (texture != null && !texture.IsDisposed)
+                sprite.Draw(texture, destination, source, tint ?? Color.White);
             else
             {
-                DrawFallbackBox(sprite, pixel, rect, hover ? Color.Lerp(fallbackColor, Color.White, 0.2f) : fallbackColor);
+                sprite.Draw(pixel, destination, ModernHudTheme.BgDark);
+                sprite.Draw(pixel, new Rectangle(destination.X, destination.Y, destination.Width, 1), ModernHudTheme.BorderInner);
+                sprite.Draw(pixel, new Rectangle(destination.X, destination.Bottom - 1, destination.Width, 1), ModernHudTheme.BorderOuter);
             }
-
-            DrawCentered(sprite, font, text, rect, hover ? new Color(255, 235, 165) : Color.White, 0.44f * _scale);
         }
 
-        private static void DrawFrame(SpriteBatch sprite, Texture2D pixel, Texture2D? texture, Rectangle rect, Rectangle source)
+        private static void DrawCentered(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect,
+            Color color, float scale)
         {
-            if (CharCreateArt.IsUsable(texture))
-                sprite.Draw(texture!, rect, source, Color.White);
-            else
-                DrawFallbackBox(sprite, pixel, rect, new Color(16, 19, 26, 238));
-        }
-
-        private static void DrawFallbackBox(SpriteBatch sprite, Texture2D pixel, Rectangle rect, Color fill)
-        {
-            sprite.Draw(pixel, rect, fill);
-            Color border = new(142, 118, 68, 225);
-            sprite.Draw(pixel, new Rectangle(rect.X, rect.Y, rect.Width, 1), border);
-            sprite.Draw(pixel, new Rectangle(rect.X, rect.Bottom - 1, rect.Width, 1), border);
-            sprite.Draw(pixel, new Rectangle(rect.X, rect.Y, 1, rect.Height), border);
-            sprite.Draw(pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), border);
-        }
-
-        private static void DrawCentered(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect, Color color, float scale)
-        {
-            if (string.IsNullOrEmpty(text))
+            if (font == null || string.IsNullOrEmpty(text))
                 return;
             Vector2 size = font.MeasureString(text) * scale;
-            Vector2 pos = new(rect.X + (rect.Width - size.X) * 0.5f, rect.Y + (rect.Height - size.Y) * 0.5f);
-            sprite.DrawString(font, text, pos + Vector2.One, Color.Black * 0.75f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            sprite.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            Vector2 position = new(rect.X + (rect.Width - size.X) / 2f, rect.Y + (rect.Height - size.Y) / 2f);
+            sprite.DrawString(font, text, position + Vector2.One, Color.Black * 0.65f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            sprite.DrawString(font, text, position, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         }
 
-        private static void DrawAligned(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect, Color color, float scale, bool right)
+        private void DrawClassicDescription(SpriteBatch sprite, SpriteFont font)
         {
-            if (string.IsNullOrEmpty(text))
+            string text = _classDescriptionLabel.Text;
+            if (string.IsNullOrWhiteSpace(text))
                 return;
-            Vector2 size = font.MeasureString(text) * scale;
-            float x = right ? rect.Right - size.X : rect.X;
-            float y = rect.Y + (rect.Height - size.Y) * 0.5f;
-            Vector2 pos = new(x, y);
-            sprite.DrawString(font, text, pos + Vector2.One, Color.Black * 0.65f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-            sprite.DrawString(font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            float scale = 0.36f;
+            float lineHeight = font.LineSpacing * scale * 1.1f;
+            float y = _classicDescriptionTextRect.Y;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (y + lineHeight > _classicDescriptionTextRect.Bottom)
+                    break;
+                DrawString(sprite, font, lines[i],
+                    new Rectangle(_classicDescriptionTextRect.X, (int)y,
+                        _classicDescriptionTextRect.Width, (int)lineHeight),
+                    ModernHudTheme.TextWhite, scale);
+                y += lineHeight;
+            }
+        }
+
+        private static void DrawString(SpriteBatch sprite, SpriteFont font, string text, Rectangle rect,
+            Color color, float scale)
+        {
+            if (font == null || string.IsNullOrEmpty(text))
+                return;
+
+            Vector2 position = new(rect.X, rect.Y + 2);
+            sprite.DrawString(font, text, position + Vector2.One, Color.Black * 0.65f,
+                0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            sprite.DrawString(font, text, position, color, 0f, Vector2.Zero, scale,
+                SpriteEffects.None, 0f);
+        }
+
+        private void DrawCachedBackground()
+        {
+            var device = MuGame.Instance.GraphicsDevice;
+            
+            if (_backgroundSurface == null || _surfaceNeedsRedraw || 
+                _backgroundSurface.Width != ViewSize.X || _backgroundSurface.Height != ViewSize.Y)
+            {
+                Client.Main.Graphics.UiRenderTargetPool.Return(_backgroundSurface);
+                _backgroundSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(device, ViewSize.X, ViewSize.Y);
+                
+                // Render background to surface
+                var oldTargets = device.GetRenderTargets();
+                device.SetRenderTarget(_backgroundSurface);
+                device.Clear(Color.Transparent);
+                
+                using var batch = new SpriteBatch(device);
+                batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend);
+                
+                var pixel = UiDrawHelper.GetPixelTexture(device);
+                var dialogRect = new Rectangle(0, 0, ViewSize.X, ViewSize.Y);
+                
+                // Main panel background with gradient
+                UiDrawHelper.DrawVerticalGradient(batch, dialogRect, Theme.BgMid, Theme.BgDark);
+                
+                // Outer border
+                batch.Draw(pixel, new Rectangle(0, 0, dialogRect.Width, 1), Theme.BorderOuter);
+                batch.Draw(pixel, new Rectangle(0, dialogRect.Height - 1, dialogRect.Width, 1), Theme.BorderOuter);
+                batch.Draw(pixel, new Rectangle(0, 0, 1, dialogRect.Height), Theme.BorderOuter);
+                batch.Draw(pixel, new Rectangle(dialogRect.Width - 1, 0, 1, dialogRect.Height), Theme.BorderOuter);
+                
+                // Header section
+                var headerRect = new Rectangle(0, 0, dialogRect.Width, 50);
+                UiDrawHelper.DrawHorizontalGradient(batch, headerRect, Theme.BgLighter, Theme.BgMid);
+                UiDrawHelper.DrawCornerAccents(batch, headerRect, Theme.Accent, 12, 2);
+                
+                // Header separator
+                batch.Draw(pixel, new Rectangle(0, headerRect.Bottom - 1, headerRect.Width, 1), Theme.BorderInner);
+                batch.Draw(pixel, new Rectangle(0, headerRect.Bottom - 2, headerRect.Width, 1), Theme.Accent * 0.3f);
+                
+                batch.End();
+                
+                device.SetRenderTargets(oldTargets);
+                _surfaceNeedsRedraw = false;
+            }
+            
+            // Draw cached surface
+            using var scope = new SpriteBatchScope(
+                GraphicsManager.Instance.Sprite,
+                SpriteSortMode.Deferred,
+                BlendState.AlphaBlend,
+                SamplerState.LinearClamp,
+                DepthStencilState.None,
+                RasterizerState.CullNone,
+                null,
+                UiScaler.SpriteTransform
+            );
+            
+            GraphicsManager.Instance.Sprite.Draw(
+                _backgroundSurface,
+                new Rectangle(DisplayPosition.X, DisplayPosition.Y, ViewSize.X, ViewSize.Y),
+                Color.White
+            );
+        }
+
+        public override void Dispose()
+        {
+            Client.Main.Graphics.UiRenderTargetPool.Return(_backgroundSurface);
+            _backgroundSurface = null;
+            base.Dispose();
+        }
+
+        protected override void OnScreenSizeChanged()
+        {
+            base.OnScreenSizeChanged();
+            _surfaceNeedsRedraw = true;
         }
     }
 }

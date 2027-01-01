@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic; // Added for Dictionary
 using System.IO;
@@ -10,41 +10,31 @@ using Client.Data.Texture;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Extensions.Logging;
+using Client.Main.Controllers;
 
 namespace Client.Main.Content
 {
     public class TextureLoader
     {
-        public static string NormalizeTextureKey(string path) => (path ?? string.Empty).Replace('\\', '/').TrimStart('/').ToLowerInvariant();
-        public Texture2D GetTexture2DByKey(string key) => GetTexture2D(key);
-        public Task<Texture2D[]> ReloadRemasteredAsync() => Task.FromResult(Array.Empty<Texture2D>());
         public static TextureLoader Instance { get; } = new TextureLoader();
 
         public Func<TextureData, byte[]> CustomDecompressFunction = null;
 
-        private readonly ConcurrentDictionary<string, Lazy<Task<TextureData>>> _textureTasks = new();
         private readonly ConcurrentDictionary<string, ClientTexture> _textures = new();
+        private static readonly Lazy<Dictionary<string, string>> _bundledUiResources = new(() =>
+            typeof(TextureLoader).Assembly.GetManifestResourceNames()
+                .Where(name => name.StartsWith("BundledUi/", StringComparison.Ordinal))
+                .ToDictionary(name => NormalizePathKey(name["BundledUi/".Length..]), name => name));
 
-        // Remastered world textures (Assets/Remaster/<folder>/<name>.webp), used instead of the Data file of the same name.
+        // Remastered world textures (tools/texture_remaster.py, WebP, Assets/Remaster/<folder>/<name>.webp), used
+        // instead of the Data file of the same name.
         private static readonly Lazy<Dictionary<string, string>> _remasterResources = new(() =>
-        {
-            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string name in typeof(TextureLoader).Assembly.GetManifestResourceNames())
-            {
-                string normalizedName = name.Replace('\\', '/');
-                if (!normalizedName.StartsWith("Remaster/", StringComparison.OrdinalIgnoreCase) ||
-                    normalizedName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+            typeof(TextureLoader).Assembly.GetManifestResourceNames()
+                .Where(name => name.StartsWith("Remaster/", StringComparison.Ordinal))
+                .ToDictionary(name => RemasterKey(name["Remaster/".Length..]), name => name));
 
-                string key = RemasterKey(normalizedName["Remaster/".Length..]);
-                if (!string.IsNullOrEmpty(key))
-                    dict[key] = name;
-            }
-            return dict;
-        });
-
+        // "<folder>/<name>" without extension: Data-relative paths ("Object1/x.jpg") and the absolute paths the terrain
+        // uses (".../Data/World1/TileGround01.OZJ") both map to the same key.
         private static string RemasterKey(string path)
         {
             path = path.Replace('\\', '/');
@@ -55,68 +45,30 @@ namespace Client.Main.Content
 
         private static readonly StraightWebPReader _remasterReader = new();
 
+        // Original sizes of the remastered textures (written by tools/texture_remaster.py).
         private static readonly Lazy<Dictionary<string, int[]>> _remasterSizes = new(() =>
         {
-            string resourceName = typeof(TextureLoader).Assembly.GetManifestResourceNames()
-                .FirstOrDefault(n => string.Equals(n.Replace('\\', '/'), "Remaster/sizes.json", StringComparison.OrdinalIgnoreCase));
-            if (resourceName == null)
-                return new Dictionary<string, int[]>();
-
-            using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(resourceName);
+            using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream("Remaster/sizes.json");
             if (stream == null)
                 return new Dictionary<string, int[]>();
-
             var sizes = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int[]>>(stream) ?? new();
             return sizes.ToDictionary(pair => NormalizePathKey(pair.Key), pair => pair.Value);
-        });
-
-        private static readonly Lazy<Dictionary<string, string>> _bundledUiResources = new(() =>
-        {
-            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string name in typeof(TextureLoader).Assembly.GetManifestResourceNames())
-            {
-                string normalizedName = name.Replace('\\', '/');
-                if (!normalizedName.StartsWith("BundledUi/", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                dict[NormalizePathKey(normalizedName["BundledUi/".Length..])] = name;
-            }
-            return dict;
         });
 
         /// <summary>Size a texture is laid out at: the original's for a remastered texture, else its own.</summary>
         public static Point LogicalSize(Texture2D texture) =>
             texture?.Tag is Point size ? size : new Point(texture?.Width ?? 0, texture?.Height ?? 0);
 
-        // Cache: Key -> Resolved Full Path (or empty if not found)
+        // Only cache successful resolutions. A negative result expires with its texture entry.
         private readonly ConcurrentDictionary<string, string> _pathResolutionCache = new();
 
-        // Cache: DXT format -> whether current GraphicsDevice supports native upload
-        private readonly ConcurrentDictionary<TextureSurfaceFormat, bool> _compressedFormatSupport = new();
-
-        private readonly ConcurrentQueue<UploadRequest> _pendingUploads = new();
+        private const long LoadRetryDelayMs = 2000;
+        private const long MissingFileRetryDelayMs = 60000;
         private readonly CancellationTokenSource _cleanupCts = new();
+        private readonly SemaphoreSlim _decodeGate = new(Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
         private readonly TimeSpan _cleanupInterval = TimeSpan.FromSeconds(60);
         private readonly TimeSpan _textureTtl = TimeSpan.FromMinutes(5);
         private GraphicsDevice _graphicsDevice;
-        private int _mainThreadId;
-        private int _uploadsThisFrame;
-
-        /// <summary>
-        /// Maximum number of queued/DXT GPU texture uploads performed per frame on the main thread.
-        /// </summary>
-        public int MaxUploadsPerFrame { get; set; } = 4;
-
-        private readonly struct UploadRequest
-        {
-            public readonly string Path;
-            public readonly ClientTexture ClientTexture;
-
-            public UploadRequest(string path, ClientTexture clientTexture)
-            {
-                Path = path;
-                ClientTexture = clientTexture;
-            }
-        }
 
         private readonly Dictionary<string, BaseReader<TextureData>> _readers = new()
         {
@@ -140,8 +92,6 @@ namespace Client.Main.Content
             LoggerMessage.Define<string>(LogLevel.Debug, new EventId(1002, nameof(_logFailedLoadData)), "Failed to load texture data from: {Path}");
         private static readonly Action<ILogger, string, Exception> _logFileNotFound =
             LoggerMessage.Define<string>(LogLevel.Debug, new EventId(1003, nameof(_logFileNotFound)), "Texture file not found: {Path}");
-        private static readonly Action<ILogger, string, Exception> _logFailedAsset =
-            LoggerMessage.Define<string>(LogLevel.Debug, new EventId(1004, nameof(_logFailedAsset)), "Failed to load asset {Path}");
 
         private TextureLoader()
         {
@@ -150,78 +100,46 @@ namespace Client.Main.Content
 
         public void SetGraphicsDevice(GraphicsDevice graphicsDevice)
         {
-            _mainThreadId = Environment.CurrentManagedThreadId;
-
-            if (!ReferenceEquals(_graphicsDevice, graphicsDevice))
-            {
-                _graphicsDevice = graphicsDevice;
-                _compressedFormatSupport.Clear();
-
-                // Probe compressed texture support upfront on the main thread so background
-                // InternalPrepare calls know whether to decompress DXT off the render thread.
-                if (_graphicsDevice != null && !_graphicsDevice.IsDisposed)
-                {
-                    _ = IsCompressedFormatSupported(TextureSurfaceFormat.Dxt1);
-                    _ = IsCompressedFormatSupported(TextureSurfaceFormat.Dxt3);
-                    _ = IsCompressedFormatSupported(TextureSurfaceFormat.Dxt5);
-                }
-            }
+            _graphicsDevice = graphicsDevice;
+            _logger = MuGame.AppLoggerFactory?.CreateLogger<TextureLoader>();
         }
 
         /// <summary>
-        /// Resets the per-frame GPU texture upload budget and drains queued background-decompressed
-        /// textures on the main thread without stalling the frame.
+        /// Reloads the layers that still need to switch to the requested texture set.
+        /// Callers must rebind the world before disposing the replaced GPU textures.
         /// </summary>
-        public void BeginFrame()
+        public async Task<List<Texture2D>> ReloadRemasteredAsync()
         {
-            _mainThreadId = Environment.CurrentManagedThreadId;
-            Volatile.Write(ref _uploadsThisFrame, 0);
+            bool remastered = Constants.REMASTERED_TEXTURES;
+            var reloads = _textures.ToArray()
+                .Where(pair => (pair.Value.Info == null || pair.Value.Remastered != remastered) &&
+                               _remasterResources.Value.ContainsKey(RemasterKey(pair.Key)))
+                .Select(pair => ReloadTextureAsync(pair.Key, pair.Value, remastered));
+            var replaced = await Task.WhenAll(reloads).ConfigureAwait(false);
+            return replaced.Where(texture => texture != null).ToList();
+        }
 
-            if (_graphicsDevice == null || _graphicsDevice.IsDisposed)
-                return;
+        private async Task<Texture2D> ReloadTextureAsync(string key, ClientTexture current, bool remastered)
+        {
+            // Keep the old entry usable until both decoding and any required GPU upload succeed.
+            var replacement = new ClientTexture();
+            replacement.LoadTask = PrepareBoundedAsync(key, replacement, remastered);
+            if (await replacement.LoadTask.ConfigureAwait(false) == null)
+                return null;
 
-            int limit = Math.Max(1, MaxUploadsPerFrame);
-            int remainingChecks = _pendingUploads.Count;
-            while (_uploadsThisFrame < limit && remainingChecks-- > 0 && _pendingUploads.TryDequeue(out var request))
-            {
-                var clientTexture = request.ClientTexture;
-                if (clientTexture == null)
-                    continue;
+            await MuGame.YieldToNextFrameAsync("TextureLoader.ReloadTexture");
+            if (Constants.REMASTERED_TEXTURES != remastered)
+                return null;
 
-                if (clientTexture.LoadFailed)
-                {
-                    Volatile.Write(ref clientTexture.UploadQueued, 0);
-                    clientTexture.CompleteUpload(null);
-                    continue;
-                }
+            var old = current.Texture;
+            if (old is { IsDisposed: false } && GetOrCreateTexture(key, replacement) == null)
+                return null;
 
-                if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
-                {
-                    Volatile.Write(ref clientTexture.UploadQueued, 0);
-                    clientTexture.CompleteUpload(clientTexture.Texture);
-                    continue;
-                }
+            if (_textures.TryUpdate(key, replacement, current))
+                return old is { IsDisposed: false } ? old : null;
 
-                var info = clientTexture.Info;
-                if (info == null || info.Width <= 0 || info.Height <= 0 || info.Data == null)
-                {
-                    Volatile.Write(ref clientTexture.UploadQueued, 0);
-                    clientTexture.LoadFailed = true;
-                    clientTexture.CompleteUpload(null);
-                    continue;
-                }
-
-                // Wait until background decompression has produced RGBA bytes before consuming upload budget.
-                if (NeedsCpuDecompression(info.Format, info.IsCompressed) && clientTexture.DecompressedData == null)
-                {
-                    Volatile.Write(ref clientTexture.UploadQueued, 0);
-                    ScheduleBackgroundDecompress(request.Path, clientTexture);
-                    continue;
-                }
-
-                Volatile.Write(ref clientTexture.UploadQueued, 0);
-                UploadTextureOnMainThread(request.Path, clientTexture, countAgainstBudget: true);
-            }
+            replacement.Texture?.Dispose();
+            return null;
         }
 
         public Task<TextureData> Prepare(string path)
@@ -230,51 +148,102 @@ namespace Client.Main.Content
                 throw new ArgumentException("Path cannot be null or whitespace.", nameof(path));
 
             string normalizedKey = NormalizePathKey(path);
-            var lazyTextureTask = _textureTasks.GetOrAdd(
-                normalizedKey,
-                key => new Lazy<Task<TextureData>>(() => Task.Run(() => InternalPrepare(path)))); // Pass original path to InternalPrepare
+            while (true)
+            {
+                var entry = _textures.GetOrAdd(normalizedKey, static _ => new ClientTexture());
+                lock (entry)
+                {
+                    if (!_textures.TryGetValue(normalizedKey, out var current) || !ReferenceEquals(entry, current))
+                        continue;
 
-            return lazyTextureTask.Value;
+                    if (entry.LoadTask == null ||
+                        (entry.LoadTask.IsCompleted && entry.Info == null && Environment.TickCount64 >= entry.RetryAfterMs))
+                    {
+                        entry.LastAccessUtc = DateTime.UtcNow;
+                        entry.LoadTask = PrepareBoundedAsync(path, entry, Constants.REMASTERED_TEXTURES);
+                    }
+                    else if (entry.Info != null)
+                    {
+                        // Prepare can run just after resuming from a long pause, before the
+                        // frame-based throttle used by draw lookups would refresh this entry.
+                        entry.LastAccessUtc = DateTime.UtcNow;
+                    }
+                    return entry.LoadTask;
+                }
+            }
+        }
+
+        private async Task<TextureData> PrepareBoundedAsync(string path, ClientTexture entry, bool remastered)
+        {
+            await _decodeGate.WaitAsync(_cleanupCts.Token).ConfigureAwait(false);
+            try
+            {
+                // Readers combine file I/O and CPU decoding. Keep both off the render thread
+                // and bound concurrency to avoid thread-pool, disk and GC spikes on map entry.
+                return await Task.Run(() => InternalPrepare(path, entry, remastered), _cleanupCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _decodeGate.Release();
+            }
         }
 
         public async Task<Texture2D> PrepareAndGetTexture(string path)
         {
             await Prepare(path).ConfigureAwait(false);
-            var immediate = GetTexture2D(path);
-            if (immediate != null)
-                return immediate;
-
-            if (string.IsNullOrWhiteSpace(path))
-                return null;
 
             string normalizedKey = NormalizePathKey(path);
-            if (!_textures.TryGetValue(normalizedKey, out var clientTexture) || clientTexture.LoadFailed)
-                return null;
+            if (MuGame.IsMainThread)
+                return GetTexture2DByKey(normalizedKey);
 
-            if (_graphicsDevice == null || _graphicsDevice.IsDisposed)
-                return null;
-
-            var tcs = clientTexture.GetOrCreateUploadTcs();
-            if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
-                return clientTexture.Texture;
-            if (clientTexture.LoadFailed)
-                return null;
-
-            if (clientTexture.Info != null &&
-                NeedsCpuDecompression(clientTexture.Info.Format, clientTexture.Info.IsCompressed) &&
-                clientTexture.DecompressedData == null)
+            while (_textures.TryGetValue(normalizedKey, out var entry) && entry.Info != null)
             {
-                ScheduleBackgroundDecompress(path, clientTexture);
-            }
-            else
-            {
-                EnqueueUpload(path, clientTexture);
-            }
+                Task upload = null;
+                lock (entry)
+                {
+                    if (entry.Texture is not { IsDisposed: false })
+                    {
+                        if (entry.UploadTask == null || entry.UploadTask.IsCompleted)
+                            entry.UploadTask = CreateTextureOnGraphicsThreadAsync(normalizedKey);
+                        upload = entry.UploadTask;
+                    }
+                }
 
-            return await tcs.Task.ConfigureAwait(false);
+                if (upload != null)
+                    await upload.ConfigureAwait(false);
+
+                // While the continuation was queued, a remaster may have replaced the entry
+                // or an externally disposed texture may have been recreated on this entry.
+                if (_textures.TryGetValue(normalizedKey, out var current) && ReferenceEquals(entry, current))
+                    return entry.Texture is { IsDisposed: false } texture ? texture : null;
+            }
+            return null;
         }
 
-        private async Task<TextureData> InternalPrepare(string path)
+        private Task CreateTextureOnGraphicsThreadAsync(string normalizedKey)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            MuGame.ScheduleOnMainThread(static state =>
+            {
+                var (loader, cacheKey, source) = state;
+                try
+                {
+                    loader.GetTexture2DByKey(cacheKey);
+                    source.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    source.TrySetException(ex);
+                }
+            },
+            (this, normalizedKey, completion),
+            MainThreadDispatcher.WorkPriority.High,
+            "TextureLoader.UploadTexture");
+
+            return completion.Task;
+        }
+
+        private async Task<TextureData> InternalPrepare(string path, ClientTexture entry, bool remastered)
         {
             try
             {
@@ -286,88 +255,75 @@ namespace Client.Main.Content
                 if (string.IsNullOrEmpty(ext) || !_readers.TryGetValue(ext, out var reader))
                 {
                     if (_logger != null && _logger.IsEnabled(LogLevel.Debug)) _logUnsupportedExt(_logger, ext ?? string.Empty, null);
+                    entry.RetryAfterMs = long.MaxValue;
                     return null;
                 }
 
+                string fullPath = FindTexturePath(dataPath, ext);
                 TextureData data;
-                string fullPath = null;
-                bool isRemastered = false;
-                string remasterKey = RemasterKey(path);
-                if (Constants.REMASTERED_TEXTURES &&
-                    _remasterResources.Value.TryGetValue(remasterKey, out string remasterResource))
+                if (remastered &&
+                    _remasterResources.Value.TryGetValue(RemasterKey(path), out string remaster))
                 {
-                    using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(remasterResource);
-                    data = stream != null ? await _remasterReader.Load(stream).ConfigureAwait(false) : null;
-                    if (data != null &&
-                        _remasterSizes.Value.TryGetValue(remasterKey, out int[] logical) &&
-                        logical.Length == 2)
+                    using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(remaster);
+                    data = await _remasterReader.Load(stream).ConfigureAwait(false);
+                    if (data != null && _remasterSizes.Value.TryGetValue(RemasterKey(path), out int[] logical) && logical.Length == 2)
                     {
                         data.LogicalWidth = logical[0];
                         data.LogicalHeight = logical[1];
                     }
-                    fullPath = remasterResource;
-                    isRemastered = data != null;
+                    fullPath = remaster;
+                }
+                else if (fullPath != null)
+                {
+                    data = await reader.Load(fullPath).ConfigureAwait(false);
                 }
                 else
                 {
-                    fullPath = FindTexturePath(dataPath, ext);
-                    if (fullPath != null)
+                    // Client-bundled assets (Client.Main/Assets): exact file name first, then the MU format variant.
+                    string resourcePath = Path.ChangeExtension(path, reader.GetType().Name.Replace("Reader", ""));
+                    if (!_bundledUiResources.Value.TryGetValue(NormalizePathKey(path), out string resourceName) &&
+                        !_bundledUiResources.Value.TryGetValue(NormalizePathKey(resourcePath), out resourceName))
                     {
-                        data = await reader.Load(fullPath).ConfigureAwait(false);
+                        entry.RetryAfterMs = Environment.TickCount64 + MissingFileRetryDelayMs;
+                        return null;
                     }
-                    else
-                    {
-                        string resourcePath = Path.ChangeExtension(path, reader.GetType().Name.Replace("Reader", ""));
-                        if (!_bundledUiResources.Value.TryGetValue(NormalizePathKey(path), out string resourceName) &&
-                            !_bundledUiResources.Value.TryGetValue(NormalizePathKey(resourcePath), out resourceName))
-                        {
-                            return null;
-                        }
 
-                        using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(resourceName);
-                        data = stream != null ? await reader.Load(stream).ConfigureAwait(false) : null;
-                        fullPath = resourceName;
-                    }
+                    using var stream = typeof(TextureLoader).Assembly.GetManifestResourceStream(resourceName);
+                    data = await reader.Load(stream).ConfigureAwait(false);
                 }
-
-                if (data == null)
+                if (data == null || data.Width <= 0 || data.Height <= 0 || data.Data is not { Length: > 0 } ||
+                    (!data.IsCompressed && (data.Components is not (3 or 4) ||
+                                            data.Data.Length < checked(data.Width * data.Height * data.Components))))
                 {
                     if (_logger != null && _logger.IsEnabled(LogLevel.Debug)) _logFailedLoadData(_logger, fullPath, null);
+                    entry.RetryAfterMs = Environment.TickCount64 + LoadRetryDelayMs;
                     return null;
                 }
 
+                // Android needs RGBA uploads for DXT assets. Decode while still on the
+                // bounded loader worker, before publishing the data to the render thread.
+                byte[] preparedRgba = null;
+                if (data.IsCompressed && CustomDecompressFunction is { } decompress)
+                {
+                    preparedRgba = decompress(data);
+                    if (preparedRgba == null || preparedRgba.Length != checked(data.Width * data.Height * 4))
+                        throw new InvalidDataException($"Invalid decompressed texture: {path}");
+                }
+
                 BleedTransparentColor(data, path);
-                PrepareMipData(data, path, isRemastered);
+                PrepareMipData(data, path);
 
-                var clientTexture = new ClientTexture
-                {
-                    Info = data,
-                    Script = ParseScript(path),
-                    LastAccessUtc = DateTime.UtcNow
-                };
-
-                if (data.IsCompressed && ShouldPreDecompressOnBackground(data.Format))
-                {
-                    if (Interlocked.CompareExchange(ref clientTexture.DecompressState, 1, 0) == 0)
-                    {
-                        TryDecompressOnBackgroundThread(path, clientTexture);
-                    }
-                }
-
-                _textures.TryAdd(NormalizePathKey(path), clientTexture);
-
-                // Proactively queue pre-decompressed textures so BeginFrame uploads them smoothly
-                // on the main thread within MaxUploadsPerFrame before draw calls request them.
-                if (clientTexture.DecompressedData != null && !clientTexture.LoadFailed)
-                {
-                    EnqueueUpload(path, clientTexture);
-                }
-
-                return clientTexture.Info;
+                entry.PreparedRgba = preparedRgba;
+                entry.Script = ParseScript(path);
+                entry.Remastered = remastered;
+                entry.LastAccessUtc = DateTime.UtcNow;
+                entry.Info = data; // Publish only after all upload data is ready.
+                return data;
             }
             catch (Exception ex)
             {
-                if (_logger != null && _logger.IsEnabled(LogLevel.Debug)) _logFailedAsset(_logger, path ?? string.Empty, ex);
+                entry.RetryAfterMs = Environment.TickCount64 + LoadRetryDelayMs;
+                _logger?.LogWarning(ex, "Failed to decode texture {Path}", path);
                 return null;
             }
         }
@@ -415,7 +371,11 @@ namespace Client.Main.Content
 
             // Check cache
             if (_pathResolutionCache.TryGetValue(cacheKey, out var cachedPath))
-                return string.IsNullOrEmpty(cachedPath) ? null : cachedPath;
+            {
+                if (File.Exists(cachedPath))
+                    return cachedPath;
+                _pathResolutionCache.TryRemove(new KeyValuePair<string, string>(cacheKey, cachedPath));
+            }
 
             // Fast path: Check if file exists exactly as requested
             if (File.Exists(fullPath))
@@ -427,8 +387,8 @@ namespace Client.Main.Content
             // Slow path: Resolve path components
             string resolvedPath = RecursiveResolvePath(fullPath);
 
-            // Update cache (store empty string for failure to avoid repeated failed lookups)
-            _pathResolutionCache.TryAdd(cacheKey, resolvedPath ?? string.Empty);
+            if (resolvedPath != null)
+                _pathResolutionCache.TryAdd(cacheKey, resolvedPath);
 
             return resolvedPath;
         }
@@ -526,325 +486,144 @@ namespace Client.Main.Content
             string.IsNullOrWhiteSpace(path) ? null :
             _textures.TryGetValue(NormalizePathKey(path), out var value) ? TouchAndReturn(value).Script : null;
 
+        /// <summary><see cref="Get"/> for an already normalized key, without allocating.</summary>
+        public TextureData GetByKey(string normalizedKey) =>
+            string.IsNullOrEmpty(normalizedKey) ? null :
+            _textures.TryGetValue(normalizedKey, out var value) ? TouchAndReturn(value).Info : null;
+
+        /// <summary><see cref="GetScript"/> for an already normalized key, without allocating.</summary>
+        public TextureScript GetScriptByKey(string normalizedKey) =>
+            string.IsNullOrEmpty(normalizedKey) ? null :
+            _textures.TryGetValue(normalizedKey, out var value) ? TouchAndReturn(value).Script : null;
+
         public Texture2D GetTexture2D(string path)
         {
             if (string.IsNullOrWhiteSpace(path))
                 return null;
 
-            string normalizedKey = NormalizePathKey(path);
+            return GetTexture2DByKey(NormalizePathKey(path));
+        }
+
+        /// <summary>Normalized key accepted by <see cref="GetTexture2DByKey"/>; callers can cache it.</summary>
+        public static string NormalizeTextureKey(string path) => NormalizePathKey(path);
+
+        /// <summary><see cref="GetTexture2D"/> for an already normalized key, without allocating.</summary>
+        public Texture2D GetTexture2DByKey(string normalizedKey)
+        {
+            if (string.IsNullOrEmpty(normalizedKey))
+                return null;
 
             if (!_textures.TryGetValue(normalizedKey, out ClientTexture clientTexture))
                 return null;
 
             Touch(clientTexture);
-
-            if (clientTexture.LoadFailed)
-                return null;
-
-            if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
-                return clientTexture.Texture;
-
-            if (_graphicsDevice == null || _graphicsDevice.IsDisposed)
-                return null;
-
-            var textureInfo = clientTexture.Info;
-            if (textureInfo == null || textureInfo.Width <= 0 || textureInfo.Height <= 0 || textureInfo.Data == null)
-            {
-                clientTexture.LoadFailed = true;
-                clientTexture.CompleteUpload(null);
-                return null;
-            }
-
-            bool isMainThread = _mainThreadId == 0 || Environment.CurrentManagedThreadId == _mainThreadId;
-
-            if (textureInfo.IsCompressed)
-            {
-                bool needsCpuDecompress = NeedsCpuDecompression(textureInfo.Format, isCompressed: true);
-                if (!needsCpuDecompress && !_compressedFormatSupport.ContainsKey(textureInfo.Format))
-                {
-                    if (!isMainThread)
-                    {
-                        EnqueueUpload(path, clientTexture);
-                        return null;
-                    }
-
-                    needsCpuDecompress = !IsCompressedFormatSupported(textureInfo.Format);
-                }
-
-                if (needsCpuDecompress && clientTexture.DecompressedData == null)
-                {
-                    ScheduleBackgroundDecompress(path, clientTexture);
-                    return null;
-                }
-
-                if (!isMainThread || Volatile.Read(ref _uploadsThisFrame) >= Math.Max(1, MaxUploadsPerFrame))
-                {
-                    EnqueueUpload(path, clientTexture);
-                    return null;
-                }
-
-                return UploadTextureOnMainThread(path, clientTexture, countAgainstBudget: true);
-            }
-
-            if (!isMainThread)
-            {
-                EnqueueUpload(path, clientTexture);
-                return null;
-            }
-
-            return UploadTextureOnMainThread(path, clientTexture, countAgainstBudget: false);
+            return GetOrCreateTexture(normalizedKey, clientTexture);
         }
 
-        private Texture2D UploadTextureOnMainThread(string path, ClientTexture clientTexture, bool countAgainstBudget)
+        private Texture2D GetOrCreateTexture(string normalizedKey, ClientTexture clientTexture)
         {
             if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
-            {
-                clientTexture.CompleteUpload(clientTexture.Texture);
                 return clientTexture.Texture;
-            }
 
             var textureInfo = clientTexture.Info;
             if (textureInfo == null || textureInfo.Width <= 0 || textureInfo.Height <= 0 || textureInfo.Data == null)
-            {
-                clientTexture.LoadFailed = true;
-                clientTexture.CompleteUpload(null);
                 return null;
-            }
 
-            Texture2D texture = null;
-            try
+            // Prevent duplicate GPU uploads when several async loads complete at the same time.
+            // The caller is still responsible for invoking this method on the graphics thread.
+            lock (clientTexture)
             {
-                if (textureInfo.IsCompressed)
+                if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
+                    return clientTexture.Texture;
+
+                Texture2D texture = null;
+                try
                 {
-                    if (clientTexture.DecompressedData != null)
+                    // Generated mip data normally arrives from the background decode path.
+                    // Rebuild it here only if a previously uploaded GPU texture was externally
+                    // disposed and needs to be recreated.
+                    PrepareMipData(textureInfo, normalizedKey);
+
+                    bool isCompressed = textureInfo.IsCompressed;
+
+                    if (CustomDecompressFunction != null && isCompressed)
                     {
-                        byte[] decompressedData = clientTexture.DecompressedData;
-                        texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, SurfaceFormat.Color);
-                        texture.SetData(decompressedData);
-                        clientTexture.DecompressedData = null;
+                        // Custom decompressors return a single RGBA base level. Keep this path
+                        // compatible with existing integrations instead of guessing their format.
+                        // Normal loads arrive decoded. The fallback handles a disposed GPU
+                        // resource being recreated from the retained compressed source.
+                        byte[] data = clientTexture.PreparedRgba ?? CustomDecompressFunction(textureInfo);
+                        texture = new Texture2D(
+                            _graphicsDevice,
+                            textureInfo.Width,
+                            textureInfo.Height,
+                            false,
+                            SurfaceFormat.Color);
+                        texture.SetData(data);
                     }
-                    else if (NeedsCpuDecompression(textureInfo.Format, isCompressed: true))
+                    else if (isCompressed)
                     {
-                        ScheduleBackgroundDecompress(path, clientTexture);
-                        return null;
+                        texture = CreateCompressedTexture(textureInfo);
                     }
                     else
                     {
-                        try
-                        {
-                            texture = new Texture2D(_graphicsDevice, textureInfo.Width, textureInfo.Height, false, textureInfo.Format.ToXNA());
-                            texture.SetData(textureInfo.Data);
-                        }
-                        catch (Exception ex) when (IsFormatNotSupportedException(ex) ||
-                                                   (ex is ArgumentException && ((textureInfo.Width & 3) != 0 || (textureInfo.Height & 3) != 0)))
-                        {
-                            texture?.Dispose();
-                            texture = null;
-
-                            if (IsFormatNotSupportedException(ex) &&
-                                ex.Message != null &&
-                                ex.Message.Contains("SurfaceFormat", StringComparison.OrdinalIgnoreCase))
-                            {
-                                _compressedFormatSupport[textureInfo.Format] = false;
-                            }
-
-                            _logger?.LogWarning(
-                                "GPU failed to upload {Format} texture for {Path} ({Message}); scheduling background CPU decompression.",
-                                textureInfo.Format, path, ex.Message);
-                            MuGame.DiagnosticLog?.Invoke(
-                                $"[TextureLoader] GPU upload failed for {textureInfo.Format} ({path}): {ex.Message}; scheduling background CPU decompression.");
-
-                            ScheduleBackgroundDecompress(path, clientTexture);
+                        texture = CreateColorTexture(textureInfo, normalizedKey);
+                        if (texture == null)
                             return null;
-                        }
                     }
-                }
-                else
-                {
-                    texture = CreateColorTexture(textureInfo, path);
-                    if (texture == null)
+
+                    if (textureInfo.LogicalWidth > 0 && textureInfo.LogicalHeight > 0)
+                        texture.Tag = new Point(textureInfo.LogicalWidth, textureInfo.LogicalHeight);
+                    clientTexture.PreparedRgba = null;
+
+                    // Runtime-generated mip levels are only staging data. The GPU owns the full
+                    // chain now, so release the extra CPU memory while retaining the base asset.
+                    if (textureInfo.MipDataGenerated)
                     {
-                        clientTexture.LoadFailed = true;
-                        clientTexture.CompleteUpload(null);
-                        return null;
+                        textureInfo.MipData = Array.Empty<byte[]>();
+                        textureInfo.MipDataGenerated = false;
                     }
-                }
 
-                if (textureInfo.LogicalWidth > 0 && textureInfo.LogicalHeight > 0)
-                    texture.Tag = new Point(textureInfo.LogicalWidth, textureInfo.LogicalHeight);
-
-                if (textureInfo.MipDataGenerated)
-                {
-                    textureInfo.MipData = Array.Empty<byte[]>();
-                    textureInfo.MipDataGenerated = false;
-                }
-
-                if (countAgainstBudget)
-                    Interlocked.Increment(ref _uploadsThisFrame);
-
-                clientTexture.Texture = texture;
-                clientTexture.CompleteUpload(texture);
-                return texture;
-            }
-            catch (Exception ex)
-            {
-                texture?.Dispose();
-                clientTexture.DecompressedData = null;
-                clientTexture.LoadFailed = true;
-                clientTexture.CompleteUpload(null);
-                _logger?.LogError(ex, "Failed creating Texture2D for {Path}", path);
-                return null;
-            }
-        }
-
-        private bool ShouldPreDecompressOnBackground(TextureSurfaceFormat format)
-        {
-            if (CustomDecompressFunction != null)
-                return true;
-
-            return _compressedFormatSupport.TryGetValue(format, out bool supported) && !supported;
-        }
-
-        private bool NeedsCpuDecompression(TextureSurfaceFormat format, bool isCompressed)
-        {
-            if (!isCompressed)
-                return false;
-
-            if (CustomDecompressFunction != null)
-                return true;
-
-            return _compressedFormatSupport.TryGetValue(format, out bool supported) && !supported;
-        }
-
-        private void ScheduleBackgroundDecompress(string path, ClientTexture clientTexture)
-        {
-            if (clientTexture == null || clientTexture.LoadFailed || clientTexture.DecompressedData != null)
-                return;
-
-            if (Interlocked.CompareExchange(ref clientTexture.DecompressState, 1, 0) != 0)
-                return;
-
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    TryDecompressOnBackgroundThread(path, clientTexture);
-                    if (clientTexture.DecompressedData != null && !clientTexture.LoadFailed)
-                        EnqueueUpload(path, clientTexture);
-                    else if (clientTexture.LoadFailed)
-                        clientTexture.CompleteUpload(null);
+                    clientTexture.Texture = texture;
+                    return texture;
                 }
                 catch (Exception ex)
                 {
-                    clientTexture.LoadFailed = true;
-                    clientTexture.CompleteUpload(null);
-                    _logger?.LogError(ex, "Background DXT decompression failed for {Path}", path);
+                    texture?.Dispose();
+                    _logger?.LogError(ex, "Failed creating Texture2D for {Path}", normalizedKey);
+                    return null;
                 }
-            });
+            }
         }
 
-        private void TryDecompressOnBackgroundThread(string path, ClientTexture clientTexture)
+        private Texture2D CreateCompressedTexture(TextureData textureInfo)
         {
-            var textureInfo = clientTexture.Info;
-            if (textureInfo == null || textureInfo.Width <= 0 || textureInfo.Height <= 0 || textureInfo.Data == null)
-            {
-                clientTexture.LoadFailed = true;
-                Volatile.Write(ref clientTexture.DecompressState, 2);
-                return;
-            }
+            byte[][] levels = GetUsableMipLevels(textureInfo);
+            bool useMipMaps = HasCompleteMipChain(textureInfo.Width, textureInfo.Height, levels.Length);
+
+            var texture = new Texture2D(
+                _graphicsDevice,
+                textureInfo.Width,
+                textureInfo.Height,
+                useMipMaps,
+                textureInfo.Format.ToXNA());
 
             try
             {
-                byte[] decompressedData = CustomDecompressFunction != null
-                    ? CustomDecompressFunction(textureInfo)
-                    : DecompressDxtToRgba(textureInfo);
-
-                if (decompressedData == null || decompressedData.Length == 0)
+                int uploadLevels = useMipMaps ? levels.Length : 1;
+                for (int level = 0; level < uploadLevels; level++)
                 {
-                    clientTexture.LoadFailed = true;
-                    _logger?.LogError("CPU decompressor returned empty data for {Path} ({Format})", path, textureInfo.Format);
+                    byte[] levelData = levels[level];
+                    texture.SetData(level, null, levelData, 0, levelData.Length);
                 }
-                else
-                {
-                    clientTexture.DecompressedData = decompressedData;
-                }
+
+                return texture;
             }
-            catch (Exception ex)
+            catch
             {
-                clientTexture.LoadFailed = true;
-                _logger?.LogError(ex, "CPU decompression failed for {Path} ({Format})", path, textureInfo.Format);
+                texture.Dispose();
+                throw;
             }
-            finally
-            {
-                Volatile.Write(ref clientTexture.DecompressState, 2);
-            }
-        }
-
-        private void EnqueueUpload(string path, ClientTexture clientTexture)
-        {
-            if (clientTexture == null || clientTexture.LoadFailed)
-                return;
-
-            if (clientTexture.Texture != null && !clientTexture.Texture.IsDisposed)
-                return;
-
-            if (Interlocked.CompareExchange(ref clientTexture.UploadQueued, 1, 0) == 0)
-            {
-                _pendingUploads.Enqueue(new UploadRequest(path, clientTexture));
-            }
-        }
-
-        private bool IsCompressedFormatSupported(TextureSurfaceFormat format)
-        {
-            if (_compressedFormatSupport.TryGetValue(format, out bool supported))
-                return supported;
-
-            supported = ProbeCompressedFormatSupport(format);
-            _compressedFormatSupport[format] = supported;
-            return supported;
-        }
-
-        private bool ProbeCompressedFormatSupport(TextureSurfaceFormat format)
-        {
-            if (format is not (TextureSurfaceFormat.Dxt1 or TextureSurfaceFormat.Dxt3 or TextureSurfaceFormat.Dxt5))
-                return false;
-
-            try
-            {
-                using var probe = new Texture2D(_graphicsDevice, 4, 4, false, format.ToXNA());
-                int blockSize = format == TextureSurfaceFormat.Dxt1 ? 8 : 16;
-                probe.SetData(new byte[blockSize]);
-                return true;
-            }
-            catch (Exception ex) when (IsFormatNotSupportedException(ex))
-            {
-                _logger?.LogWarning(
-                    "GPU does not support {Format} ({Message}); using background CPU decompression to SurfaceFormat.Color.",
-                    format, ex.Message);
-                MuGame.DiagnosticLog?.Invoke(
-                    $"[TextureLoader] GPU does not support {format} ({ex.Message}); using background CPU decompression to SurfaceFormat.Color.");
-                return false;
-            }
-        }
-
-        private static bool IsFormatNotSupportedException(Exception ex) =>
-            ex is NotSupportedException ||
-            (ex.Message != null && ex.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase));
-
-        private static byte[] DecompressDxtToRgba(TextureData textureInfo)
-        {
-            byte[] decompressedData = textureInfo.Format switch
-            {
-                TextureSurfaceFormat.Dxt1 => DxtDecoder.DecompressDXT1(textureInfo.Data, textureInfo.Width, textureInfo.Height),
-                TextureSurfaceFormat.Dxt3 => DxtDecoder.DecompressDXT3(textureInfo.Data, textureInfo.Width, textureInfo.Height),
-                TextureSurfaceFormat.Dxt5 => DxtDecoder.DecompressDXT5(textureInfo.Data, textureInfo.Width, textureInfo.Height),
-                _ => throw new NotSupportedException($"Unsupported compressed texture format for CPU decompression: {textureInfo.Format}")
-            };
-
-            if (decompressedData.Length == 0)
-                throw new InvalidOperationException($"CPU decompression returned empty data for {textureInfo.Format} ({textureInfo.Width}x{textureInfo.Height}).");
-
-            return decompressedData;
         }
 
         private Texture2D CreateColorTexture(TextureData textureInfo, string path)
@@ -852,35 +631,28 @@ namespace Client.Main.Content
             int components = textureInfo.Components;
             if (components != 3 && components != 4)
             {
-                _logger?.LogDebug("Unsupported texture components: {Components} for texture {Path}", components, path);
+                _logger?.LogDebug(
+                    "Unsupported texture components: {Components} for texture {Path}",
+                    components,
+                    path);
                 return null;
             }
 
-            byte[][] levels = textureInfo.MipData is { Length: > 0 } ? textureInfo.MipData : new[] { textureInfo.Data };
-            bool useMipMaps = IsPowerOfTwo(textureInfo.Width) &&
-                              IsPowerOfTwo(textureInfo.Height) &&
-                              HasCompleteMipChain(textureInfo.Width, textureInfo.Height, levels.Length);
+            byte[][] levels = GetUsableMipLevels(textureInfo);
+            bool useMipMaps = HasCompleteMipChain(textureInfo.Width, textureInfo.Height, levels.Length);
+            var texture = new Texture2D(
+                _graphicsDevice,
+                textureInfo.Width,
+                textureInfo.Height,
+                useMipMaps,
+                SurfaceFormat.Color);
 
-            if (useMipMaps)
-            {
-                Texture2D mipTexture = TryUploadColorLevels(textureInfo.Width, textureInfo.Height, components, levels, useMipMaps: true, path);
-                if (mipTexture != null)
-                    return mipTexture;
-            }
+            int levelWidth = textureInfo.Width;
+            int levelHeight = textureInfo.Height;
+            int uploadLevels = useMipMaps ? levels.Length : 1;
 
-            return TryUploadColorLevels(textureInfo.Width, textureInfo.Height, components, levels, useMipMaps: false, path);
-        }
-
-        private Texture2D TryUploadColorLevels(int width, int height, int components, byte[][] levels, bool useMipMaps, string path)
-        {
-            Texture2D texture = null;
             try
             {
-                texture = new Texture2D(_graphicsDevice, width, height, useMipMaps, SurfaceFormat.Color);
-                int levelWidth = width;
-                int levelHeight = height;
-                int uploadLevels = useMipMaps ? levels.Length : 1;
-
                 for (int level = 0; level < uploadLevels; level++)
                 {
                     byte[] levelData = levels[level];
@@ -888,14 +660,26 @@ namespace Client.Main.Content
                     int requiredBytes = checked(pixelCount * components);
                     if (levelData == null || levelData.Length < requiredBytes)
                     {
+                        _logger?.LogDebug(
+                            "Texture mip data is truncated at level {Level}: {ActualBytes}/{RequiredBytes} for {Path}",
+                            level,
+                            levelData?.Length ?? 0,
+                            requiredBytes,
+                            path);
                         texture.Dispose();
                         return null;
                     }
 
                     if (components == 4)
+                    {
+                        // SurfaceFormat.Color is RGBA8. Avoid the old per-pixel Color[] conversion
+                        // and upload the decoded bytes directly.
                         texture.SetData(level, null, levelData, 0, requiredBytes);
+                    }
                     else
+                    {
                         UploadRgbLevel(texture, level, levelData, pixelCount);
+                    }
 
                     levelWidth = Math.Max(1, levelWidth / 2);
                     levelHeight = Math.Max(1, levelHeight / 2);
@@ -903,14 +687,9 @@ namespace Client.Main.Content
 
                 return texture;
             }
-            catch (Exception ex)
+            catch
             {
-                texture?.Dispose();
-                if (useMipMaps)
-                {
-                    _logger?.LogDebug(ex, "Mipmapped upload failed for {Path}; falling back to single mip level.", path);
-                    return null;
-                }
+                texture.Dispose();
                 throw;
             }
         }
@@ -923,9 +702,14 @@ namespace Client.Main.Content
             {
                 for (int i = 0; i < pixelCount; i++)
                 {
-                    int src = i * 3;
-                    pixels[i] = new Color(data[src], data[src + 1], data[src + 2], (byte)255);
+                    int dataIndex = i * 3;
+                    pixels[i] = new Color(
+                        data[dataIndex],
+                        data[dataIndex + 1],
+                        data[dataIndex + 2],
+                        byte.MaxValue);
                 }
+
                 texture.SetData(level, null, pixels, 0, pixelCount);
             }
             finally
@@ -934,38 +718,29 @@ namespace Client.Main.Content
             }
         }
 
-        private static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
-
-        private static bool HasCompleteMipChain(int width, int height, int mipCount) =>
-            mipCount > 1 && mipCount == GetExpectedMipCount(width, height);
-
-        private static int GetExpectedMipCount(int width, int height)
+        private static byte[][] GetUsableMipLevels(TextureData textureInfo)
         {
-            int count = 1;
-            while (width > 1 || height > 1)
-            {
-                width = Math.Max(1, width / 2);
-                height = Math.Max(1, height / 2);
-                count++;
-            }
-            return count;
+            if (textureInfo.MipData != null && textureInfo.MipData.Length > 0)
+                return textureInfo.MipData;
+
+            return new[] { textureInfo.Data };
         }
 
-        private static bool ContainsPathSegment(string normalizedPath, string segment) =>
-            normalizedPath.StartsWith(segment + "/", StringComparison.Ordinal) ||
-            normalizedPath.Contains("/" + segment + "/", StringComparison.Ordinal);
-
+        /// <summary>
+        /// Alpha bleeding for cut-out textures (ropes, leaves, fences): transparent pixels keep whatever colour the
+        /// artist left in them - often white or black - and texture filtering mixes it into the visible edge, which
+        /// shows as a light or dark outline. Their colour is replaced, ring by ring from the visible edge, with the
+        /// average of the visible neighbours; alpha is unchanged, so the shape is the same.
+        /// </summary>
         private static void BleedTransparentColor(TextureData textureInfo, string path)
         {
             if (textureInfo == null || textureInfo.IsCompressed || textureInfo.Components != 4 ||
                 textureInfo.Data == null || textureInfo.Width < 2 || textureInfo.Height < 2)
-            {
                 return;
-            }
 
             string normalized = NormalizePathKey(path);
             if (string.IsNullOrEmpty(normalized) || ContainsPathSegment(normalized, "interface"))
-                return;
+                return;   // UI art is drawn unfiltered or already premultiplied
 
             byte[] px = textureInfo.Data;
             int w = textureInfo.Width, h = textureInfo.Height, count = w * h;
@@ -985,8 +760,8 @@ namespace Client.Main.Content
             if (unknown == 0 || unknown == count)
                 return;
 
-            var frontier = new List<int>();
-            var colors = new List<int>();
+            var frontier = new System.Collections.Generic.List<int>();
+            var colors = new System.Collections.Generic.List<int>();
             for (int ring = 0; ring < 16 && unknown > 0; ring++)
             {
                 frontier.Clear();
@@ -1013,10 +788,7 @@ namespace Client.Main.Content
                                 int j = ny * w + nx;
                                 if (!known[j])
                                     continue;
-                                r += px[j * 4];
-                                g += px[j * 4 + 1];
-                                b += px[j * 4 + 2];
-                                n++;
+                                r += px[j * 4]; g += px[j * 4 + 1]; b += px[j * 4 + 2]; n++;
                             }
                         }
 
@@ -1042,11 +814,27 @@ namespace Client.Main.Content
             }
         }
 
-        private static void PrepareMipData(TextureData textureInfo, string path, bool isRemastered)
+        private static bool HasCompleteMipChain(int width, int height, int mipCount)
+            => mipCount > 1 && mipCount == GetExpectedMipCount(width, height);
+
+        private static int GetExpectedMipCount(int width, int height)
+        {
+            int count = 1;
+            while (width > 1 || height > 1)
+            {
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                count++;
+            }
+
+            return count;
+        }
+
+        private static void PrepareMipData(TextureData textureInfo, string path)
         {
             if (textureInfo == null || textureInfo.IsCompressed ||
                 textureInfo.MipData is { Length: > 0 } ||
-                !ShouldGenerateMipMaps(path, textureInfo, isRemastered))
+                !ShouldGenerateMipMaps(path, textureInfo))
             {
                 return;
             }
@@ -1059,27 +847,30 @@ namespace Client.Main.Content
             textureInfo.MipDataGenerated = textureInfo.MipData.Length > 1;
         }
 
-        private static bool ShouldGenerateMipMaps(string path, TextureData textureInfo, bool isRemastered)
+        private static bool ShouldGenerateMipMaps(string path, TextureData textureInfo)
         {
             if (textureInfo == null || textureInfo.IsCompressed ||
-                (textureInfo.Width <= 1 && textureInfo.Height <= 1) ||
+                textureInfo.Width <= 1 && textureInfo.Height <= 1 ||
                 textureInfo.Components is not (3 or 4) ||
                 textureInfo.Data == null)
             {
                 return false;
             }
 
-            // Restrict runtime mip chains to power-of-two textures for full OpenGL ES / Metal safety.
-            if (!IsPowerOfTwo(textureInfo.Width) || !IsPowerOfTwo(textureInfo.Height))
-                return false;
-
-            if (!Constants.HIGH_QUALITY_TEXTURES && !isRemastered)
-                return false;
-
             string normalized = NormalizePathKey(path);
             if (string.IsNullOrEmpty(normalized))
                 return false;
 
+            // Ornate UI art is painted at high resolution and drawn scaled down (icons 96px -> ~40px),
+            // so it needs mips regardless of the texture quality setting to avoid jagged edges.
+            if (normalized.StartsWith("interface/ornate/", StringComparison.Ordinal))
+                return true;
+
+            if (!Constants.HIGH_QUALITY_TEXTURES)
+                return false;
+
+            // UI is rendered in screen space and does not benefit from a mip chain. Excluding
+            // it avoids extra CPU memory while keeping world, model and terrain textures filtered.
             return !ContainsPathSegment(normalized, "interface") &&
                    !ContainsPathSegment(normalized, "ui") &&
                    !ContainsPathSegment(normalized, "font") &&
@@ -1087,7 +878,19 @@ namespace Client.Main.Content
                    !ContainsPathSegment(normalized, "cursor");
         }
 
-        private static byte[][] GenerateMipChain(byte[] baseData, int width, int height, int components)
+        private static bool ContainsPathSegment(string normalizedPath, string segment)
+        {
+            if (normalizedPath.StartsWith(segment + "/", StringComparison.Ordinal))
+                return true;
+
+            return normalizedPath.Contains("/" + segment + "/", StringComparison.Ordinal);
+        }
+
+        private static byte[][] GenerateMipChain(
+            byte[] baseData,
+            int width,
+            int height,
+            int components)
         {
             int baseBytes = checked(width * height * components);
             if (baseData == null || baseData.Length < baseBytes)
@@ -1107,7 +910,14 @@ namespace Client.Main.Content
                 int targetHeight = Math.Max(1, sourceHeight / 2);
                 byte[] target = new byte[checked(targetWidth * targetHeight * components)];
 
-                DownsampleMip(source, sourceWidth, sourceHeight, target, targetWidth, targetHeight, components);
+                DownsampleMip(
+                    source,
+                    sourceWidth,
+                    sourceHeight,
+                    target,
+                    targetWidth,
+                    targetHeight,
+                    components);
 
                 levels[level] = target;
                 source = target;
@@ -1163,6 +973,8 @@ namespace Client.Main.Content
                     target[dst + 3] = (byte)((alphaSum + 2) / 4);
                     if (alphaSum == 0)
                     {
+                        // Fully transparent: keep the (bled) colour instead of black, so a filtered edge at this
+                        // level fades into the surface colour and not into a dark outline.
                         for (int channel = 0; channel < 3; channel++)
                         {
                             int sum = source[i00 + channel] + source[i10 + channel] +
@@ -1190,12 +1002,20 @@ namespace Client.Main.Content
             return texture;
         }
 
-        private void Touch(ClientTexture texture)
+        private static void Touch(ClientTexture texture)
         {
-            if (texture != null)
-            {
+            if (texture?.Info == null)
+                return;
+
+            // Texture lookups happen in draw paths. A system-clock query for every mesh or UI
+            // element is unnecessary; refresh the TTL timestamp at most once per second at 60 FPS.
+            int frame = MuGame.FrameIndex;
+            int previousFrame = Volatile.Read(ref texture.LastAccessFrame);
+            if (frame >= previousFrame && frame - previousFrame < 60)
+                return;
+
+            if (Interlocked.CompareExchange(ref texture.LastAccessFrame, frame, previousFrame) == previousFrame)
                 texture.LastAccessUtc = DateTime.UtcNow;
-            }
         }
 
         private async Task CleanupLoopAsync(CancellationToken token)
@@ -1218,47 +1038,35 @@ namespace Client.Main.Content
             }
         }
 
+        private static bool IsStale(ClientTexture entry, DateTime cutoff) =>
+            entry.LoadTask is { IsCompleted: true } &&
+            entry.UploadTask is not { IsCompleted: false } &&
+            entry.LastAccessUtc <= cutoff &&
+            entry.Texture is not { IsDisposed: false };
+
         private void CleanupStaleTextures()
         {
             var cutoff = DateTime.UtcNow - _textureTtl;
-            var staleKeys = _textures
-                .Where(kvp =>
-                    kvp.Value != null &&
-                    kvp.Value.LastAccessUtc <= cutoff &&
-                    (kvp.Value.Texture == null || kvp.Value.Texture.IsDisposed))
-                .Select(kvp => kvp.Key)
-                .ToArray();
+            var stale = _textures.Where(pair => IsStale(pair.Value, cutoff)).ToArray();
 
-            if (staleKeys.Length == 0)
-            {
+            if (stale.Length == 0)
                 return;
-            }
 
-            // Dispose GPU resources on the main thread
-            Client.Main.MuGame.ScheduleOnMainThread(() =>
+            // A higher-priority upload or reload can run before this callback. Never retire
+            // an active GPU resource, and only remove the exact entry we inspected.
+            MuGame.ScheduleOnMainThread(() =>
             {
-                foreach (var key in staleKeys)
+                foreach (var pair in stale)
                 {
-                    if (_textures.TryRemove(key, out var removed))
+                    lock (pair.Value)
                     {
-                        try
-                        {
-                            removed.DecompressedData = null;
-                            if (removed.Texture != null && !removed.Texture.IsDisposed)
-                                removed.Texture.Dispose();
-                            removed.Texture = null;
-                            removed.CompleteUpload(null);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger?.LogDebug(ex, "Failed disposing texture {Path} during cleanup.", key);
-                        }
-
-                        _textureTasks.TryRemove(key, out _);
-                        _pathResolutionCache.TryRemove(key, out _); // Clean cache too
+                        if (IsStale(pair.Value, cutoff))
+                            _textures.TryRemove(pair);
                     }
                 }
-            });
+            },
+            MainThreadDispatcher.WorkPriority.Low,
+            "TextureLoader.CleanupStaleTextures");
         }
     }
 }

@@ -1,20 +1,22 @@
 using Client.Main.Content;
-using Microsoft.Xna.Framework;
 using Client.Main.Objects.Effects;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
 
 namespace Client.Main.Objects.Monsters
 {
     [NpcInfo(362, "Maya Hand Left")]
-    public class MayaHandLeft : MonsterObject
+    public class MayaHandLeft : MayaHand
     {
+        private GlowingEyesEffect _eyeGlow;
+
+        protected override Vector3 AttackTint => new(0.25f, 0.55f, 1f);
+
         public MayaHandLeft()
         {
-            Children.Add(new GlowingEyesEffect { LeftEyeBone = 11, RightEyeBone = 5, GlowColor = new Color(30, 100, 255) });
+            Scale = 2.28f;
+            // Primary eyes: bones 5,11 (original MoveEye also has 17,29,23 — secondary magical nodes)
+            _eyeGlow = new GlowingEyesEffect { LeftEyeBone = 11, RightEyeBone = 5, GlowColor = new Color(30, 100, 255) };
+            Children.Add(_eyeGlow);
         }
 
         public override async Task Load()

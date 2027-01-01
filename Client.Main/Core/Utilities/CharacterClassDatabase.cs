@@ -48,34 +48,6 @@ namespace Client.Main.Core.Utilities
             return ClassNames.TryGetValue(classNumber, out var name) ? name : classNumber.ToString();
         }
 
-        public static string GetBaseClassName(CharacterClassNumber classNumber) => classNumber switch
-        {
-            CharacterClassNumber.DarkWizard or CharacterClassNumber.SoulMaster or CharacterClassNumber.GrandMaster => "Dark Wizard",
-            CharacterClassNumber.DarkKnight or CharacterClassNumber.BladeKnight or CharacterClassNumber.BladeMaster => "Dark Knight",
-            CharacterClassNumber.FairyElf or CharacterClassNumber.MuseElf or CharacterClassNumber.HighElf => "Fairy Elf",
-            CharacterClassNumber.MagicGladiator or CharacterClassNumber.DuelMaster => "Magic Gladiator",
-            CharacterClassNumber.DarkLord or CharacterClassNumber.LordEmperor => "Dark Lord",
-            CharacterClassNumber.Summoner or CharacterClassNumber.BloodySummoner or CharacterClassNumber.DimensionMaster => "Summoner",
-            CharacterClassNumber.RageFighter or CharacterClassNumber.FistMaster => "Rage Fighter",
-            _ => GetClassName(classNumber)
-        };
-
-        public static bool IsClassAllowed(IReadOnlyCollection<string> allowedClasses, CharacterClassNumber classNumber)
-        {
-            if (allowedClasses == null || allowedClasses.Count == 0)
-                return true;
-
-            string exact = GetClassName(classNumber);
-            string baseName = GetBaseClassName(classNumber);
-            foreach (var entry in allowedClasses)
-            {
-                if (string.Equals(entry, exact, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(entry, baseName, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-
         /// <summary>
         /// Tries to parse the character class number from the appearance data.
         /// Based on the 18-byte appearance format from Appearance.md:

@@ -1,6 +1,5 @@
-using System;
-using Client.Main.Controllers;
 using Client.Main.Controls;
+using Client.Main.Controllers;
 using Client.Main.Models;
 using Microsoft.Xna.Framework;
 
@@ -8,6 +7,8 @@ namespace Client.Main.Objects
 {
     public abstract partial class MonsterObject
     {
+        // OpenMU sends 0x18, optionally followed by 0x19 for the same attack and target.
+        // Neither packet carries an attack sequence number. Pair only complementary packets.
         private const double AttackCompanionSeconds = 0.2;
         private const double AttackTicksPerSecond = 25.0;
         protected const ushort IceAttackSkill = 7;
@@ -49,7 +50,7 @@ namespace Client.Main.Objects
             public bool CrossedFrame(double frame) => PreviousFrame < frame && Frame >= frame;
         }
 
-        internal bool ApplyNormalAttack(ushort targetId, double now, Direction? direction = null, WalkerObject target = null)
+        internal bool ApplyNormalAttack(ushort targetId, double now, Direction direction)
         {
             targetId &= 0x7FFF;
             if (_attackSource == AttackSource.TargetedSkill && MatchesAttackCompanion(targetId, now))
@@ -58,7 +59,7 @@ namespace Client.Main.Objects
                 return true;
             }
 
-            return StartBasicAttack(targetId, 0, now, AttackSource.Animation, direction, target);
+            return StartBasicAttack(targetId, 0, now, AttackSource.Animation, direction);
         }
 
         internal bool ApplyTargetedAttack(ushort skillId, ushort targetId, double now, WalkerObject target)
@@ -74,6 +75,7 @@ namespace Client.Main.Objects
                 return true;
             }
 
+            // ReceiveMagic starts the monster's attack for Poison, Flame, Ice, Power Wave and Energy Ball.
             return skillId is 1 or 5 or IceAttackSkill or 11 or EnergyBallAttackSkill or BossAttackSkill &&
                    StartBasicAttack(targetId, skillId, now, AttackSource.TargetedSkill, target: target);
         }
@@ -115,20 +117,15 @@ namespace Client.Main.Objects
             if (direction.HasValue)
             {
                 Direction = direction.Value;
-                SnapFacingAngle(direction.Value.ToAngle());
+                SnapFacingToDirection();
             }
-            else if (target != null && target.Visible)
+            else if (target?.Visible == true)
             {
-                Vector3 toTarget = target.Position - Position;
-                if (toTarget.X * toTarget.X + toTarget.Y * toTarget.Y > 0.001f)
-                {
-                    float yaw = MathF.Atan2(toTarget.Y, toTarget.X) + MathHelper.PiOver2;
-                    SnapFacingAngle(new Vector3(Angle.X, Angle.Y, MathHelper.WrapAngle(yaw)));
-                }
+                FaceTowardsObject(target, immediate: true);
             }
             else if (yawDegrees.HasValue)
             {
-                SnapFacingAngle(new Vector3(Angle.X, Angle.Y, MathHelper.WrapAngle(MathHelper.ToRadians(yawDegrees.Value))));
+                SetFacingYawDegrees(yawDegrees.Value);
             }
 
             LastAttackTargetId = targetId;
@@ -158,7 +155,7 @@ namespace Client.Main.Objects
         }
 
         private bool CanUseAttackAction(MonsterActionType action) =>
-            Model == null || (IsValidAction((int)action) && Model.Actions[(int)action].NumAnimationKeys > 0);
+            Model == null || IsValidAction((int)action) && Model.Actions[(int)action].NumAnimationKeys > 0;
 
         private void UpdateAttackAfterAnimation(GameTime gameTime, bool attackWasPlaying)
         {
@@ -168,8 +165,10 @@ namespace Client.Main.Objects
                 return;
             }
 
+            // The animation controller may have returned to idle on this step. BMD still staged
+            // the last attack pose, so the final step can release markers crossed on that pose.
             bool attackFinished = CurrentAction != (int)_attackAction;
-            double frame = _priorActionIndex == (int)_attackAction ? CurrentAnimationFrame : 0;
+            double frame = _priorActionIndex == (int)_attackAction ? AnimationFramePosition : 0;
             AdvanceAttack(gameTime.TotalGameTime.TotalSeconds, frame, attackFinished);
 
             if (attackFinished)
@@ -185,14 +184,11 @@ namespace Client.Main.Objects
                 return;
             }
 
-            double tick = Math.Max(_attackTick, 1 + (now - _attackStartedAt) * AttackTicksPerSecond);
-            if (attackFinished && _animationController != null &&
-                _animationController.TryGetActionDurationSeconds((ushort)_attackAction, out float duration))
-            {
-                tick = Math.Clamp(tick, _attackTick, Math.Max(_attackTick, 1 + duration * AttackTicksPerSecond));
-            }
+            double tick = System.Math.Max(_attackTick, 1 + (now - _attackStartedAt) * AttackTicksPerSecond);
+            if (attackFinished && _animationController.TryGetActionDurationSeconds((ushort)_attackAction, out float duration))
+                tick = System.Math.Clamp(tick, _attackTick, System.Math.Max(_attackTick, 1 + duration * AttackTicksPerSecond));
 
-            frame = Math.Max(_attackFrame, frame);
+            frame = System.Math.Max(_attackFrame, frame);
             bool skillStarted = _attackSkill != _observedAttackSkill;
             var progress = new AttackProgress(_attackAction, _attackSkill, skillStarted, _attackTick, tick, _attackFrame, frame);
             _observedAttackSkill = _attackSkill;
@@ -201,20 +197,24 @@ namespace Client.Main.Objects
             OnAttackProgress(in progress);
         }
 
-        protected virtual void OnAppearAnimationStart() { }
-
         protected virtual void OnAttackProgress(in AttackProgress progress) { }
 
         internal void PlayAttackSound(string path, Vector3? origin = null)
         {
-            if (World is WalkableWorldControl { Walker: { } listener })
-                SoundController.Instance.PlayBufferWithAttenuation(path, origin ?? Position, listener.Position);
+            if (World is WalkableWorldControl { Walker: { } listener } world)
+                SoundController.Instance.PlayCombatSound(path, world, origin ?? Position, listener.Position);
         }
 
         protected void CancelAttack()
         {
             _attackSource = AttackSource.None;
             _attackPoint = null;
+        }
+
+        protected override void OnWorldChanged(WorldControl newWorld, WorldControl prevWorld)
+        {
+            CancelAttack();
+            base.OnWorldChanged(newWorld, prevWorld);
         }
     }
 }

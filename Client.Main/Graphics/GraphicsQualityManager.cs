@@ -9,7 +9,6 @@ namespace Client.Main.Graphics
     public enum GraphicsQualityPreset
     {
         Auto,
-        VeryLow,
         Low,
         Medium,
         High
@@ -52,17 +51,11 @@ namespace Client.Main.Graphics
 
     public static class GraphicsQualityManager
     {
+        private static bool _enableLowGpuModels;
+
         public static GraphicsQualityPreset UserPreset { get; private set; } = GraphicsQualityPreset.Auto;
         public static GraphicsQualityPreset ActivePreset { get; private set; } = GraphicsQualityPreset.High;
         public static GraphicsAdapterInfo LastAdapterInfo { get; private set; } = new GraphicsAdapterInfo(string.Empty, string.Empty, null, null, false, false, false);
-
-        public static bool ProbeHdrSupport(GraphicsDevice device, out string reason)
-        {
-            // Render targets and backbuffer in GraphicsManager/MuGame currently use 8-bit LDR SurfaceFormat.Color
-            // with no HDR tone-mapping pass or extended dynamic range (EDR) output layer.
-            reason = "Pipeline hiện tại dùng SurfaceFormat.Color (8-bit LDR), chưa hỗ trợ xuất HDR.";
-            return false;
-        }
 
         public static GraphicsQualityPreset ParsePreset(string value)
         {
@@ -77,6 +70,7 @@ namespace Client.Main.Graphics
 
         public static void ApplyFromSettings(GraphicsSettings settings, GraphicsAdapter adapter, ILogger logger)
         {
+            _enableLowGpuModels = settings?.EnableLowGpuModels == true;
             var preset = ParsePreset(settings?.QualityPreset);
             ApplyPreset(preset, adapter, logger);
         }
@@ -86,7 +80,7 @@ namespace Client.Main.Graphics
             UserPreset = preset;
             var resolved = ResolvePreset(preset, adapter);
             ActivePreset = resolved;
-            ApplyProfile(resolved);
+            ApplyProfile(resolved, adapter);
 
             if (logger != null)
             {
@@ -107,7 +101,7 @@ namespace Client.Main.Graphics
             if (preset != GraphicsQualityPreset.Auto)
                 return preset;
 
-            if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
+            if (OperatingSystem.IsAndroid())
                 return GraphicsQualityPreset.Low;
 
             LastAdapterInfo = GetAdapterInfo(adapter);
@@ -122,35 +116,27 @@ namespace Client.Main.Graphics
             return GraphicsQualityPreset.Medium;
         }
 
-        private static void ApplyProfile(GraphicsQualityPreset preset)
+        private static bool CanEnableLowGpuModels(GraphicsAdapter adapter)
+        {
+#if WINDOWS_DX && !NATIVE_BACKEND
+            if (!_enableLowGpuModels || MuGame.Instance?.GraphicsDevice?.GraphicsProfile != GraphicsProfile.HiDef)
+                return false;
+            adapter ??= MuGame.Instance.GraphicsDevice.Adapter;
+            return adapter != null && !GetAdapterInfo(adapter).IsSoftware;
+#else
+            return false;
+#endif
+        }
+
+        private static void ApplyProfile(GraphicsQualityPreset preset, GraphicsAdapter adapter)
         {
             switch (preset)
             {
-                case GraphicsQualityPreset.VeryLow:
-                    Constants.RENDER_SCALE = 0.60f;
-                    Constants.ENABLE_DYNAMIC_LIGHTS = false;
-                    Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = false;
-                    Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
-                    Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
-                    Constants.HIGH_QUALITY_TEXTURES = false;
-                    Constants.DRAW_GRASS = false;
-                    Constants.ENABLE_ITEM_MATERIAL_SHADER = false;
-                    Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
-                    Constants.ENABLE_WEAPON_TRAIL = false;
-                    Constants.ENABLE_WORLD_BLOOM = false;
-                    Constants.ENABLE_MAP_COLOR_GRADE = false;
-                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
-                    Constants.ENABLE_HEIGHT_FOG = false;
-                    Constants.DISTANCE_FOG_ENABLED = false;
-                    Constants.ENABLE_SSAO = false;
-                    Constants.ENABLE_SHADOW_MAPPING = false;
-                    Constants.DYNAMIC_LIGHT_UPDATE_FPS = 15;
-                    break;
-
                 case GraphicsQualityPreset.Low:
                     Constants.RENDER_SCALE = 0.75f;
+                    Constants.MSAA_SAMPLES = 0;
                     Constants.ENABLE_DYNAMIC_LIGHTS = false;
-                    Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = false;
+                    Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = CanEnableLowGpuModels(adapter);
                     Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
                     Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
                     Constants.HIGH_QUALITY_TEXTURES = false;
@@ -159,39 +145,29 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
                     Constants.ENABLE_WEAPON_TRAIL = false;
                     Constants.ENABLE_WORLD_BLOOM = false;
-                    Constants.ENABLE_MAP_COLOR_GRADE = false;
-                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 1;
-                    Constants.ENABLE_HEIGHT_FOG = false;
-                    Constants.DISTANCE_FOG_ENABLED = true;
                     Constants.ENABLE_SSAO = false;
-                    Constants.ENABLE_SHADOW_MAPPING = false;
-                    Constants.DYNAMIC_LIGHT_UPDATE_FPS = 20;
                     break;
 
                 case GraphicsQualityPreset.Medium:
-                    Constants.RENDER_SCALE = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? 0.85f : 1.0f;
+                    Constants.RENDER_SCALE = 0.9f;
+                    Constants.MSAA_SAMPLES = 0;
                     Constants.ENABLE_DYNAMIC_LIGHTS = true;
                     Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = true;
                     Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
-                    Constants.OPTIMIZE_FOR_INTEGRATED_GPU = false;
-                    Constants.HIGH_QUALITY_TEXTURES = true;
+                    Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                    Constants.HIGH_QUALITY_TEXTURES = false;
                     Constants.DRAW_GRASS = false;
                     Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                     Constants.ENABLE_WEAPON_TRAIL = true;
                     Constants.ENABLE_WORLD_BLOOM = true;
-                    Constants.ENABLE_MAP_COLOR_GRADE = true;
-                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) ? 1 : 2;
-                    Constants.ENABLE_HEIGHT_FOG = true;
-                    Constants.DISTANCE_FOG_ENABLED = true;
                     Constants.ENABLE_SSAO = false;
-                    Constants.ENABLE_SHADOW_MAPPING = false;
-                    Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
                     break;
 
                 case GraphicsQualityPreset.High:
                 default:
                     Constants.RENDER_SCALE = 1.0f;
+                    Constants.MSAA_SAMPLES = 4;
                     Constants.ENABLE_DYNAMIC_LIGHTS = true;
                     Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = true;
                     Constants.ENABLE_TERRAIN_GPU_LIGHTING = true;
@@ -202,13 +178,7 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                     Constants.ENABLE_WEAPON_TRAIL = true;
                     Constants.ENABLE_WORLD_BLOOM = true;
-                    Constants.ENABLE_MAP_COLOR_GRADE = true;
-                    Constants.WORLD_BLOOM_BLUR_ITERATIONS = 2;
-                    Constants.ENABLE_HEIGHT_FOG = true;
-                    Constants.DISTANCE_FOG_ENABLED = true;
-                    Constants.ENABLE_SSAO = !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid();
-                    Constants.ENABLE_SHADOW_MAPPING = false;
-                    Constants.DYNAMIC_LIGHT_UPDATE_FPS = 30;
+                    Constants.ENABLE_SSAO = true;
                     break;
             }
 

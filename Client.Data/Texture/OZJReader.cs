@@ -1,4 +1,4 @@
-using SixLabors.ImageSharp;
+﻿using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
 namespace Client.Data.Texture
@@ -10,9 +10,6 @@ namespace Client.Data.Texture
 
         protected override TextureData Read(byte[] buffer)
         {
-            if (buffer == null || buffer.Length <= 24)
-                throw new FileLoadException("Invalid OZJ file size.");
-
             // OZJ repeats the first 24 JPEG bytes. Keep the decoded row order.
             var jpgBuffer = buffer.AsSpan(24);
 

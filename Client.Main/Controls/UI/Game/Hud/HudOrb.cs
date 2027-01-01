@@ -10,8 +10,9 @@ using Microsoft.Xna.Framework.Graphics;
 namespace Client.Main.Controls.UI.Game.Hud
 {
     /// <summary>
-    /// Liquid resource orb for the Modern Ornate HUD (HP/MP), drawn with HudOrb.fx.
-    /// Falls back cleanly to a shaded sphere when the shader or noise texture is still loading.
+    /// Liquid resource orb of the Modern HUD. Drawn by <c>HudOrb.fx</c> (waving surface, swirling liquid, bubbles,
+    /// glass highlight, a pale band for recently lost resource); where the effect or the noise texture is missing, a
+    /// flat sphere is drawn column by column instead.
     /// </summary>
     internal static class HudOrb
     {
@@ -22,32 +23,19 @@ namespace Client.Main.Controls.UI.Game.Hud
 
         public const string NoiseTexture = "Hud/liquid";
 
-        public static void Draw(SpriteBatch sb, Rectangle rect, float fill, float trail, Palette palette, float pulse, float time, float alpha, Matrix? transform = null)
+        /// <param name="fill">Liquid level 0..1.</param>
+        /// <param name="trail">Level of the recently lost amount (>= fill while it drains).</param>
+        /// <param name="pulse">Extra brightness, for the low-resource warning.</param>
+        public static void Draw(SpriteBatch sb, Rectangle rect, float fill, float trail, Palette palette, float pulse, float time, float alpha)
         {
             fill = MathHelper.Clamp(fill, 0f, 1f);
             trail = MathHelper.Clamp(trail, fill, 1f);
 
-            Matrix activeTransform = transform ?? UiScaler.SpriteTransform;
-            float effectiveScale = transform.HasValue
-                ? Math.Max(0.5f, activeTransform.M11)
-                : Math.Max(0.5f, UiScaler.Scale);
-
             Effect? effect = GraphicsManager.Instance.HudOrbEffect;
             Texture2D? noise = OrnateAssets.Get(NoiseTexture);
-            if (effect == null || effect.IsDisposed || noise == null || noise.IsDisposed)
+            if (effect == null || noise == null)
             {
-                if (SpriteBatchScope.BatchIsBegun)
-                {
-                    DrawFallback(sb, rect, fill, trail, palette, pulse, alpha);
-                }
-                else
-                {
-                    using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
-                               transform: activeTransform))
-                    {
-                        DrawFallback(sb, rect, fill, trail, palette, pulse, alpha);
-                    }
-                }
+                DrawFallback(sb, rect, fill, trail, palette, pulse, alpha);
                 return;
             }
 
@@ -55,13 +43,14 @@ namespace Client.Main.Controls.UI.Game.Hud
             effect.Parameters["Trail"]?.SetValue(trail);
             effect.Parameters["Time"]?.SetValue(time);
             effect.Parameters["Pulse"]?.SetValue(pulse);
-            effect.Parameters["EdgeSoftness"]?.SetValue(2.4f / Math.Max(8f, rect.Width * effectiveScale));
+            effect.Parameters["EdgeSoftness"]?.SetValue(2.4f / Math.Max(8f, rect.Width * UiScaler.Scale));
             effect.Parameters["DeepColor"]?.SetValue(palette.Deep);
             effect.Parameters["BrightColor"]?.SetValue(palette.Bright);
             effect.Parameters["TrailColor"]?.SetValue(palette.Trail);
 
+            // One batch per orb: effect parameters are read when the batch flushes.
             using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearWrap,
-                       effect: effect, transform: activeTransform))
+                       effect: effect, transform: UiScaler.SpriteTransform))
             {
                 sb.Draw(noise, rect, Color.White * alpha);
             }
@@ -92,7 +81,7 @@ namespace Client.Main.Controls.UI.Game.Hud
                 if (liquidTop > trailTop)
                     sb.Draw(pixel, new Rectangle(rect.X + x, trailTop, 1, liquidTop - trailTop), new Color(palette.Trail) * (0.5f * alpha));
                 if (bottom > liquidTop)
-                    UiDrawHelper.DrawVerticalGradient(sb, new Rectangle(rect.X + x, liquidTop, 1, bottom - liquidTop), bright * alpha, deep * alpha);
+                    UiDrawHelper.DrawVerticalGradient(sb, new Rectangle(rect.X + x, liquidTop, 1, bottom - liquidTop), bright * alpha, deep * alpha, 8);
             }
         }
     }

@@ -9,8 +9,6 @@ namespace Client.Main.Objects.NPCS
     [NpcInfo(451, "Cherry Blossom Tree")]
     public class CherryBlossomTree : NPCObject
     {
-        public override float VisualScaleMultiplier => 1f;
-
         public override async Task Load()
         {
             Model = await BMDLoader.Instance.Prepare($"NPC/cherryblossom/sakuratree.bmd");

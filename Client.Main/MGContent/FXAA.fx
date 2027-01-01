@@ -5,7 +5,7 @@
 float2 Resolution;
 float4x4 WorldViewProjection;
 
-#if SM4
+#if SM4 || SM6
 // -------------------- DX11 / WindowsDX --------------------
 Texture2D SceneTexture : register(t0);
 SamplerState LinearClamp : register(s0)
@@ -51,6 +51,12 @@ float4 PS_FXAA(VS_OUT IN) : SV_Target
     float lumaMin = min(lumaM, min(min(lumaNW,lumaNE), min(lumaSW,lumaSE)));
     float lumaMax = max(lumaM, max(max(lumaNW,lumaNE), max(lumaSW,lumaSE)));
 
+    // Standard FXAA contrast rejection. Flat pixels stop after the initial five
+    // samples instead of paying for the four directional refinement samples.
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < max(0.0312, lumaMax * 0.125))
+        return float4(rgbM, 1.0);
+
     float2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
     dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
@@ -72,18 +78,26 @@ float4 PS_FXAA(VS_OUT IN) : SV_Target
     return float4(((lumaB < lumaMin) || (lumaB > lumaMax)) ? rgbA : rgbB, 1);
 }
 
+#if SM6
+    #define FXAA_VS_MODEL vs_6_0
+    #define FXAA_PS_MODEL ps_6_0
+#else
+    #define FXAA_VS_MODEL vs_4_0_level_9_1
+    #define FXAA_PS_MODEL ps_4_0_level_9_1
+#endif
+
 technique FXAA
 {
     pass P0
     {
-        VertexShader = compile vs_4_0_level_9_1 VS_Pass();
-        PixelShader  = compile ps_4_0_level_9_1 PS_FXAA();
+        VertexShader = compile FXAA_VS_MODEL VS_Pass();
+        PixelShader  = compile FXAA_PS_MODEL PS_FXAA();
     }
 }
 
 #else
 // -------------------- OpenGL / DesktopGL (XNA-style) --------------------
-sampler2D SceneTexture : register(s0);
+sampler SceneTexture : register(s0);
 
 #define SAMPLE(uv) tex2D(SceneTexture, (uv))
 
@@ -120,6 +134,12 @@ float4 PS_FXAA(VS_OUT IN) : COLOR0
 
     float lumaMin = min(lumaM, min(min(lumaNW,lumaNE), min(lumaSW,lumaSE)));
     float lumaMax = max(lumaM, max(max(lumaNW,lumaNE), max(lumaSW,lumaSE)));
+
+    // Standard FXAA contrast rejection. Flat pixels stop after the initial five
+    // samples instead of paying for the four directional refinement samples.
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < max(0.0312, lumaMax * 0.125))
+        return float4(rgbM, 1.0);
 
     float2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));

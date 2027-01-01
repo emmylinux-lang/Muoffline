@@ -1,139 +1,18 @@
-using System;
+﻿using System;
 using Foundation;
 using UIKit;
 
 namespace MuIos
 {
     [Register("AppDelegate")]
-    [Preserve(AllMembers = true)]
-    public class Program : UIApplicationDelegate
+    class Program : UIApplicationDelegate
     {
-        private static readonly object StartLock = new object();
-        private static bool _gameStarted;
-        private static Client.Main.MuGame _game;
-
-        internal static Client.Main.MuGame CurrentGame => _game;
-
-        static Program()
-        {
-            IosStartupDiagnostics.Initialize();
-            IosStartupDiagnostics.Log("AppDelegate static ctor entered.");
-        }
-
-        public Program()
-        {
-            IosStartupDiagnostics.Log("AppDelegate instance ctor entered.");
-        }
+        private static Client.Main.MuGame game;
 
         internal static void RunGame()
         {
-            lock (StartLock)
-            {
-                if (_gameStarted)
-                {
-                    IosStartupDiagnostics.Log("RunGame() skipped (already started).");
-                    return;
-                }
-                _gameStarted = true;
-            }
-
-            try
-            {
-                Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler = IosTextInput.ShowAsync;
-                Client.Main.Controls.UI.ChatInputBoxControl.PlatformChatOverlayHandler = IosChatOverlay.Show;
-                Client.Main.Controls.UI.ChatInputBoxControl.ClosePlatformChatOverlayHandler = IosChatOverlay.Dismiss;
-                Client.Main.MuGame.PlatformGmStudioHandler = IosGmStudio.Show;
-                UIDevice.CurrentDevice.BatteryMonitoringEnabled = true;
-                Client.Main.MuGame.PlatformBatteryLevelProvider = () =>
-                {
-                    float level = UIDevice.CurrentDevice.BatteryLevel;
-                    if (level < 0f)
-                        return null;
-                    return (int)MathF.Round(Math.Clamp(level, 0f, 1f) * 100f);
-                };
-                Client.Main.MuGame.PlatformMaxRefreshRateProvider = () =>
-                {
-                    try
-                    {
-                        int maxFps = (int)UIScreen.MainScreen.MaximumFramesPerSecond;
-                        return maxFps >= 30 ? maxFps : 60;
-                    }
-                    catch
-                    {
-                        return 60;
-                    }
-                };
-                Client.Main.MuGame.PlatformPreferredFpsSetter = targetFps =>
-                {
-                    UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
-                    {
-                        try
-                        {
-                            UIWindow? window = IosTextInput.FindActiveWindow();
-                            var vc = window?.RootViewController;
-                            if (vc != null)
-                            {
-                                var sel = new ObjCRuntime.Selector("setPreferredFramesPerSecond:");
-                                var key = new Foundation.NSString("preferredFramesPerSecond");
-                                var val = Foundation.NSNumber.FromInt32(targetFps);
-                                if (vc.RespondsToSelector(sel))
-                                    vc.SetValueForKey(val, key);
-
-                                void ApplyToViewTree(UIView? view)
-                                {
-                                    if (view == null) return;
-                                    if (view.RespondsToSelector(sel))
-                                        view.SetValueForKey(val, key);
-                                    foreach (var sub in view.Subviews)
-                                        ApplyToViewTree(sub);
-                                }
-                                ApplyToViewTree(vc.View);
-                            }
-                        }
-                        catch
-                        {
-                            // MonoGame iOS TargetElapsedTime still enforces cadence.
-                        }
-                    });
-                };
-                var assignedHandler = Client.Main.Controls.UI.TextFieldControl.PlatformKeyboardHandler;
-                IosStartupDiagnostics.Log(
-                    $"PlatformKeyboardHandler assigned: isSet={assignedHandler != null}, " +
-                    $"target={assignedHandler?.Method.DeclaringType?.FullName}.{assignedHandler?.Method.Name}");
-                IosStartupDiagnostics.Log("MuGame creating...");
-                _game = new Client.Main.MuGame();
-                var gd = _game.GraphicsDevice;
-                IosStartupDiagnostics.Log(
-                    $"MuGame created. GraphicsDevice={(gd != null ? "ok" : "NULL")}, " +
-                    $"Viewport={gd?.Viewport.Width}x{gd?.Viewport.Height}, " +
-                    $"Profile={gd?.GraphicsProfile}, " +
-                    $"CurrentScene={_game.ActiveScene?.GetType().Name ?? "null"}");
-                IosStartupDiagnostics.Log("MuGame calling Run()...");
-                _game.Run();
-                gd = _game.GraphicsDevice;
-                IosStartupDiagnostics.Log(
-                    $"MuGame.Run() returned. GraphicsDevice={(gd != null ? "ok" : "NULL")}, " +
-                    $"Viewport={gd?.Viewport.Width}x{gd?.Viewport.Height}, " +
-                    $"Profile={gd?.GraphicsProfile}, " +
-                    $"CurrentScene={_game.ActiveScene?.GetType().Name ?? "null"}");
-            }
-            catch (Exception ex)
-            {
-                IosStartupDiagnostics.LogException("Program.RunGame", ex);
-                throw;
-            }
-        }
-
-        private static void StartGameIfNoSceneManifest(string caller)
-        {
-            if (IosStartupDiagnostics.HasSceneManifest())
-            {
-                IosStartupDiagnostics.Log($"{caller}: UIApplicationSceneManifest present; deferring RunGame() to SceneDelegate.WillConnect.");
-                return;
-            }
-
-            IosStartupDiagnostics.Log($"{caller}: no UIApplicationSceneManifest; calling RunGame() directly.");
-            RunGame();
+            game = new Client.Main.MuGame();
+            game.Run();
         }
 
         /// <summary>
@@ -141,80 +20,12 @@ namespace MuIos
         /// </summary>
         static void Main(string[] args)
         {
-            // Must run before MonoGame / Client.Main is initialized: creates Documents/Data,
-            // writes Documents/startup.log (so the app is visible in the Files app), copies
-            // default appsettings.json, and hooks global/ObjC exception handlers.
-            IosStartupDiagnostics.Initialize();
-
-            Client.Main.MuGame.DiagnosticLog = IosStartupDiagnostics.Log;
-            Client.Main.MuGame.DiagnosticException = IosStartupDiagnostics.LogException;
-
-            IosStartupDiagnostics.Log($"Program.Main: calling UIApplication.Main (principal=null, delegate=typeof(Program) -> 'AppDelegate')...");
-            try
-            {
-                UIApplication.Main(args, null, typeof(Program));
-                IosStartupDiagnostics.Log("Program.Main: UIApplication.Main returned unexpectedly.");
-            }
-            catch (Exception ex)
-            {
-                IosStartupDiagnostics.LogException("Program.Main", ex);
-                throw;
-            }
-        }
-
-        public override bool WillFinishLaunching(UIApplication application, NSDictionary launchOptions)
-        {
-            IosStartupDiagnostics.Log($"AppDelegate.WillFinishLaunching entered (hasOptions={launchOptions != null}).");
-            return true;
-        }
-
-        public override bool FinishedLaunching(UIApplication application, NSDictionary launchOptions)
-        {
-            IosStartupDiagnostics.Log($"AppDelegate.FinishedLaunching(UIApplication, NSDictionary) entered (hasOptions={launchOptions != null}).");
-            StartGameIfNoSceneManifest("AppDelegate.FinishedLaunching(options)");
-            return true;
+            UIApplication.Main(args, null, typeof(Program));
         }
 
         public override void FinishedLaunching(UIApplication app)
         {
-            IosStartupDiagnostics.Log("AppDelegate.FinishedLaunching(UIApplication) entered.");
-            StartGameIfNoSceneManifest("AppDelegate.FinishedLaunching()");
-        }
-
-        public override UISceneConfiguration GetConfiguration(UIApplication application, UISceneSession connectingSceneSession, UISceneConnectionOptions options)
-        {
-            IosStartupDiagnostics.Log($"AppDelegate.GetConfiguration entered (role={connectingSceneSession?.Role}).");
-            var config = connectingSceneSession != null
-                ? new UISceneConfiguration("Default Configuration", connectingSceneSession.Role)
-                : UISceneConfiguration.Create("Default Configuration", UIWindowSceneSessionRole.Application);
-            config.SceneClass = new ObjCRuntime.Class(typeof(UIWindowScene));
-            config.DelegateClass = new ObjCRuntime.Class(typeof(SceneDelegate));
-            return config;
-        }
-
-        public override void OnActivated(UIApplication application)
-        {
-            IosStartupDiagnostics.Log($"AppDelegate.OnActivated (gameStarted={_gameStarted}).");
-        }
-
-        public override void OnResignActivation(UIApplication application)
-        {
-            IosStartupDiagnostics.Log("AppDelegate.OnResignActivation.");
-        }
-
-        public override void DidEnterBackground(UIApplication application)
-        {
-            IosStartupDiagnostics.Log("AppDelegate.DidEnterBackground.");
-        }
-
-        public override void WillEnterForeground(UIApplication application)
-        {
-            IosStartupDiagnostics.Log("AppDelegate.WillEnterForeground.");
-        }
-
-        public override void WillTerminate(UIApplication application)
-        {
-            IosStartupDiagnostics.Log("AppDelegate.WillTerminate.");
+            RunGame();
         }
     }
 }

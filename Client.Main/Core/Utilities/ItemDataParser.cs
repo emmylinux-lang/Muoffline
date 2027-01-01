@@ -4,7 +4,7 @@ using Client.Main.Core.Client;
 namespace Client.Main.Core.Utilities
 {
     /// <summary>
-    /// Helpers for parsing extended (5-15 bytes) MU item data packets used by Season 6 clients.
+    /// Helpers for parsing fixed and extended MU item records.
     /// </summary>
     internal static class ItemDataParser
     {
@@ -89,6 +89,19 @@ namespace Client.Main.Core.Utilities
             }
         }
 
+        public static bool IsCompleteItem(ReadOnlySpan<byte> data, TargetProtocolVersion version, bool useExtendedItemFormat)
+            => version switch
+            {
+                TargetProtocolVersion.Season6 when useExtendedItemFormat =>
+                    TryGetExtendedItemLength(data, out int length) && length == data.Length,
+                TargetProtocolVersion.Season6 => data.Length == 12,
+                TargetProtocolVersion.Version097 => data.Length is 4 or 11,
+                TargetProtocolVersion.Version075 => data.Length is 3 or 7,
+                _ => false
+            };
+
+        // Expand only the compact OpenMU records. The client's fixed layout keeps the
+        // item number at byte 0 and the group in byte 5, with durability at byte 2.
         public static byte[] ReadStoredItem(ReadOnlySpan<byte> data, TargetProtocolVersion version)
         {
             if (version == TargetProtocolVersion.Version075 && data.Length == 3)
@@ -142,6 +155,10 @@ namespace Client.Main.Core.Utilities
                 }
 
                 byte socketCount = (byte)(data[size] & 0x0F);
+                if (socketCount > 5)
+                {
+                    return false;
+                }
                 size++;
                 size += socketCount;
             }
@@ -239,7 +256,7 @@ namespace Client.Main.Core.Utilities
                 socketCount = (byte)(socketInfo & 0x0F);
                 offset++;
 
-                if (data.Length < offset + socketCount)
+                if (socketCount > 5 || data.Length < offset + socketCount)
                 {
                     return false;
                 }
@@ -247,7 +264,9 @@ namespace Client.Main.Core.Utilities
                 offset += socketCount;
             }
 
-            if (offset < ExtendedItemMinLength || offset > ExtendedItemMaxLength)
+            // This method takes a complete item. A fixed-length legacy item can start
+            // with bytes that look like the header of a much shorter extended item.
+            if (offset != data.Length || offset > ExtendedItemMaxLength)
             {
                 return false;
             }

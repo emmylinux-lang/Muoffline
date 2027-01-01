@@ -1,4 +1,3 @@
-using Client.Data.BMD;
 using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Graphics;
@@ -11,85 +10,42 @@ using System.Threading.Tasks;
 namespace Client.Main.Objects.Worlds.SelectWrold
 {
     /// <summary>
-    /// Waterfall sheet for SelectWorld. Uses SceneWater.fx (Waterfall) for dual-layer scrolling,
-    /// wobble, streaks, lip foam, and mist fade when available on Medium/High; falls back cleanly
-    /// to UV scrolling otherwise.
+    /// Waterfall sheet of the character scene, drawn with SceneWater.fx (Waterfall): two scrolling layers of the
+    /// original texture with wobble, foam at the lip and a fade into mist at the bottom. The geometry is static, so it
+    /// is baked once into world space; the scrolling happens in the shader. Spray and mist come from
+    /// <see cref="WaterfallMist"/>, placed along the bottom edge.
     /// </summary>
     public class WaterFallObject : ModelObject
     {
-        private const float TEXTURE_SCROLL_SPEED = 0.5f;
-        private static readonly int[] QuadCorners = { 0, 1, 2, 0, 2, 3 };
-
-        private double _accumulatedTime;
-        private BMDTexCoord[][] _originalTexCoords;
         private VertexPositionColorTexture[] _vertices;
         private Texture2D _texture;
         private WaterfallMist _mist;
+        private static readonly int[] QuadCorners = { 0, 1, 2, 0, 2, 3 };
 
-        private bool UsesShader =>
-            Constants.ENABLE_MENU_SCENE_EFFECTS &&
-            Constants.ENABLE_WORLD_BLOOM &&
-            _vertices != null &&
-            _texture is { IsDisposed: false } &&
-            GraphicsManager.Instance?.SceneWaterEffect is { IsDisposed: false };
+        public override WorldObjectRenderPolicy RenderPolicy => base.RenderPolicy.With(alwaysUpdate: true);
 
         public override async Task Load()
         {
             var idx = (Type + 1).ToString().PadLeft(2, '0');
             Model = await BMDLoader.Instance.Prepare($"Object94/Object{idx}.bmd");
             await base.Load();
+            // After base.Load, which derives transparency from the meshes: as an opaque map object the waterfall
+            // went to the static instanced queue, which never calls Draw (the water stood still).
+            IsTransparent = true;
 
-            if (Model?.Meshes != null && Model.Meshes.Length > 0)
-            {
-                _originalTexCoords = new BMDTexCoord[Model.Meshes.Length][];
-                for (int meshIndex = 0; meshIndex < Model.Meshes.Length; meshIndex++)
-                {
-                    var mesh = Model.Meshes[meshIndex];
-                    if (mesh.TexCoords != null && mesh.TexCoords.Length > 0)
-                    {
-                        _originalTexCoords[meshIndex] = new BMDTexCoord[mesh.TexCoords.Length];
-                        Array.Copy(mesh.TexCoords, _originalTexCoords[meshIndex], mesh.TexCoords.Length);
-                    }
-                }
-
-                string texturePath = BMDLoader.Instance.GetTexturePath(Model, Model.Meshes[0].TexturePath);
-                if (!string.IsNullOrEmpty(texturePath))
-                    _texture = await TextureLoader.Instance.PrepareAndGetTexture(texturePath);
-            }
+            string texturePath = Model?.Meshes?.Length > 0 ? BMDLoader.Instance.GetTexturePath(Model, Model.Meshes[0].TexturePath) : null;
+            if (!string.IsNullOrEmpty(texturePath))
+                _texture = await TextureLoader.Instance.PrepareAndGetTexture(texturePath);
         }
+
+        // Drawn after the opaque world, sorted with the other transparent objects.
+        public override float Depth => Position.Y + Position.Z + 400f;
 
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
-
-            if (_vertices == null && Status == Models.GameControlStatus.Ready && Constants.ENABLE_WORLD_BLOOM)
+            if (_vertices == null && Constants.ENABLE_MENU_SCENE_EFFECTS && Status == Models.GameControlStatus.Ready)
                 BuildGeometry();
-
-            if (UsesShader)
-                return;
-
-            if (Model?.Meshes == null || Model.Meshes.Length == 0 || _originalTexCoords == null)
-                return;
-
-            _accumulatedTime += gameTime.ElapsedGameTime.TotalSeconds;
-            float totalOffset = (float)(_accumulatedTime * TEXTURE_SCROLL_SPEED);
-
-            for (int meshIndex = 0; meshIndex < Model.Meshes.Length; meshIndex++)
-            {
-                var mesh = Model.Meshes[meshIndex];
-                if (mesh.TexCoords == null || _originalTexCoords[meshIndex] == null)
-                    continue;
-
-                int texCoordCount = Math.Min(mesh.TexCoords.Length, _originalTexCoords[meshIndex].Length);
-                for (int i = 0; i < texCoordCount; i++)
-                {
-                    var newCoord = _originalTexCoords[meshIndex][i];
-                    newCoord.V -= totalOffset;
-                    mesh.TexCoords[i] = newCoord;
-                }
-            }
-
-            InvalidateBuffers();
         }
 
         public override void Draw(GameTime gameTime)
@@ -97,60 +53,60 @@ namespace Client.Main.Objects.Worlds.SelectWrold
             if (!Visible)
                 return;
 
-            if (UsesShader && Camera.Instance != null)
+            Effect effect = GraphicsManager.Instance.SceneWaterEffect;
+            if (!Constants.ENABLE_MENU_SCENE_EFFECTS || effect == null || _texture == null || _texture.IsDisposed)
             {
-                var effect = GraphicsManager.Instance.SceneWaterEffect;
-                var tech = effect?.Techniques["Waterfall"];
-                if (tech != null)
-                {
-                    var gd = GraphicsDevice;
-                    var prevBlend = gd.BlendState;
-                    var prevDepth = gd.DepthStencilState;
-                    var prevRaster = gd.RasterizerState;
-                    try
-                    {
-                        effect.CurrentTechnique = tech;
-                        effect.Parameters["WorldViewProjection"]?.SetValue(Camera.Instance.View * Camera.Instance.Projection);
-                        effect.Parameters["Time"]?.SetValue((float)(gameTime.TotalGameTime.TotalSeconds % 3600.0));
-                        effect.Parameters["Intensity"]?.SetValue(0.75f);
-                        effect.Parameters["Tint"]?.SetValue(new Vector3(0.8f, 0.92f, 1.08f));
-                        effect.Parameters["FoamColor"]?.SetValue(new Vector3(0.55f, 0.75f, 0.85f));
-                        effect.Parameters["ScrollA"]?.SetValue(0.55f);
-                        effect.Parameters["ScrollB"]?.SetValue(0.85f);
-                        (effect.Parameters["WaterTexture"] ?? effect.Parameters["WaterSampler"])?.SetValue(_texture);
-
-                        gd.BlendState = BlendState.Additive;
-                        gd.DepthStencilState = DepthStencilState.DepthRead;
-                        gd.RasterizerState = RasterizerState.CullNone;
-
-                        foreach (var pass in effect.CurrentTechnique.Passes)
-                        {
-                            pass.Apply();
-                            gd.DrawUserPrimitives(PrimitiveType.TriangleList, _vertices, 0, _vertices.Length / 3);
-                        }
-                    }
-                    finally
-                    {
-                        gd.BlendState = prevBlend;
-                        gd.DepthStencilState = prevDepth;
-                        gd.RasterizerState = prevRaster;
-                    }
-                    return;
-                }
+                base.Draw(gameTime);
+                return;
             }
 
-            var prevSamplerState = GraphicsDevice.SamplerStates[0];
-            GraphicsDevice.SamplerStates[0] = SamplerState.LinearWrap;
-            base.Draw(gameTime);
-            GraphicsDevice.SamplerStates[0] = prevSamplerState;
+            if (_vertices == null)
+                return;
+
+            var gd = GraphicsDevice;
+            var previousBlend = gd.BlendState;
+            var previousDepth = gd.DepthStencilState;
+            var previousRasterizer = gd.RasterizerState;
+
+            effect.CurrentTechnique = effect.Techniques["Waterfall"];
+            effect.Parameters["WorldViewProjection"]?.SetValue(Camera.Instance.ViewProjection);
+            // Draw time: the world updates static map objects only now and then, a clock kept in Update stalls.
+            effect.Parameters["Time"]?.SetValue((float)(gameTime.TotalGameTime.TotalSeconds % 3600.0));
+            effect.Parameters["Intensity"]?.SetValue(0.75f);
+            effect.Parameters["Tint"]?.SetValue(new Vector3(0.8f, 0.92f, 1.08f));
+            effect.Parameters["FoamColor"]?.SetValue(new Vector3(0.55f, 0.75f, 0.85f));
+            effect.Parameters["ScrollA"]?.SetValue(0.55f);
+            effect.Parameters["ScrollB"]?.SetValue(0.85f);
+            effect.Parameters["WaterTexture"]?.SetValue(_texture);
+
+            gd.BlendState = BlendState.Additive;
+            gd.DepthStencilState = DepthStencilState.DepthRead;
+            gd.RasterizerState = RasterizerState.CullNone;
+
+            foreach (var pass in effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                gd.DrawUserPrimitives(PrimitiveType.TriangleList, _vertices, 0, _vertices.Length / 3);
+            }
+
+            gd.BlendState = previousBlend;
+            gd.DepthStencilState = previousDepth;
+            gd.RasterizerState = previousRasterizer;
         }
 
+        private bool UsesShader =>
+            Constants.ENABLE_MENU_SCENE_EFFECTS && _vertices != null && _texture != null && !_texture.IsDisposed &&
+            GraphicsManager.Instance.SceneWaterEffect != null;
+
+        // ModelObject draws its blend meshes (the _R water texture) again in DrawAfter: that still copy lay over the
+        // scrolling one. With the shader the whole sheet is drawn in Draw only.
         public override void DrawAfter(GameTime gameTime)
         {
             if (!UsesShader)
                 base.DrawAfter(gameTime);
         }
 
+        /// <summary>World-space triangles; colour G = fall progress from the lip (0) to the bottom (1).</summary>
         private bool BuildGeometry()
         {
             var bones = BoneTransform;
@@ -205,9 +161,11 @@ namespace Client.Main.Objects.Worlds.SelectWrold
 
         private void SpawnMist(List<Vector3> positions, float bottom, float height)
         {
-            if (_mist != null || World == null || !Constants.ENABLE_MENU_SCENE_EFFECTS)
+            if (_mist != null || World == null)
                 return;
 
+            // The water falls into the abyss and fades out on the way (shader); the mist hangs where it fades,
+            // the spray jumps off the lip.
             float top = bottom + height;
             if (!Band(positions, top - height * 0.62f, height * 0.08f, out Vector3 veilMin, out Vector3 veilMax) ||
                 !Band(positions, top - height * 0.015f, height * 0.03f, out Vector3 lipMin, out Vector3 lipMax))

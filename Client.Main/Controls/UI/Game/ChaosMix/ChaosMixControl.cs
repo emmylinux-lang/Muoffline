@@ -28,7 +28,6 @@ namespace Client.Main.Controls.UI.Game
 {
     public class ChaosMixControl : UIControl
     {
-        public static bool IsMixPending => false;
         // ═══════════════════════════════════════════════════════════════
         // WINDOW DIMENSIONS
         // ═══════════════════════════════════════════════════════════════
@@ -54,29 +53,29 @@ namespace Client.Main.Controls.UI.Game
         // ═══════════════════════════════════════════════════════════════
         private static class Theme
         {
-            public static readonly Color BgDarkest = new(8, 10, 14, 252);
-            public static readonly Color BgDark = new(16, 20, 26, 250);
-            public static readonly Color BgMid = new(24, 30, 38, 248);
-            public static readonly Color BgLight = new(35, 42, 52, 245);
-            public static readonly Color BgLighter = new(48, 56, 68, 240);
+            public static Color BgDarkest => ModernHudTheme.BgDarkest;
+            public static Color BgDark => ModernHudTheme.BgDark;
+            public static Color BgMid => ModernHudTheme.BgMid;
+            public static Color BgLight => ModernHudTheme.BgLight;
+            public static Color BgLighter => ModernHudTheme.BgLighter;
 
-            public static readonly Color Accent = new(212, 175, 85);
-            public static readonly Color AccentBright = new(255, 215, 120);
-            public static readonly Color AccentDim = new(140, 115, 55);
-            public static readonly Color AccentGlow = new(255, 200, 80, 40);
+            public static Color Accent => ModernHudTheme.Accent;
+            public static Color AccentBright => ModernHudTheme.AccentBright;
+            public static Color AccentDim => ModernHudTheme.AccentDim;
+            public static Color AccentGlow => ModernHudTheme.AccentGlow;
 
-            public static readonly Color Secondary = new(90, 140, 200);
-            public static readonly Color SecondaryBright = new(130, 180, 240);
-            public static readonly Color SecondaryDim = new(50, 80, 120);
+            public static Color Secondary => ModernHudTheme.Secondary;
+            public static Color SecondaryBright => ModernHudTheme.SecondaryBright;
+            public static Color SecondaryDim => ModernHudTheme.SecondaryDim;
 
-            public static readonly Color BorderOuter = new(5, 6, 8, 255);
-            public static readonly Color BorderInner = new(60, 70, 85, 200);
-            public static readonly Color BorderHighlight = new(100, 110, 130, 120);
+            public static Color BorderOuter => ModernHudTheme.BorderOuter;
+            public static Color BorderInner => ModernHudTheme.BorderInner;
+            public static Color BorderHighlight => ModernHudTheme.BorderHighlight;
 
-            public static readonly Color SlotBg = new(12, 15, 20, 240);
-            public static readonly Color SlotBorder = new(45, 52, 65, 180);
-            public static readonly Color SlotHover = new(70, 85, 110, 150);
-            public static readonly Color SlotSelected = new(212, 175, 85, 100);
+            public static Color SlotBg => ModernHudTheme.SlotBg;
+            public static Color SlotBorder => ModernHudTheme.SlotBorder;
+            public static Color SlotHover => ModernHudTheme.SlotHover;
+            public static Color SlotSelected => ModernHudTheme.SlotSelected;
 
             public static readonly Color GlowNormal = new(150, 150, 150, 25);
             public static readonly Color GlowMagic = new(100, 150, 255, 50);
@@ -84,14 +83,14 @@ namespace Client.Main.Controls.UI.Game
             public static readonly Color GlowAncient = new(80, 200, 255, 70);
             public static readonly Color GlowLegendary = new(255, 180, 80, 70);
 
-            public static readonly Color TextWhite = new(240, 240, 245);
-            public static readonly Color TextGold = new(255, 220, 130);
-            public static readonly Color TextGray = new(160, 165, 175);
-            public static readonly Color TextDark = new(100, 105, 115);
+            public static Color TextWhite => ModernHudTheme.TextWhite;
+            public static Color TextGold => ModernHudTheme.TextGold;
+            public static Color TextGray => ModernHudTheme.TextGray;
+            public static Color TextDark => ModernHudTheme.TextDark;
 
-            public static readonly Color Success = new(80, 200, 120);
-            public static readonly Color Warning = new(240, 180, 60);
-            public static readonly Color Danger = new(220, 80, 80);
+            public static Color Success => ModernHudTheme.Success;
+            public static Color Warning => ModernHudTheme.Warning;
+            public static Color Danger => ModernHudTheme.Danger;
         }
 
         private static readonly ItemGlowPalette GlowPalette = new(
@@ -102,6 +101,58 @@ namespace Client.Main.Controls.UI.Game
             Theme.GlowLegendary);
 
         private static ChaosMixControl _instance;
+
+        public sealed record MixWindow(string Title, ItemStorageKind StorageKind, params MixInventoryType[] Groups);
+
+        private static readonly MixWindow Goblin = new("CHAOS MIX", ItemStorageKind.ChaosMachine,
+            MixInventoryType.GoblinNormal, MixInventoryType.GoblinChaosItem, MixInventoryType.GoblinAdd380);
+
+        public static readonly IReadOnlyDictionary<NpcWindowResponse.NpcWindow, MixWindow> MixWindows =
+            new Dictionary<NpcWindowResponse.NpcWindow, MixWindow>
+            {
+                [NpcWindowResponse.NpcWindow.ChaosMachine] = Goblin,
+                [NpcWindowResponse.NpcWindow.CombineLuckyItem] = new("DAVID - LUCKY ITEMS", CharacterState.LuckyItemTrade),
+                [NpcWindowResponse.NpcWindow.PetTrainer] = new("PET TRAINER", ItemStorageKind.PetTrainer, MixInventoryType.Trainer),
+                [NpcWindowResponse.NpcWindow.ElphisRefinery] = new("HARMONY REFINERY", ItemStorageKind.Refinery, MixInventoryType.Elpis),
+                [NpcWindowResponse.NpcWindow.RefineStoneMaking] = new("REFINE STONE", ItemStorageKind.Smelting, MixInventoryType.Osbourne),
+                [NpcWindowResponse.NpcWindow.RemoveJohOption] = new("RESTORE ITEM", ItemStorageKind.ItemRestore, MixInventoryType.Jerridon),
+                [NpcWindowResponse.NpcWindow.ChaosCardCombination] = new("CHAOS CARD", ItemStorageKind.ChaosCardMaster, MixInventoryType.ChaosCard),
+                [NpcWindowResponse.NpcWindow.CherryBlossomBranchesAssembly] = new("CHERRY BLOSSOM", ItemStorageKind.CherryBlossomSpirit, MixInventoryType.CherryBlossom),
+                [NpcWindowResponse.NpcWindow.SeedMaster] = new("SEED MASTER", ItemStorageKind.SeedCrafting, MixInventoryType.ExtractSeed, MixInventoryType.SeedSphere),
+                [NpcWindowResponse.NpcWindow.SeedResearcher] = new("SEED RESEARCHER", ItemStorageKind.SeedMountCrafting, MixInventoryType.AttachSocket, MixInventoryType.DetachSocket),
+            };
+
+        // Several server-side crafting storages share one NPC window.
+        public static bool IsMixStorage(ItemStorageKind kind) =>
+            kind is CharacterState.LuckyItemTrade or CharacterState.LuckyItemRefinery ||
+            System.Enum.IsDefined(kind) && kind is not (ItemStorageKind.Inventory or ItemStorageKind.Trade
+                or ItemStorageKind.Vault or ItemStorageKind.PlayerShop);
+
+        private const int MountSeed = 44;
+        private const int RemoveSeed = 45;
+        private MixWindow _window = Goblin;
+        private IReadOnlyList<MixRecipe> _recipes;
+        private readonly List<byte> _socketChoices = new();
+        private byte _socketSlot;
+
+        private const int ExchangeTicket = 51;
+        private const int RefineArmor = 52;
+        private bool IsDavid => _window.StorageKind == CharacterState.LuckyItemTrade;
+        private ItemStorageKind? _luckyOutputStorage;
+
+        private static bool IsLuckyTicket(InventoryItem item) =>
+            item.Definition is { Group: 13, Id: >= 135 and <= 144 };
+
+        private static bool IsLuckyArmor(InventoryItem item) =>
+            item.Definition is { Group: >= 7 and <= 11, Id: >= 62 and <= 72 };
+
+        // David uses different move packets for tickets and armor. The reward stays
+        // in the original storage until picked up, even when it is itself lucky armor.
+        internal ItemStorageKind GetDropStorage(InventoryItem item) =>
+            IsDavid && IsLuckyArmor(item) ? CharacterState.LuckyItemRefinery : _window.StorageKind;
+
+        public ItemStorageKind StorageKind => _luckyOutputStorage ??
+            (IsDavid && _items.Count == 1 ? GetDropStorage(_items[0]) : _window.StorageKind);
 
         private readonly NetworkManager _networkManager;
         private readonly ILogger<ChaosMixControl> _logger;
@@ -147,6 +198,8 @@ namespace Client.Main.Controls.UI.Game
 
         private bool _closeRequestSent;
         private bool _mixInProgress;
+        private long? _mixTimeoutAt;
+        private RequestDialog _mixTimeoutPrompt;
 
         private GameTime _currentGameTime;
 
@@ -169,10 +222,11 @@ namespace Client.Main.Controls.UI.Game
         }
 
 
-        public override bool NonDisposable => true;
         public static ChaosMixControl Instance => _instance ??= new ChaosMixControl();
 
         public static bool IsOpen => _instance?.Visible == true;
+        internal static bool IsMixPending => _instance?._mixInProgress == true;
+        internal static bool IsDraggingItem => _instance?._draggedItem != null;
 
         public override async Task Load()
         {
@@ -181,17 +235,21 @@ namespace Client.Main.Controls.UI.Game
             InvalidateStaticSurface();
         }
 
-        public void Show()
+        public void Show(MixWindow window = null)
         {
+            if (_mixInProgress) return;
+            _window = window ?? Goblin;
+            _luckyOutputStorage = null;
+            _recipes = _window.Groups.SelectMany(MixRecipeDatabase.GetRecipes).ToList();
+            _socketSlot = 0;
             ForceAlignNow();
             Align = ControlAlign.None;
 
             Visible = true;
             BringToFront();
-            Scene.FocusControl = this;
+            if (Scene != null) Scene.FocusControl = this;
 
             _closeRequestSent = false;
-            _mixInProgress = false;
             EnsureCharacterState();
             RefreshChaosMachineContent();
 
@@ -240,6 +298,24 @@ namespace Client.Main.Controls.UI.Game
             }
 
             base.Update(gameTime);
+
+            if (_mixTimeoutPrompt is { Parent: null } or { Status: GameControlStatus.Disposed })
+            {
+                _mixTimeoutPrompt = null;
+                _mixTimeoutAt = Environment.TickCount64 + InventoryControl.StoragePromptDelayMs;
+            }
+
+            if (_mixTimeoutAt is long deadline && Environment.TickCount64 >= deadline &&
+                Scene is Client.Main.Scenes.GameScene scene && InventoryControl.CanShowStoragePrompt(scene))
+            {
+                _mixTimeoutAt = null;
+                _mixTimeoutPrompt = RequestDialog.Show("Still waiting for the mix result. Return to character selection to reload your items?",
+                    onAccept: () =>
+                    {
+                        if (_mixInProgress && _mixTimeoutAt == null && Scene == scene)
+                            _ = scene.PauseMenu?.ReturnToCharacterSelectAsync();
+                    }, acceptText: "Return", rejectText: "Wait");
+            }
 
             if (MuGame.Instance.Keyboard.IsKeyDown(Keys.Escape) &&
                 MuGame.Instance.PrevKeyboard.IsKeyUp(Keys.Escape))
@@ -305,8 +381,14 @@ namespace Client.Main.Controls.UI.Game
 
         public override void Dispose()
         {
+            if (ReferenceEquals(_instance, this)) _instance = null;
+            if (_characterState != null)
+            {
+                _characterState.ChaosMachineItemsChanged -= OnChaosMachineItemsChanged;
+                _characterState = null;
+            }
             base.Dispose();
-            _staticSurface?.Dispose();
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
             _staticSurface = null;
         }
 
@@ -374,20 +456,24 @@ namespace Client.Main.Controls.UI.Game
                 return;
             }
 
-            _staticSurface?.Dispose();
-            _staticSurface = new RenderTarget2D(gd, ControlSize.X, ControlSize.Y, false, SurfaceFormat.Color, DepthFormat.None);
+            Client.Main.Graphics.UiRenderTargetPool.Return(_staticSurface);
+            _staticSurface = Client.Main.Graphics.UiRenderTargetPool.Rent(gd, ControlSize.X, ControlSize.Y);
 
+            using var suspendedBatch = SpriteBatchScope.Suspend();
             var prevTargets = gd.GetRenderTargets();
-            gd.SetRenderTarget(_staticSurface);
-            gd.Clear(Color.Transparent);
-
-            var sb = GraphicsManager.Instance.Sprite;
-            using (new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend))
+            try
             {
+                gd.SetRenderTarget(_staticSurface);
+                gd.Clear(Color.Transparent);
+
+                var sb = GraphicsManager.Instance.Sprite;
+                using var surfaceBatch = new SpriteBatchScope(sb, SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp);
                 DrawStaticElements(sb);
             }
-
-            gd.SetRenderTargets(prevTargets);
+            finally
+            {
+                gd.SetRenderTargets(prevTargets);
+            }
             _staticSurfaceDirty = false;
         }
 
@@ -463,7 +549,7 @@ namespace Client.Main.Controls.UI.Game
 
             if (_font != null)
             {
-                string title = "CHAOS MIX";
+                string title = _window.Title;
                 float scale = 0.52f;
                 Vector2 size = _font.MeasureString(title) * scale;
                 Vector2 pos = new((ControlSize.X - size.X) / 2, (HEADER_HEIGHT - size.Y) / 2 + 3);
@@ -769,7 +855,15 @@ namespace Client.Main.Controls.UI.Game
         private bool IsMouseOverDragArea(Point mousePos)
         {
             var header = Translate(new Rectangle(0, 0, ControlSize.X, HEADER_HEIGHT));
-            return header.Contains(mousePos);
+            if (!header.Contains(mousePos))
+                return false;
+
+            for (var hovered = Scene?.MouseHoverControl; hovered != null; hovered = hovered.Parent)
+            {
+                if (hovered == this)
+                    return true;
+            }
+            return Scene?.MouseHoverControl == null;
         }
 
         private void HandleMouseInput(Point mousePos, bool leftJustPressed)
@@ -781,6 +875,14 @@ namespace Client.Main.Controls.UI.Game
 
             if (_draggedItem == null)
             {
+                if (_socketChoices.Count > 1 && Translate(_infoRect).Contains(mousePos))
+                {
+                    _socketSlot = _socketChoices[(_socketChoices.IndexOf(_socketSlot) + 1) % _socketChoices.Count];
+                    UpdateRecipeInfo();
+                    Scene?.SetMouseInputConsumed();
+                    return;
+                }
+
                 if (_hoveredItem != null)
                 {
                     BeginDrag(_hoveredItem);
@@ -793,9 +895,12 @@ namespace Client.Main.Controls.UI.Game
             Scene?.SetMouseInputConsumed();
         }
 
+        private bool CanStartMix => !_mixInProgress && _draggedItem == null && InventoryControl.Instance.GetDraggedItem() == null &&
+            _characterState?.IsStorageMovePending == false;
+
         private void TryMix()
         {
-            if (_mixInProgress)
+            if (!CanStartMix)
             {
                 return;
             }
@@ -807,20 +912,35 @@ namespace Client.Main.Controls.UI.Game
             }
 
             int mixId = _evaluation.CurrentRecipe.MixId;
+            if ((mixId is MountSeed or RemoveSeed) && _socketChoices.Count == 0)
+            {
+                RequestDialog.ShowInfo(mixId == MountSeed ? "The item has no free socket." : "No seed sphere is mounted on the item.");
+                return;
+            }
+
             int chance = _evaluation.SuccessRate;
             uint cost = _evaluation.RequiredZen;
+            byte socketSlot = _socketSlot;
+            var evaluation = _evaluation;
 
-            string message = $"Proceed with mix?\\nChance: {chance}%\\nCost: {FormatZen(cost)} Zen\\n\\nFailure may destroy items.";
+            string socket = mixId is MountSeed or RemoveSeed ? $"\nSocket: {socketSlot + 1}" : string.Empty;
+            string action = IsDavid ? $"Proceed with {FormatMixType(mixId)}?" : "Proceed with mix?";
+            string message = $"{action}\nChance: {chance}%\nCost: {FormatZen(cost)} Zen{socket}\n\nFailure may destroy items.";
 
             RequestDialog.Show(
                 message,
-                onAccept: () => SendMixRequest(mixId),
+                onAccept: () =>
+                {
+                    // A different set of ingredients may have the same recipe, price and chance.
+                    if (Visible && CanStartMix && ReferenceEquals(_evaluation, evaluation) && _socketSlot == socketSlot)
+                        SendMixRequest(mixId, socketSlot);
+                },
                 onReject: null,
                 acceptText: "Mix",
                 rejectText: "Cancel");
         }
 
-        private void SendMixRequest(int mixId)
+        private void SendMixRequest(int mixId, byte socketSlot)
         {
             var svc = _networkManager?.GetCharacterService();
             if (svc == null)
@@ -829,24 +949,38 @@ namespace Client.Main.Controls.UI.Game
             }
 
             _mixInProgress = true;
-            SoundController.Instance.PlayBuffer("Sound/iButton.wav");
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await svc.SendChaosMachineMixRequestAsync(mixId, socketSlot: 0);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Failed to send chaos machine mix request.");
-                }
-            });
+            _mixTimeoutAt = Environment.TickCount64 + InventoryControl.StoragePromptDelayMs;
+            SoundController.Instance.PlayBuffer("Sound/iButtonClick.wav");
+            _ = svc.SendChaosMachineMixRequestAsync(mixId, socketSlot);
         }
 
-        public void NotifyCraftingResult(ItemCraftingResult.CraftingResult result)
+        public void NotifyCraftingResult(ItemCraftingResult.CraftingResult result, byte[] resultItem = null)
         {
+            if (IsDavid && _mixInProgress && _characterState != null)
+            {
+                // David does not send the usual 0x31 item list after a mix.
+                if (result == ItemCraftingResult.CraftingResult.Success)
+                {
+                    if (resultItem == null) return;
+                    _luckyOutputStorage = StorageKind;
+                    if (!_characterState.ReplaceChaosMachineItems(new[] { ((byte)0, resultItem) }))
+                        return;
+                    RefreshChaosMachineContent();
+                }
+                else if (StorageKind == CharacterState.LuckyItemRefinery &&
+                         (result == ItemCraftingResult.CraftingResult.Failed || (byte)result == 0x20))
+                {
+                    // A failed refining roll consumes the armor. A rejected exchange keeps its ticket.
+                    _characterState.ClearChaosMachineItems();
+                    RefreshChaosMachineContent();
+                }
+                // Rejected recipes (including an unavailable refinery) retain their input.
+            }
+
             _mixInProgress = false;
+            _mixTimeoutAt = null;
+            if (_mixTimeoutPrompt is { Parent: not null }) _mixTimeoutPrompt.Close();
+            _mixTimeoutPrompt = null;
             string message = result switch
             {
                 ItemCraftingResult.CraftingResult.Success => "Mix succeeded.",
@@ -878,9 +1012,11 @@ namespace Client.Main.Controls.UI.Game
             _characterState = _networkManager?.GetCharacterState() ?? MuGame.Network?.GetCharacterState();
             if (_characterState != null)
             {
-                _characterState.ChaosMachineItemsChanged += () => MuGame.ScheduleOnMainThread(RefreshChaosMachineContent);
+                _characterState.ChaosMachineItemsChanged += OnChaosMachineItemsChanged;
             }
         }
+
+        private void OnChaosMachineItemsChanged() => MuGame.ScheduleOnMainThread(RefreshChaosMachineContent);
 
         private void RefreshChaosMachineContent()
         {
@@ -889,6 +1025,10 @@ namespace Client.Main.Controls.UI.Game
                 return;
             }
 
+            _draggedItem = null;
+            _draggedOriginalSlot = new Point(-1, -1);
+            _pendingDropSlot = new Point(-1, -1);
+            _bmdPreviewCache.Clear();
             _items.Clear();
             ClearGrid();
 
@@ -911,7 +1051,7 @@ namespace Client.Main.Controls.UI.Game
                 var item = new InventoryItem(def, new Point(gridX, gridY), data);
                 if (data.Length > 2)
                 {
-                    item.Durability = data[2];
+                    item.Durability = ItemDatabase.GetItemDurability(data);
                 }
 
                 _items.Add(item);
@@ -927,22 +1067,67 @@ namespace Client.Main.Controls.UI.Game
 
         private void UpdateRecipeInfo()
         {
-            _evaluation = MixRecipeDatabase.EvaluateChaosMachine(_items);
+            if (IsDavid)
+            {
+                if (_items.Count == 0)
+                    _luckyOutputStorage = null;
+                var input = _items.Count == 1 && !_luckyOutputStorage.HasValue ? _items[0] : null;
+                _evaluation = input != null && (IsLuckyTicket(input) || IsLuckyArmor(input))
+                    ? new ChaosMixEvaluation
+                    {
+                        CurrentRecipe = new MixRecipe { MixId = IsLuckyTicket(input) ? ExchangeTicket : RefineArmor },
+                        SuccessRate = IsLuckyTicket(input) ? 100 : 50
+                    }
+                    : null;
+            }
+            else
+            {
+                _evaluation = MixRecipeDatabase.Evaluate(_items, _recipes ??= MixRecipeDatabase.GetChaosMachineRecipes());
+            }
+            if (_characterState?.CraftingPreview is { } preview && _evaluation?.CurrentRecipe?.MixId == preview.MixType)
+            {
+                _evaluation = new ChaosMixEvaluation
+                {
+                    CurrentRecipe = _evaluation.CurrentRecipe,
+                    MostSimilarRecipe = _evaluation.MostSimilarRecipe,
+                    SuccessRate = preview.SuccessRate,
+                    RequiredZen = preview.Price
+                };
+            }
+
             _infoLines.Clear();
 
             var recipe = _evaluation?.CurrentRecipe;
             var similar = _evaluation?.MostSimilarRecipe;
+            UpdateSocketChoices(recipe?.MixId ?? 0);
 
             if (recipe != null)
             {
                 _infoLines.Add($"Mix: {FormatMixType(recipe.MixId)}");
                 _infoLines.Add($"Chance: {_evaluation.SuccessRate}%");
                 _infoLines.Add($"Cost: {FormatZen(_evaluation.RequiredZen)} Zen");
+                if (recipe.MixId is MountSeed or RemoveSeed)
+                {
+                    _infoLines.Add(_socketChoices.Count == 0 ? "No eligible socket"
+                        : $"Socket: {_socketSlot + 1}" + (_socketChoices.Count > 1 ? " (click to change)" : string.Empty));
+                }
                 _infoLines.Add(string.Empty);
             }
             else
             {
-                _infoLines.Add("Put items into the mix box.");
+                if (IsDavid)
+                {
+                    if (_luckyOutputStorage.HasValue)
+                        _infoLines.Add("Collect your reward.");
+                    else
+                    {
+                        _infoLines.Add("Place one Lucky Ticket to exchange");
+                        _infoLines.Add("or Lucky Armor to refine.");
+                        _infoLines.Add("Refining needs server support.");
+                    }
+                }
+                else
+                    _infoLines.Add("Put items into the mix box.");
                 if (similar != null)
                 {
                     _infoLines.Add($"Closest mix: {FormatMixType(similar.MixId)}");
@@ -951,7 +1136,7 @@ namespace Client.Main.Controls.UI.Game
             }
 
             var showRecipe = recipe ?? similar;
-            if (showRecipe != null)
+            if (showRecipe != null && !IsDavid)
             {
                 _infoLines.Add("Requirements:");
                 int count = Math.Clamp(showRecipe.NumSources, 0, showRecipe.Sources.Length);
@@ -970,12 +1155,39 @@ namespace Client.Main.Controls.UI.Game
             _warningLine = "Failure may destroy items.";
         }
 
+        private void UpdateSocketChoices(int mixId)
+        {
+            _socketChoices.Clear();
+            if (mixId is MountSeed or RemoveSeed)
+            {
+                foreach (var item in _items)
+                {
+                    if (!ItemDataParser.TryParseExtendedItemData(item.RawData, out var data) || data.SocketCount == 0)
+                        continue;
+
+                    var sockets = item.RawData.AsSpan(data.Length - data.SocketCount, data.SocketCount);
+                    for (int i = 0; i < sockets.Length; i++)
+                    {
+                        const byte empty = Core.Utilities.ItemTooltip.SourceSocketItems.SOCKET_EMPTY;
+                        if (mixId == MountSeed ? sockets[i] == empty : sockets[i] < empty)
+                            _socketChoices.Add((byte)i);
+                    }
+                    break;
+                }
+            }
+
+            if (!_socketChoices.Contains(_socketSlot))
+                _socketSlot = _socketChoices.Count > 0 ? _socketChoices[0] : (byte)0;
+        }
+
         private static string FormatZen(uint value)
             // Original MU uses commas for grouping (see `ConvertGold` in SourceMain).
             => value.ToString("#,0", CultureInfo.InvariantCulture);
 
         private static string FormatMixType(int mixId)
         {
+            if (mixId == ExchangeTicket) return "Lucky Ticket Exchange";
+            if (mixId == RefineArmor) return "Lucky Armor Refining";
             if (s_mixTypeNames.TryGetValue(mixId, out var cached))
             {
                 return cached;
@@ -1252,7 +1464,9 @@ namespace Client.Main.Controls.UI.Game
         public Point GetSlotAtScreenPosition(Point screenPos)
             => ItemGridRenderHelper.GetSlotAtScreenPosition(DisplayRectangle, _gridRect, Columns, Rows, SLOT_WIDTH, SLOT_HEIGHT, screenPos);
 
-        public bool CanPlaceAt(Point gridSlot, InventoryItem item) => CanPlaceItem(item, gridSlot);
+        public bool CanPlaceAt(Point gridSlot, InventoryItem item) =>
+            !_mixInProgress && CanPlaceItem(item, gridSlot) &&
+            (!IsDavid || (_items.Count == 0 && (IsLuckyTicket(item) || IsLuckyArmor(item))));
 
         private bool CanPlaceItem(InventoryItem item, Point slot)
         {
@@ -1293,6 +1507,7 @@ namespace Client.Main.Controls.UI.Game
 
         private void BeginDrag(InventoryItem item)
         {
+            if (_mixInProgress || _characterState?.IsStorageMovePending == true) return;
             _draggedItem = item;
             _draggedOriginalSlot = item.GridPosition;
             RemoveItemFromGrid(item);
@@ -1310,105 +1525,43 @@ namespace Client.Main.Controls.UI.Game
 
             var dropSlot = GetSlotAtScreenPosition(mousePos);
             var inventory = InventoryControl.Instance;
-            bool dropped = false;
-
             if (dropSlot.X >= 0 && CanPlaceAt(dropSlot, _draggedItem))
             {
-                PlaceItemOnGrid(_draggedItem, dropSlot);
                 if (dropSlot != _draggedOriginalSlot)
-                {
-                    SendChaosMachineMove(_draggedOriginalSlot, dropSlot);
-                }
-                dropped = true;
+                    SendChaosMachineMove(StorageKind, (byte)(dropSlot.Y * Columns + dropSlot.X));
+            }
+            else if (inventory != null && inventory.GetFreeEquipSlotAtScreenPosition(mousePos) is int equipSlot && equipSlot >= 0)
+            {
+                SendChaosMachineMove(ItemStorageKind.Inventory, (byte)equipSlot);
+                inventory.BringToFront();
             }
             else if (inventory != null && inventory.Visible && inventory.DisplayRectangle.Contains(mousePos))
             {
                 Point invSlot = inventory.GetSlotAtScreenPositionPublic(mousePos);
                 if (invSlot.X >= 0 && inventory.CanPlaceAt(invSlot, _draggedItem))
                 {
-                    MoveItemToInventory(invSlot, inventory);
-                    dropped = true;
+                    SendChaosMachineMove(ItemStorageKind.Inventory, (byte)(InventoryControl.InventorySlotOffsetConstant +
+                        invSlot.Y * InventoryControl.Columns + invSlot.X));
+                    inventory.BringToFront();
                 }
             }
 
-            if (!dropped)
-            {
-                PlaceItemOnGrid(_draggedItem, _draggedOriginalSlot);
-            }
-
+            // Keep the original occupied until the server confirms the destination.
+            PlaceItemOnGrid(_draggedItem, _draggedOriginalSlot);
             _draggedItem = null;
             _draggedOriginalSlot = new Point(-1, -1);
             _pendingDropSlot = new Point(-1, -1);
         }
 
-        private void SendChaosMachineMove(Point fromSlot, Point toSlot)
+        private void SendChaosMachineMove(ItemStorageKind target, byte to)
         {
-            if (_networkManager == null) return;
-
-            byte from = (byte)(fromSlot.Y * Columns + fromSlot.X);
-            byte to = (byte)(toSlot.Y * Columns + toSlot.X);
-
-            var svc = _networkManager.GetCharacterService();
-            var state = _networkManager.GetCharacterState();
-            if (svc == null || state == null) return;
-
-            state.StashPendingChaosMachineMove(from, to);
-            _logger?.LogInformation("ChaosMachine move requested: {From} -> {To}", from, to);
-
-            var raw = _draggedItem?.RawData ?? Array.Empty<byte>();
-            var version = _networkManager.TargetVersion;
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await svc.SendStorageItemMoveAsync(ItemStorageKind.ChaosMachine, from, ItemStorageKind.ChaosMachine, to, version, raw);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Failed to move item inside chaos machine.");
-                }
-
-                await Task.Delay(1200);
-                if (_networkManager != null && state.IsChaosMachineMovePending(from, to))
-                {
-                    MuGame.ScheduleOnMainThread(state.RaiseChaosMachineItemsChanged);
-                }
-            });
-        }
-
-        private void MoveItemToInventory(Point targetSlot, InventoryControl inventory)
-        {
-            if (_draggedItem == null) return;
-
-            byte fromSlot = (byte)(_draggedOriginalSlot.Y * Columns + _draggedOriginalSlot.X);
-            byte toSlot = (byte)(InventoryControl.InventorySlotOffsetConstant +
-                                 (targetSlot.Y * InventoryControl.Columns) + targetSlot.X);
-
+            byte from = (byte)(_draggedOriginalSlot.Y * Columns + _draggedOriginalSlot.X);
             var svc = _networkManager?.GetCharacterService();
-            var state = _networkManager?.GetCharacterState();
-            var version = _networkManager?.TargetVersion ?? TargetProtocolVersion.Season6;
-            var raw = _draggedItem.RawData ?? Array.Empty<byte>();
+            var source = StorageKind;
+            if (svc == null || _characterState?.TryBeginStorageMove(source, from, target, to) != true)
+                return;
 
-            if (svc != null && state != null)
-            {
-                state.StashPendingChaosMachineMove(fromSlot, 0xFF);
-
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await svc.SendStorageItemMoveAsync(ItemStorageKind.ChaosMachine, fromSlot, ItemStorageKind.Inventory, toSlot, version, raw);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogError(ex, "Failed to move item from chaos machine to inventory.");
-                    }
-                });
-            }
-
-            _items.Remove(_draggedItem);
-            inventory?.BringToFront();
+            _ = svc.SendStorageItemMoveAsync(source, from, target, to, _networkManager.TargetVersion, _draggedItem.RawData);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -1520,6 +1673,12 @@ namespace Client.Main.Controls.UI.Game
 
         private bool CanCloseWindow(out string blockReason)
         {
+            if (_characterState?.PendingStorageMove?.IsMix == true)
+            {
+                blockReason = "Please wait for the item move to finish.";
+                return false;
+            }
+
             if (_mixInProgress)
             {
                 blockReason = "Mix is in progress. Please wait for the result.";
@@ -1539,7 +1698,7 @@ namespace Client.Main.Controls.UI.Game
                 return false;
             }
 
-            if (_items.Count > 0)
+            if (_items.Count > 0 || _characterState?.GetChaosMachineItems().Count > 0)
             {
                 blockReason = "Remove all items from the Chaos Mix box before closing.";
                 return false;

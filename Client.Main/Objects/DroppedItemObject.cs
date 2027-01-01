@@ -13,6 +13,7 @@ using Client.Main.Core.Utilities;
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading.Tasks;
 using Client.Main.Controls.UI.Game.Inventory;
 using Client.Main.Helpers;
 using Client.Main.Content;
@@ -28,22 +29,19 @@ namespace Client.Main.Objects
     public class DroppedItemObject : WorldObject
     {
         // ─────────────────── constants
-        private const float HeightOffset = 55f; // Item exactly at terrain level - model will be positioned above
+        private const float TerrainPenetrationClearance = 2f;
         private const float PickupRange = 300f;
         private const float LabelOffsetZ = 10f;
         private const int LabelPixelGap = 20;
         private const float BoundingPadding = 2f; // Small padding for interaction
-        private const int MaxCoinModels = 30;
-        private const int RenderCullStartCount = 80;
-        private const int MaxRenderedModelsPerFrame = 220;
-        private const double FrameTimeMs = 1000.0 / 60.0; // ~16.67ms at 60 FPS, used for frame ID generation
+        private const int MaxZenCoins = 80;
+        private const float FreshDropStartHeight = 180f;
+        private const float FreshDropInitialGravity = 20f;
+        private const float FreshDropGravityStep = 6f;
         private const float LabelVisibilityDistSq = 2000f * 2000f; // Squared distance for label visibility check
 
-        // Per-tile stable selection to avoid flicker when many drops stack on the same tile.
-        private static readonly Dictionary<int, ushort> _tileSelectedRawId = new(512);
-        private static uint _cullFrameId = uint.MaxValue;
-        private static uint _strideFrameId = uint.MaxValue;
-        private static int _globalStride = 1;
+        internal int TileKey => HashCode.Combine(_scope.PositionX, _scope.PositionY);
+        internal bool RenderVisuals { get; set; } = true;
 
         // ─────────────────── deps / state
         private ScopeObject _scope;
@@ -55,21 +53,47 @@ namespace Client.Main.Objects
         private bool _pickedUp;
         private ModelObject _modelObj; // Optional 3D model when available
         private ItemDefinition _definition;
+        private ItemDatabase.ItemDetails _itemDetails;
         private bool _isMoney;
+        private bool _isFreshDrop;
         private Color _labelColor;
         private readonly List<ModelObject> _coinModels = new List<ModelObject>(); // Multiple coins for money piles
-        private DroppedItemShineEffect _shineEffect;
-        private bool _renderVisualsThisFrame = true;
-        private uint _cachedFrameId;
-        private int _cachedTileKey;
+        private readonly DroppedItemVisual _visual = new();
+        private int _loadGeneration;
+        private bool _visualContentReady;
+        private bool _terrainPlacementReady;
+        private bool _freshDropMotionInitialized;
+        private bool _freshDropInFlight;
+        private float _freshDropGroundZ;
+        private float _freshDropGravity;
 
         // ─────────────────── public helpers
         public ushort RawId => _scope?.RawId ?? 0;
-        public new string DisplayName { get; private set; }
-        internal int TileKey => _scope != null ? HashCode.Combine(_scope.PositionX, _scope.PositionY) : 0;
-        internal bool RenderVisuals { get => _renderVisualsThisFrame; set => _renderVisualsThisFrame = value; }
+        internal int LoadGeneration => _loadGeneration;
         internal bool Represents(ScopeObject entry) => ReferenceEquals(_scope, entry);
-        internal void PrepareRenderResourcesForFirstFrame() { }
+        public new string DisplayName { get; private set; }
+        internal Vector3 ShineAngle => _modelObj?.Angle
+            ?? (_coinModels.Count > 0 ? _coinModels[0].Angle : Vector3.Zero);
+
+        internal void PrepareRenderResourcesForFirstFrame()
+        {
+            _modelObj?.PrepareRenderResourcesForFirstFrame();
+            for (int i = 0; i < _coinModels.Count; i++)
+                _coinModels[i]?.PrepareRenderResourcesForFirstFrame();
+        }
+
+        internal async Task PrepareGpuTexturesForFirstFrameAsync()
+        {
+            if (_modelObj != null)
+                await _modelObj.PrepareGpuTexturesForFirstFrameAsync().ConfigureAwait(false);
+
+            for (int i = 0; i < _coinModels.Count; i++)
+            {
+                ModelObject coin = _coinModels[i];
+                if (coin != null)
+                    await coin.PrepareGpuTexturesForFirstFrameAsync().ConfigureAwait(false);
+            }
+        }
 
         // Pool
         private static readonly System.Collections.Concurrent.ConcurrentBag<DroppedItemObject> _pool = new();
@@ -78,26 +102,28 @@ namespace Client.Main.Objects
               ScopeObject scope,
               ushort mainPlayerId,
               CharacterService charSvc,
-              ILogger<DroppedItemObject> logger = null)
+              ILogger<DroppedItemObject> logger = null,
+              bool isFreshDrop = false)
         {
             if (_pool.TryTake(out var obj))
             {
-                obj.ResetFromScope(scope, mainPlayerId, charSvc, logger);
+                obj.ResetFromScope(scope, mainPlayerId, charSvc, logger, isFreshDrop);
                 return obj;
             }
-            return new DroppedItemObject(scope, mainPlayerId, charSvc, logger);
+            return new DroppedItemObject(scope, mainPlayerId, charSvc, logger, isFreshDrop);
         }
 
         public void Recycle()
         {
-            try
-            {
-                Dispose();
-            }
-            finally
-            {
+            _loadGeneration++;
+
+            // Never return an object to the pool while an old asynchronous Load() can still
+            // write to it. Such an object is simply left for normal GC after its load exits.
+            bool canReturnToPool = !IsLoadInProgress;
+            Dispose();
+
+            if (canReturnToPool && !IsLoadInProgress)
                 _pool.Add(this);
-            }
         }
 
         // =====================================================================
@@ -105,18 +131,24 @@ namespace Client.Main.Objects
               ScopeObject scope,
               ushort mainPlayerId,
               CharacterService charSvc,
-              ILogger<DroppedItemObject> logger = null)
+              ILogger<DroppedItemObject> logger = null,
+              bool isFreshDrop = false)
         {
-            ResetFromScope(scope, mainPlayerId, charSvc, logger);
+            ResetFromScope(scope, mainPlayerId, charSvc, logger, isFreshDrop);
         }
 
         private void ResetFromScope(
             ScopeObject scope,
             ushort mainPlayerId,
             CharacterService charSvc,
-            ILogger<DroppedItemObject> logger)
+            ILogger<DroppedItemObject> logger,
+            bool isFreshDrop)
         {
+            if (!TryResetLifecycleForReuse())
+                throw new InvalidOperationException("A dropped item was reused while its previous load was still running.");
+
             _scope = scope ?? throw new ArgumentNullException(nameof(scope));
+            _loadGeneration++;
             _mainPlayerId = mainPlayerId;
             _charSvc = charSvc ?? throw new ArgumentNullException(nameof(charSvc));
             _log = logger ?? ModelObject.AppLoggerFactory?.CreateLogger<DroppedItemObject>() ?? NullLogger<DroppedItemObject>.Instance;
@@ -129,9 +161,16 @@ namespace Client.Main.Objects
             _modelObj = null;
             _definition = null;
             _isMoney = false;
+            _isFreshDrop = isFreshDrop;
             _coinModels.Clear();
-            _shineEffect = null;
-            _renderVisualsThisFrame = true;
+            _visual.Reset();
+            _visualContentReady = false;
+            _terrainPlacementReady = false;
+            _freshDropMotionInitialized = false;
+            _freshDropInFlight = false;
+            _freshDropGroundZ = 0f;
+            _freshDropGravity = 0f;
+            RenderVisuals = true;
 
             // Initialize position at ground level (will be adjusted in Load() after terrain height is known)
             Position = new(
@@ -156,20 +195,24 @@ namespace Client.Main.Objects
                 _isMoney = true;
             }
 
+            _itemDetails = itemDetails;
             DisplayName = FormatItemDisplayName(baseName, itemDetails);
             _labelColor = GetLabelColor(scope, itemDetails);
         }
 
         // =====================================================================
-        public override async Task Load()
-        {
-            await base.Load();
+public override async Task Load()
+{
+var loadGeneration = _loadGeneration;
+await base.Load();
+var world = World;
+if (Status != GameControlStatus.Ready || !CanContinueLoad(world, loadGeneration))
+return;
 
-            if (World != null)
-            {
-                float z = World.Terrain.RequestTerrainHeight(Position.X, Position.Y);
-                Position = new(Position.X, Position.Y, z + HeightOffset);
-            }
+            // Terrain can still be loading when scope objects begin initialization. Do not
+            // permanently lock the drop to Z=0; placement is retried from Update until both
+            // terrain and the visual model are ready.
+            TryFinalizeTerrainPlacement(world);
 
             _font = GraphicsManager.Instance.Font;
 
@@ -178,53 +221,32 @@ namespace Client.Main.Objects
             {
                 try
                 {
-                    var bmd = await BMDLoader.Instance.Prepare("Item\\Gold01.bmd");
+var bmd = await BMDLoader.Instance.Prepare("Item\\Gold01.bmd");
+if (!CanContinueLoad(world, loadGeneration))
+return;
                     if (bmd == null)
                     {
                         _log.LogWarning("Gold coin BMD model is null after loading");
                         return;
                     }
 
-                    // Determine coin count based on amount (more zen = more coins, capped at reasonable number)
+                    // SourceMain5.2 RenderZen: clamp(sqrt(amount) / 2, 3, 80).
                     var moneyScope = _scope as MoneyScopeObject;
-                    int coinCount = Math.Min(CalculateCoinCount(moneyScope?.Amount ?? 0), MaxCoinModels);
+                    int coinCount = CalculateCoinCount(moneyScope?.Amount ?? 0);
+                    var model = new DroppedZenModel();
+                    model.Model = bmd;
+                    model.Angle = new Vector3(0f, 0f, MathHelper.ToRadians(-45f));
+                    model.Scale = 0.8f;
+                    model.LightEnabled = true;
+                    model.ConfigureCoinLayout(coinCount, RawId);
 
-                    // Use deterministic random based on RawId for consistent results
-                    var random = new Random(RawId);
-
-                    // Create multiple coins in a pile with anti-collision positioning
-                    for (int i = 0; i < coinCount; i++)
-                    {
-                        var model = new DroppedItemModel();
-                        model.Model = bmd;
-
-                        // Position coins in a circular pile pattern with vertical stacking
-                        float radius = (float)Math.Sqrt(i) * 8f; // Spiral outward
-                        float angle = i * 2.4f; // Golden angle for even distribution
-                        float offsetX = (float)Math.Cos(angle) * radius;
-                        float offsetY = (float)Math.Sin(angle) * radius;
-                        float offsetZ = (i / 3) * 2f + 1f; // Stack coins, start slightly above ground
-
-                        // Add small random variation to prevent perfect alignment
-                        offsetX += (float)(random.NextDouble() - 0.5) * 4f;
-                        offsetY += (float)(random.NextDouble() - 0.5) * 4f;
-                        offsetZ += (float)(random.NextDouble() - 0.5) * 1f;
-
-                        model.Position = new Vector3(offsetX, offsetY, offsetZ);
-
-                        // Coins lie flat with slight Z rotation for variety
-                        float rotZ = (float)(random.NextDouble() * Math.PI * 2);
-                        model.Angle = new Vector3(0, 0, rotZ);
-
-                        model.Scale = 0.8f;
-                        model.LightEnabled = true;
-
-                        Children.Add(model);
-                        await model.Load();
-                        _coinModels.Add(model);
-                    }
+                    if (!await TryLoadChildModel(model, world, loadGeneration))
+                        return;
+                    _coinModels.Add(model);
 
                     RecenterCoinsAndFitBoundingBox();
+                    _visualContentReady = true;
+                    TryFinalizeTerrainPlacement(world);
                     _log.LogDebug("Gold coin pile loaded with {Count} coins at position {Pos}", coinCount, Position);
                     AttachShineEffect();
                     return; // 3D model loaded
@@ -242,8 +264,10 @@ namespace Client.Main.Objects
                 {
                     try
                     {
-                        var bmd = await BMDLoader.Instance.Prepare(_definition.TexturePath);
-                        var model = new DroppedItemModel();
+var bmd = await BMDLoader.Instance.Prepare(_definition.TexturePath);
+if (!CanContinueLoad(world, loadGeneration))
+return;
+var model = new DroppedItemModel();
                         model.Model = bmd;
                         model.ItemDefinition = _definition;
 
@@ -260,12 +284,23 @@ namespace Client.Main.Objects
                         model.Scale = 0.6f;
                         model.LightEnabled = true;
 
-                        Children.Add(model);
-                        await model.Load();
-                        _modelObj = model;
+                        // SourceMain5.2 RenderItem draws drops through RenderPartObject, so they
+                        // show the same upgrade, excellent and ancient effects as equipped items.
+                        model.MaterialItemGroup = _definition.Group;
+                        model.MaterialItemIndex = _definition.Id;
+                        model.ItemLevel = _itemDetails.Level;
+                        model.IsExcellentItem = _itemDetails.IsExcellent;
+                        model.IsAncientItem = _itemDetails.IsAncient;
 
-                        // Position model so its bottom touches the ground
+if (!await TryLoadChildModel(model, world, loadGeneration))
+return;
+_modelObj = model;
+
+                        // Position model so its bottom touches the parent ground plane, then
+                        // lift the complete rotated model only when a terrain triangle penetrates it.
                         PositionModelOnGround(model);
+                        _visualContentReady = true;
+                        TryFinalizeTerrainPlacement(world);
 
                         AttachShineEffect();
                         return; // 3D model loaded
@@ -277,10 +312,76 @@ namespace Client.Main.Objects
                 }
             }
 
+            _visualContentReady = true;
+            TryFinalizeTerrainPlacement(world);
             AttachShineEffect();
         }
 
         // =====================================================================
+        private bool CanContinueLoad(Client.Main.Controls.WorldControl expectedWorld, int loadGeneration)
+        {
+            return expectedWorld != null
+                && ReferenceEquals(World, expectedWorld)
+                && _loadGeneration == loadGeneration
+                && Status != GameControlStatus.Disposed;
+        }
+
+        private async Task<bool> TryLoadChildModel(ModelObject model, Client.Main.Controls.WorldControl expectedWorld, int loadGeneration)
+        {
+            if (model == null || !CanContinueLoad(expectedWorld, loadGeneration))
+                return false;
+
+            Children.Add(model);
+
+            if (!CanContinueLoad(expectedWorld, loadGeneration))
+                return false;
+
+            await model.Load();
+            return model.Status == GameControlStatus.Ready && CanContinueLoad(expectedWorld, loadGeneration);
+        }
+
+        /// <summary>
+        /// Places the parent drop on the current terrain and then applies a geometry-aware lift.
+        /// The operation is retried while TerrainControl is still loading, so a temporary height
+        /// value of zero can never become the permanent world position of the item.
+        /// </summary>
+        private bool TryFinalizeTerrainPlacement(Client.Main.Controls.WorldControl expectedWorld)
+        {
+            if (!_visualContentReady ||
+                expectedWorld == null ||
+                !ReferenceEquals(World, expectedWorld) ||
+                expectedWorld.Terrain == null ||
+                expectedWorld.Terrain.Status != GameControlStatus.Ready)
+            {
+                _terrainPlacementReady = false;
+                return false;
+            }
+
+            float groundZ = expectedWorld.Terrain.RequestTerrainHeight(Position.X, Position.Y);
+            if (float.IsNaN(groundZ) || float.IsInfinity(groundZ))
+            {
+                _terrainPlacementReady = false;
+                return false;
+            }
+
+            // Always restart from the terrain height at the drop center. LiftVisualsAboveTerrain
+            // then accounts for slopes under every transformed vertex of the item model.
+            Position = new Vector3(Position.X, Position.Y, groundZ);
+            LiftVisualsAboveTerrain();
+            _freshDropGroundZ = Position.Z;
+
+            if (_isFreshDrop && !_freshDropMotionInitialized)
+            {
+                _freshDropMotionInitialized = true;
+                _freshDropInFlight = true;
+                _freshDropGravity = FreshDropInitialGravity;
+                Position = new Vector3(Position.X, Position.Y, _freshDropGroundZ + FreshDropStartHeight);
+            }
+
+            _terrainPlacementReady = true;
+            return true;
+        }
+
         /// <summary>
         /// Positions the model so its lowest vertex touches the ground (parent's Z=0 in local space).
         /// Calculates bounding box directly from model geometry.
@@ -302,6 +403,8 @@ namespace Client.Main.Objects
             // Find model bounds directly from vertices
             Vector3 min = new Vector3(float.MaxValue);
             Vector3 max = new Vector3(float.MinValue);
+            Vector3 rawMin = new Vector3(float.MaxValue);
+            Vector3 rawMax = new Vector3(float.MinValue);
             bool hasVertices = false;
 
             // Build rotation matrix from model angle
@@ -325,6 +428,8 @@ namespace Client.Main.Objects
                     // Vertex position in model's local space
                     Vector3 localPos = new Vector3(vert.Position.X, vert.Position.Y, vert.Position.Z);
                     Vector3 transformedPos = Vector3.Transform(localPos, boneMatrix);
+                    rawMin = Vector3.Min(rawMin, transformedPos);
+                    rawMax = Vector3.Max(rawMax, transformedPos);
 
                     // Apply model rotation
                     Vector3 rotatedPos = Vector3.Transform(transformedPos, rotationMatrix);
@@ -345,6 +450,25 @@ namespace Client.Main.Objects
                     new Vector3(-20, -20, 0),
                     new Vector3(20, 20, 40));
                 return;
+            }
+
+            // Keep compact drops such as pets from obscuring neighbouring items.
+            float groundExtentCap = (_definition?.Width, _definition?.Height) switch
+            {
+                (1, 1) => 80f,
+                (1, 2) => 90f,
+                (2, 2) => 100f,
+                (2, 3) => 160f,
+                _ => float.MaxValue,
+            };
+            Vector3 rawSize = rawMax - rawMin;
+            float groundExtent = MathF.Max(rawSize.X, MathF.Max(rawSize.Y, rawSize.Z)) * model.Scale;
+            if (groundExtent > groundExtentCap)
+            {
+                float shrink = groundExtentCap / groundExtent;
+                model.Scale *= shrink;
+                min *= shrink;
+                max *= shrink;
             }
 
             // Move model up so its lowest point is at Z=0 (ground level)
@@ -368,12 +492,89 @@ namespace Client.Main.Objects
 
         // =====================================================================
         /// <summary>
+        /// Lifts the parent drop only by the amount required to keep every rendered
+        /// model vertex above the actual terrain triangles. Existing placement is
+        /// preserved when there is no penetration.
+        /// </summary>
+        private void LiftVisualsAboveTerrain()
+        {
+            if (World?.Terrain == null)
+                return;
+
+            float requiredLift = 0f;
+
+            if (_modelObj != null)
+                requiredLift = MathF.Max(requiredLift, CalculateRequiredTerrainLift(_modelObj));
+
+            for (int i = 0; i < _coinModels.Count; i++)
+                requiredLift = MathF.Max(requiredLift, CalculateRequiredTerrainLift(_coinModels[i]));
+
+            if (requiredLift <= 0.001f || float.IsNaN(requiredLift) || float.IsInfinity(requiredLift))
+                return;
+
+            Position = new Vector3(Position.X, Position.Y, Position.Z + requiredLift);
+        }
+
+        /// <summary>
+        /// Calculates how far a child model must be lifted so none of its transformed
+        /// vertices are below the terrain surface. This runs once when the drop loads.
+        /// </summary>
+        private float CalculateRequiredTerrainLift(ModelObject model)
+        {
+            if (model?.Model?.Meshes == null || World?.Terrain == null)
+                return 0f;
+
+            var bones = model.GetBoneTransforms();
+            Matrix rotationMatrix = Matrix.CreateRotationX(model.Angle.X) *
+                                    Matrix.CreateRotationY(model.Angle.Y) *
+                                    Matrix.CreateRotationZ(model.Angle.Z);
+
+            float requiredLift = 0f;
+
+            foreach (var mesh in model.Model.Meshes)
+            {
+                if (mesh?.Vertices == null)
+                    continue;
+
+                foreach (var vert in mesh.Vertices)
+                {
+                    Matrix boneMatrix = Matrix.Identity;
+                    if (bones != null && vert.Node >= 0 && vert.Node < bones.Length)
+                        boneMatrix = bones[vert.Node];
+
+                    Vector3 localPos = new Vector3(vert.Position.X, vert.Position.Y, vert.Position.Z);
+                    Vector3 transformedPos = Vector3.Transform(localPos, boneMatrix);
+                    transformedPos = Vector3.Transform(transformedPos, rotationMatrix) * model.Scale;
+                    transformedPos += model.Position;
+
+                    float worldX = Position.X + transformedPos.X;
+                    float worldY = Position.Y + transformedPos.Y;
+                    float vertexWorldZ = Position.Z + transformedPos.Z;
+                    float terrainZ = World.Terrain.RequestTerrainHeight(worldX, worldY);
+
+                    float penetration = terrainZ + TerrainPenetrationClearance - vertexWorldZ;
+                    if (penetration > requiredLift)
+                        requiredLift = penetration;
+                }
+            }
+
+            return requiredLift;
+        }
+
+        // =====================================================================
+        /// <summary>
         /// Centers coin pile and fits bounding box for money drops.
         /// </summary>
         private void RecenterCoinsAndFitBoundingBox()
         {
             if (_coinModels.Count == 0)
                 return;
+
+            if (_coinModels.Count == 1 && _coinModels[0] is DroppedZenModel zenModel)
+            {
+                BoundingBoxLocal = zenModel.PileBounds;
+                return;
+            }
 
             // Calculate bounds from coin positions
             Vector3 min = new Vector3(float.MaxValue);
@@ -416,30 +617,45 @@ namespace Client.Main.Objects
         // =====================================================================
         public override void Update(GameTime gameTime)
         {
+            if (!_terrainPlacementReady && _visualContentReady && World != null)
+                TryFinalizeTerrainPlacement(World);
+
+            if (_terrainPlacementReady && _freshDropInFlight)
+            {
+                float factor = MathF.Max(0.01f, FPSCounter.Instance.FPS_ANIMATION_FACTOR);
+                Position = new Vector3(
+                    Position.X,
+                    Position.Y,
+                    Position.Z + _freshDropGravity * factor);
+                _freshDropGravity -= FreshDropGravityStep * factor;
+
+                if (Position.Z <= _freshDropGroundZ)
+                {
+                    Position = new Vector3(Position.X, Position.Y, _freshDropGroundZ);
+                    _freshDropInFlight = false;
+                }
+            }
+
+            // SourceMain5.2 moves the drop before calling CreateShiny. Updating the
+            // vertical motion first keeps the particle origin on the current frame.
             base.Update(gameTime);
-
-            if (!Visible)
-                return;
-
-            UpdateCullSelection(gameTime);
         }
 
         // =====================================================================
         public override void Draw(GameTime gameTime)
         {
-            if (!Visible) return;
+            if (!Visible || !_terrainPlacementReady) return;
 
             DrawBoundingBox3D();
 
-            _renderVisualsThisFrame = ShouldRenderVisualsThisFrame();
-            if (!_renderVisualsThisFrame)
+            if (!RenderVisuals)
                 return;
 
             var objects = Children;
             for (int i = 0; i < objects.Count; i++)
             {
                 var child = objects[i];
-                if (ReferenceEquals(child, _shineEffect))
+                if (_visual.IsShineEffect(child))
                     continue;
 
                 child.Draw(gameTime);
@@ -449,16 +665,16 @@ namespace Client.Main.Objects
         // =====================================================================
         public override void DrawAfter(GameTime gameTime)
         {
-            if (!Visible) return;
+            if (!Visible || !_terrainPlacementReady) return;
 
-            if (!_renderVisualsThisFrame)
+            if (!RenderVisuals)
                 return;
 
             var objects = Children;
             for (int i = 0; i < objects.Count; i++)
             {
                 var child = objects[i];
-                if (ReferenceEquals(child, _shineEffect))
+                if (_visual.IsShineEffect(child))
                     continue;
 
                 child.DrawAfter(gameTime);
@@ -531,96 +747,74 @@ namespace Client.Main.Objects
 
         private int CalculateCoinCount(uint zenAmount)
         {
-            var random = new Random(RawId);
-
-            if (zenAmount < 100)
-                return random.Next(2, 5);
-            if (zenAmount < 1000)
-                return random.Next(4, 7);
-            if (zenAmount < 10000)
-                return random.Next(6, 10);
-            if (zenAmount < 100000)
-                return random.Next(9, 14);
-            if (zenAmount < 1000000)
-                return random.Next(12, 17);
-
-            return random.Next(15, 21);
+            int coinCount = (int)MathF.Sqrt(zenAmount) / 2;
+            return Math.Clamp(coinCount, 3, MaxZenCoins);
         }
 
         private Color GetLabelColor(ScopeObject s, ItemDatabase.ItemDetails details)
         {
-            if (details.IsAncient) return new Color(0, 255, 128);
-            if (details.IsExcellent) return new Color(128, 255, 128);
-            if (details.Level >= 7) return Color.Gold;
-            if (details.HasBlueOptions) return new Color(130, 180, 255);
-            if (details.Level >= 3) return new Color(255, 165, 0);
-            if (details.Level >= 1) return Color.White;
-            if (s is MoneyScopeObject) return Color.Gold;
-            return Color.Gray;
+            if (s is MoneyScopeObject)
+                return new Color(255, 204, 26);
+
+            if (s is ItemScopeObject item && ItemDatabase.IsJewelItem(item.ItemData.Span))
+                return new Color(255, 204, 26);
+
+            if (details.IsAncient)
+                return new Color(0, 255, 0);
+
+            if (details.IsExcellent)
+                return new Color(26, 255, 128);
+
+            if (details.Level >= 7)
+                return new Color(255, 204, 26);
+
+            if (details.HasBlueOptions)
+                return new Color(102, 179, 255);
+
+            if (details.Level == 0)
+                return new Color(179, 179, 179);
+
+            if (details.Level < 3)
+                return new Color(230, 230, 230);
+
+            if (details.Level < 5)
+                return new Color(255, 128, 51);
+
+            return new Color(102, 179, 255);
         }
 
         public override void DrawHoverName()
         {
-            if (_pickedUp || Hidden)
+            if (!_terrainPlacementReady)
                 return;
 
             if (_font == null)
                 _font = GraphicsManager.Instance.Font;
-            if (_font == null || GraphicsDevice == null || Camera.Instance == null)
-                return;
 
             bool near = false;
             if (World is Controls.WalkableWorldControl w && w.Walker != null)
                 near = Vector3.DistanceSquared(w.Walker.Position, Position) <= LabelVisibilityDistSq;
+
             if (!near || World?.Scene?.Status != GameControlStatus.Ready)
                 return;
 
-            // CONTRACT: Dropped item labels are batched in BaseScene.Draw() with a single
-            // SpriteBatch Begin/End. Callers MUST ensure a SpriteBatch is active before calling.
-            // This avoids expensive per-item Begin/End overhead when many items are on screen.
+            // Dropped item labels are batched in BaseScene.Draw() with a single
+            // Begin/End. Callers ensure a SpriteBatch is active before calling.
             if (!SpriteBatchScope.BatchIsBegun)
                 return;
 
-            string text = DisplayName;
-            float baseScale = 10f / Client.Main.Constants.BASE_FONT_SIZE;
-            float scale = baseScale * UiScaler.Scale * Constants.RENDER_SCALE;
-            var color = _labelColor;
-
             Vector3 anchor = new(Position.X, Position.Y, BoundingBoxWorld.Max.Z + LabelOffsetZ);
-            Vector3 screen = GraphicsDevice.Viewport.Project(
+            WorldLabelRenderer.DrawWorldLabel(
+                GraphicsManager.Instance.Sprite,
+                GraphicsDevice,
+                _font,
+                DisplayName,
                 anchor,
+                _labelColor,
+                Color.Black * 0.55f,
                 Camera.Instance.Projection,
                 Camera.Instance.View,
-                Matrix.Identity);
-
-            if (screen.Z < 0f || screen.Z > 1f)
-                return;
-
-            var sb = GraphicsManager.Instance.Sprite;
-            Vector2 textSize = _font.MeasureString(text) * scale;
-            int padX = 4, padY = 2;
-            int width = (int)(textSize.X) + padX * 2;
-            int height = (int)(textSize.Y) + padY * 2;
-            var rect = new Rectangle(
-                (int)(screen.X - width / 2f),
-                (int)(screen.Y - height - LabelPixelGap),
-                width, height);
-            float layer = 0f;
-            sb.Draw(GraphicsManager.Instance.Pixel, rect, null, new Color(0, 0, 0, 160), 0f, Vector2.Zero, SpriteEffects.None, layer);
-            sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(rect.X, rect.Y, rect.Width, 1), null, Color.White * 0.3f, 0f, Vector2.Zero, SpriteEffects.None, layer);
-            sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(rect.X, rect.Bottom - 1, rect.Width, 1), null, Color.White * 0.3f, 0f, Vector2.Zero, SpriteEffects.None, layer);
-            sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(rect.X, rect.Y, 1, rect.Height), null, Color.White * 0.3f, 0f, Vector2.Zero, SpriteEffects.None, layer);
-            sb.Draw(GraphicsManager.Instance.Pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), null, Color.White * 0.3f, 0f, Vector2.Zero, SpriteEffects.None, layer);
-            sb.DrawString(
-                _font,
-                text,
-                new Vector2(rect.X + padX, rect.Y + padY),
-                color,
-                0f,
-                Vector2.Zero,
-                scale,
-                SpriteEffects.None,
-                layer);
+                10f / Constants.BASE_FONT_SIZE * UiScaler.Scale * Constants.RENDER_SCALE);
         }
 
         public void ResetPickupState()
@@ -630,84 +824,15 @@ namespace Client.Main.Objects
 
         private void AttachShineEffect()
         {
-            if (_shineEffect != null)
-                return;
-
-            _shineEffect = new DroppedItemShineEffect();
-            Children.Add(_shineEffect);
-            _ = _shineEffect.Load();
+            _visual.AttachShineEffect(this);
         }
 
         internal void DrawShineEffect(GameTime gameTime)
         {
-            if (!Visible || _pickedUp)
-                return;
-
-            if (Camera.Instance?.Frustum != null && !Camera.Instance.Frustum.Intersects(BoundingBoxWorld))
-                return;
-
-            if (!_renderVisualsThisFrame)
-                return;
-
-            _shineEffect?.Draw(gameTime);
+            if (_terrainPlacementReady)
+                _visual.DrawShineEffect(this, gameTime, _pickedUp, RenderVisuals);
         }
 
-        private void UpdateCullSelection(GameTime gameTime)
-        {
-            if (World is not Controls.WorldControl worldControl)
-                return;
-
-            if (worldControl.DroppedItems.Count < RenderCullStartCount)
-                return;
-
-            _cachedFrameId = (uint)(gameTime.TotalGameTime.TotalMilliseconds / FrameTimeMs);
-            if (_cullFrameId != _cachedFrameId)
-            {
-                _cullFrameId = _cachedFrameId;
-                _tileSelectedRawId.Clear();
-                _strideFrameId = uint.MaxValue;
-                _globalStride = 1;
-            }
-
-            _cachedTileKey = HashCode.Combine(_scope.PositionX, _scope.PositionY);
-            if (_tileSelectedRawId.TryGetValue(_cachedTileKey, out ushort selected))
-            {
-                if (RawId < selected)
-                    _tileSelectedRawId[_cachedTileKey] = RawId;
-            }
-            else
-            {
-                _tileSelectedRawId[_cachedTileKey] = RawId;
-            }
-        }
-
-        private bool ShouldRenderVisualsThisFrame()
-        {
-            if (World is not Controls.WorldControl worldControl)
-                return true;
-
-            // Only start culling when drops are numerous enough to impact FPS.
-            if (worldControl.DroppedItems.Count < RenderCullStartCount)
-                return true;
-
-            // Use cached values from UpdateCullSelection; fallback if Update didn't run.
-            if (_cullFrameId != _cachedFrameId)
-                return true;
-
-            if (!_tileSelectedRawId.TryGetValue(_cachedTileKey, out ushort selected) || selected != RawId)
-                return false;
-
-            if (_strideFrameId != _cachedFrameId)
-            {
-                int tileCount = _tileSelectedRawId.Count;
-                _globalStride = tileCount > MaxRenderedModelsPerFrame
-                    ? (int)MathF.Ceiling(tileCount / (float)MaxRenderedModelsPerFrame)
-                    : 1;
-                _strideFrameId = _cachedFrameId;
-            }
-
-            return _globalStride <= 1 || (RawId % _globalStride) == 0;
-        }
     }
 
     // Minimal model subclass used for dropped items
@@ -717,5 +842,107 @@ namespace Client.Main.Objects
         protected override bool AllowAnimationUpdates => false;
         protected override bool AllowLightingUpdates => false;
         protected override bool AllowDynamicLightingShader => false;
+
+        public DroppedItemModel()
+        {
+            RenderShadow = false;
+            // RenderPartObjectEffect sprites of special items (Devil's Key, potions, weapons, wings).
+            AddItemEffect(new ItemLinkEffect { StandaloneItem = true });
+        }
+
+        public override void Update(GameTime gameTime)
+        {
+            ApplyItemObjectAttribute(gameTime.TotalGameTime.TotalMilliseconds);
+            base.Update(gameTime);
+        }
+
+        protected override bool IsOverlayOnlyMesh(int mesh) => IsSpecialItemOverlayOnlyMesh(mesh);
+
+        public override void Draw(GameTime gameTime)
+        {
+            base.Draw(gameTime);
+            DrawSpecialItemPasses(gameTime);
+        }
+    }
+
+    /// <summary>
+    /// Renders the source client's Zen coin heap with one loaded BMD. The original client
+    /// submits all coin transforms through BeginRenderCoinHeap; drawing the same model at
+    /// each source position keeps the same layout without allocating one GPU buffer set per
+    /// coin.
+    /// </summary>
+    internal sealed class DroppedZenModel : DroppedItemModel
+    {
+        private Vector3[] _coinPositions = Array.Empty<Vector3>();
+
+        public BoundingBox PileBounds { get; private set; }
+
+        public void ConfigureCoinLayout(int coinCount, ushort seed)
+        {
+            coinCount = Math.Clamp(coinCount, 3, 80);
+            _coinPositions = new Vector3[coinCount];
+
+            uint state = (uint)seed * 747796405u + 2891336453u;
+            int maxRadius = coinCount + 20;
+            Vector3 min = new Vector3(float.MaxValue);
+            Vector3 max = new Vector3(float.MinValue);
+            float coinRadius = 12f * Scale;
+            float coinHeight = 4f * Scale;
+
+            for (int i = 0; i < coinCount; i++)
+            {
+                int angleDegrees = NextValue(ref state, 360);
+                int radius = NextValue(ref state, maxRadius);
+                float angle = MathHelper.ToRadians(angleDegrees);
+                Vector3 position = new Vector3(
+                    MathF.Cos(angle) * radius,
+                    MathF.Sin(angle) * radius,
+                    0f);
+
+                _coinPositions[i] = position;
+                min = Vector3.Min(min, position - new Vector3(coinRadius, coinRadius, 0f));
+                max = Vector3.Max(max, position + new Vector3(coinRadius, coinRadius, coinHeight));
+            }
+
+            PileBounds = new BoundingBox(
+                new Vector3(min.X, min.Y, 0f),
+                new Vector3(max.X, max.Y, MathF.Max(max.Z, 10f)));
+        }
+
+        public override void Draw(GameTime gameTime)
+        {
+            if (!Visible)
+                return;
+
+            Vector3 originalPosition = Position;
+            for (int i = 0; i < _coinPositions.Length; i++)
+            {
+                Position = _coinPositions[i];
+                base.Draw(gameTime);
+            }
+
+            Position = originalPosition;
+        }
+
+        public override void DrawAfter(GameTime gameTime)
+        {
+            if (!Visible)
+                return;
+
+            Vector3 originalPosition = Position;
+            for (int i = 0; i < _coinPositions.Length; i++)
+            {
+                Position = _coinPositions[i];
+                base.DrawAfter(gameTime);
+            }
+
+            Position = originalPosition;
+        }
+
+        private static int NextValue(ref uint state, int exclusiveMax)
+        {
+            state = state * 1664525u + 1013904223u;
+            return (int)(state % (uint)exclusiveMax);
+        }
     }
 }

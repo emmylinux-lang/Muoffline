@@ -1,25 +1,21 @@
-using Client.Data.BMD;
-using Client.Main.Controllers;
 using Client.Main.Objects.Player;
 using Client.Main.Objects.Wings;
 using Client.Main.Controls;
-using Client.Main.Graphics;
-using Client.Main.Helpers;
 using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Client.Main.Content;
+using Client.Main.Core.Utilities;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
 using Client.Main.Models;
 using System;
 using System.Reflection;
+using Microsoft.Xna.Framework.Graphics;
 
 namespace Client.Main.Objects
 {
-    public abstract class NPCObject : WalkerObject
+    public abstract class NPCObject : WalkerObject, IEquippedCharacter
     {
-        internal virtual float InteractionRangeTiles => 4f;
         protected new ILogger _logger;
         private DateTime _lastClickTime = DateTime.MinValue;
         private const double CLICK_COOLDOWN_SECONDS = 0.5; // Global debounce for all NPCs
@@ -65,25 +61,17 @@ namespace Client.Main.Objects
             AnimationSpeed = 6f;
 
             // Initialize body part objects and link their animations to this parent object
-            HelmMask = new PlayerMaskHelmObject { LinkParentAnimation = true, Hidden = true };
-            Helm = new PlayerHelmObject { LinkParentAnimation = true };
-            Armor = new PlayerArmorObject { LinkParentAnimation = true };
-            Pants = new PlayerPantObject { LinkParentAnimation = true };
-            Gloves = new PlayerGloveObject { LinkParentAnimation = true };
-            Boots = new PlayerBootObject { LinkParentAnimation = true };
-            Weapon1 = new WeaponObject { };
-            Weapon2 = new WeaponObject { };
-            Wings = new WingObject { LinkParentAnimation = true, Hidden = true };
-
-            Children.Add(HelmMask);
-            Children.Add(Helm);
-            Children.Add(Armor);
-            Children.Add(Pants);
-            Children.Add(Gloves);
-            Children.Add(Boots);
-            Children.Add(Weapon1);
-            Children.Add(Weapon2);
-            Children.Add(Wings);
+            var equipmentVisuals = new EquipmentVisualSet();
+            HelmMask = equipmentVisuals.HelmMask;
+            Helm = equipmentVisuals.Helm;
+            Armor = equipmentVisuals.Armor;
+            Pants = equipmentVisuals.Pants;
+            Gloves = equipmentVisuals.Gloves;
+            Boots = equipmentVisuals.Boots;
+            Weapon1 = equipmentVisuals.Weapon1;
+            Weapon2 = equipmentVisuals.Weapon2;
+            Wings = equipmentVisuals.Wings;
+            equipmentVisuals.AddTo(Children);
         }
 
         public override void OnClick()
@@ -118,22 +106,13 @@ namespace Client.Main.Objects
                 }
             }
 
-            if (Configuration.GameSettingsStore.Current.NpcAssist)
-            {
-                if (TryQueueInteraction())
-                    return;
-            }
-            else if (MuGame.Instance?.ActiveScene?.World is WalkableWorldControl world &&
-                     world.Walker is Objects.Player.PlayerObject player &&
-                     Vector2.Distance(player.Location, Location) > 4f)
-            {
-                if (MuGame.Instance?.ActiveScene is Scenes.GameScene gameScene)
-                    gameScene.NotifyHudMessage("Hãy lại gần NPC để tương tác.");
+            if (TryQueueInteraction())
                 return;
-            }
 
             HandleClick();
         }
+
+        internal virtual float InteractionRangeTiles => 4f;
 
         internal void ExecuteInteraction()
         {
@@ -176,46 +155,32 @@ namespace Client.Main.Objects
             await Task.WhenAll(tasks);
         }
 
+        /// <summary>
+        /// Loads the five armour parts of an item set from the item database, the lookup players use. Sets whose
+        /// model files do not follow the item index resolve correctly this way (e.g. index 30 = Venom Mist is
+        /// <c>HDK_*02</c>, not <c>ArmorMale31</c>).
+        /// </summary>
         protected async Task SetBodyPartsFromItemsAsync(short itemIndex)
         {
             await Task.WhenAll(
-                LoadPartAsync(Helm, Core.Utilities.ItemDatabase.GetItemDefinition(7, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
-                LoadPartAsync(Armor, Core.Utilities.ItemDatabase.GetItemDefinition(8, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
-                LoadPartAsync(Pants, Core.Utilities.ItemDatabase.GetItemDefinition(9, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
-                LoadPartAsync(Gloves, Core.Utilities.ItemDatabase.GetItemDefinition(10, itemIndex)?.TexturePath?.Replace("Item/", "Player/")),
-                LoadPartAsync(Boots, Core.Utilities.ItemDatabase.GetItemDefinition(11, itemIndex)?.TexturePath?.Replace("Item/", "Player/")));
+                LoadPartAsync(Helm, ItemPlayerModelPath(7, itemIndex)),
+                LoadPartAsync(Armor, ItemPlayerModelPath(8, itemIndex)),
+                LoadPartAsync(Pants, ItemPlayerModelPath(9, itemIndex)),
+                LoadPartAsync(Gloves, ItemPlayerModelPath(10, itemIndex)),
+                LoadPartAsync(Boots, ItemPlayerModelPath(11, itemIndex)));
         }
 
-        protected async Task ConfigureNpcWingsAsync(string modelPath, int blendMesh = -1, Microsoft.Xna.Framework.Graphics.BlendState blendState = null)
-        {
-            var wingsModel = await BMDLoader.Instance.Prepare(modelPath);
-            if (wingsModel == null)
-                return;
-
-            var wingObj = new NpcWingModelObject
-            {
-                Model = wingsModel,
-                LinkParentAnimation = false,
-                ParentBoneLink = 47,
-                BlendMesh = blendMesh,
-                IsTransparent = blendState != null
-            };
-            if (blendState != null)
-            {
-                wingObj.BlendState = blendState;
-                wingObj.BlendMeshState = blendState;
-            }
-            Children.Add(wingObj);
-            await wingObj.Load();
-        }
-
-        private sealed class NpcWingModelObject : ModelObject { }
+        private static string ItemPlayerModelPath(byte group, short itemIndex) =>
+            ItemDatabase.GetItemDefinition(group, itemIndex)?.TexturePath?.Replace("Item/", "Player/");
 
         private async Task LoadPartAsync(ModelObject part, string modelPath)
         {
-            if (part != null)
+            if (part != null && !string.IsNullOrEmpty(modelPath))
             {
                 part.Model = await BMDLoader.Instance.Prepare(modelPath);
+                if (part == Helm)
+                    Helm.ModelPath = modelPath;
+
                 if (part.Model == null)
                 {
                     _logger?.LogDebug("Model part not found (this is often normal for NPCs): {Path}", modelPath);
@@ -223,10 +188,34 @@ namespace Client.Main.Objects
             }
         }
 
-        private const float NameplateHeadClearanceZ = 44f;
-        private const float NameplateFallbackClearanceZ = 14f;
-        private BMD _headBoneSourceModel;
-        private int _headBoneIndex = -1;
+        /// <summary>
+        /// Configures shared NPC wing attachment using a single authoritative child object.
+        /// Keeps animation linkage deterministic for player-model NPCs.
+        /// </summary>
+        protected async Task ConfigureNpcWingsAsync(string modelPath, int blendMesh = -1, BlendState blendState = null)
+        {
+            if (Wings == null)
+                return;
+
+            Wings.Hidden = false;
+            // Wings should attach to parent backbone (ParentBoneLink) instead of copying full parent animation,
+            // otherwise wing skeleton can become distorted for player-model NPCs.
+            Wings.LinkParentAnimation = false;
+            Wings.Model = await BMDLoader.Instance.Prepare(modelPath);
+
+            if (Wings.Model == null)
+            {
+                Wings.Hidden = true;
+                _logger?.LogWarning("Could not load NPC wings model: {Path}", modelPath);
+                return;
+            }
+
+            Wings.BlendMesh = blendMesh;
+            if (blendState != null)
+            {
+                Wings.BlendMeshState = blendState;
+            }
+        }
 
         public override void Update(GameTime gameTime)
         {
@@ -240,56 +229,6 @@ namespace Client.Main.Objects
                     PlayAction((ushort)PlayerAction.PlayerStopMale);
                 }
             }
-        }
-
-        public override void DrawAfter(GameTime gameTime)
-        {
-            base.DrawAfter(gameTime);
-            DrawNameplate();
-        }
-
-        public override void DrawHoverName()
-        {
-            // NPC nameplates are drawn persistently; skip hover-only name rendering.
-        }
-
-        private void DrawNameplate()
-        {
-            if (Hidden || !Visible)
-                return;
-
-            var font = GraphicsManager.Instance.Font;
-            if (font == null)
-                return;
-
-            string name = DisplayName;
-            if (string.IsNullOrWhiteSpace(name))
-                return;
-
-            if (!ReferenceEquals(_headBoneSourceModel, Model))
-            {
-                _headBoneSourceModel = Model;
-                _headBoneIndex = OverheadNameplateRenderer.ResolveHeadBoneIndex(this);
-            }
-
-            if (!OverheadNameplateRenderer.TryProjectHead(
-                    this,
-                    _headBoneIndex,
-                    NameplateHeadClearanceZ,
-                    NameplateFallbackClearanceZ,
-                    out var screen))
-                return;
-
-            OverheadNameplateRenderer.EnqueueOrDrawNameplate(
-                GraphicsManager.Instance.Sprite,
-                font,
-                screen,
-                name,
-                null,
-                Constants.RENDER_SCALE,
-                OverheadNameplateRenderer.NpcBackgroundColor,
-                OverheadNameplateRenderer.NpcBorderColor,
-                OverheadNameplateRenderer.NpcTextColor);
         }
     }
 }

@@ -40,7 +40,7 @@ namespace Client.Main.Core.Utilities
             var result = new Dictionary<int, string>();
             try
             {
-                using var stream = EmbeddedS6Data.OpenDiskOrEmbedded("text_eng.bmd");
+                using var stream = EmbeddedS6Data.Open("text_eng.bmd");
                 using var reader = new BinaryReader(stream);
                 if (reader.ReadUInt16() != Signature)
                     return result;

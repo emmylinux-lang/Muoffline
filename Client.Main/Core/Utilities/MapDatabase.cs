@@ -62,7 +62,7 @@ namespace Client.Main.Core.Utilities
                 { 47, "Illusion Temple 3" },
                 { 48, "Illusion Temple 4" },
                 { 49, "Illusion Temple 5" },
-                { 50, "Elbeland 2" },
+                { 50, "Illusion Temple 6" },
                 { 51, "Elbeland" },
                 { 52, "Blood Castle" },
                 { 53, "Chaos Castle 7" },
@@ -71,7 +71,7 @@ namespace Client.Main.Core.Utilities
                 { 58, "Buhwajang" },
                 { 62, "Santa" },
                 { 63, "Vulcanus" },
-                { 64, "Duel Arena" },
+                { 64, "Terrain64" },
                 { 65, "65_Doppelganger1" },
                 { 66, "66_Doppelganger2" },
                 { 67, "67_Doppelganger3" },
@@ -126,7 +126,5 @@ namespace Client.Main.Core.Utilities
         {
             return MapNames.TryGetValue(mapId, out var name) ? name : $"Unknown Map ({mapId})";
         }
-
-        public static IReadOnlyDictionary<ushort, string> GetAllMaps() => MapNames;
     }
 }
