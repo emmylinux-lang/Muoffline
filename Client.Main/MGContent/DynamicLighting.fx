@@ -277,6 +277,14 @@ float4 SampleSnowMaterialSampler(float2 uv) { return SnowMaterialTexture.Sample(
     #define SHADOW_FETCH(uv) tex2Dlod(ShadowSampler, float4((uv), 0.0, 0.0)).r
 #endif
 
+// Without explicit-LOD/grad intrinsics on OPENGL, forcing [branch] around tex2D on
+// non-input UVs fails HLSL compilation (X3528). Keep [branch] on DX/SM6/Vulkan.
+#if OPENGL
+    #define TEX_BRANCH
+#else
+    #define TEX_BRANCH [branch]
+#endif
+
 // Dynamic lights
 #if OPENGL
 #define MAX_LIGHTS 8
@@ -875,13 +883,13 @@ float4 PS_Terrain(PixelInput input) : SV_Target
     float2 dx = ddx(uv), dy = ddy(uv);
 #endif
     float4 texColor = 1.0;
-    [branch] if (TerrainAntiTiling < 1.5)
+    TEX_BRANCH if (TerrainAntiTiling < 1.5)
         texColor = TERRAIN_SAMPLE_GRAD(uv, dx, dy);
 
     float finalAlpha = texColor.a * Alpha * input.Color.a;
     clip(finalAlpha - 0.01);
 
-    [branch] if (TerrainAntiTiling > 0.0)
+    TEX_BRANCH if (TerrainAntiTiling > 0.0)
     {
         float2 worldXY = input.WorldPos.xy;
         float k = WorldNoise(worldXY * 0.0042) * 0.7 + WorldNoise(worldXY * 0.011 + 7.3) * 0.3;
@@ -900,7 +908,7 @@ float4 PS_Terrain(PixelInput input) : SV_Target
                         input.DynamicLight * TerrainDynamicIntensityScale;
 
     // Normal is only needed for the shadow bias: normalise it only when shadows are on.
-    [branch] if (ShadowsEnabled >= 0.5)
+    TEX_BRANCH if (ShadowsEnabled >= 0.5)
         finalLight *= ShadowLightScale(SampleShadow(input.ShadowCoord, PrepareNormal(input.Normal)));
 
     float3 finalColor = texColor.rgb * finalLight;
@@ -959,7 +967,7 @@ float4 ShadeSnow(SnowPixelInput input, bool opaque, bool overlay)
     float sunFacing = saturate(dot(normal, -sunDir));
 
     float shadow = 1.0;
-    [branch] if (ShadowsEnabled >= 0.5)
+    TEX_BRANCH if (ShadowsEnabled >= 0.5)
         shadow = ShadowLightScale(SampleShadow(input.ShadowCoord, normal));
 
     float3 terrainLight = input.TerrainLight.rgb * GlobalLightMultiplier;
@@ -1049,7 +1057,7 @@ float3 ShadeObjectRgb(PixelInput input, float3 texRgb, float3 normal,
         dynLight = dynamicLight * TerrainDynamicIntensityScale;
 
     float shadowScale = 1.0;
-    [branch] if (ShadowsEnabled >= 0.5)
+    TEX_BRANCH if (ShadowsEnabled >= 0.5)
         shadowScale = ShadowLightScale(SampleShadow(input.ShadowCoord, normal));
 
 #if SHADOW_AFFECTS_DYNAMIC_LIGHTS
