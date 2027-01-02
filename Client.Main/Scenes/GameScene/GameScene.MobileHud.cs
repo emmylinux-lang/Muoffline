@@ -325,6 +325,7 @@ namespace Client.Main.Scenes
             if (_classicPotionImprint != null) { _classicPotionImprint.Visible = false; _classicPotionImprint.Interactive = false; }
             if (_currentLocationControl != null) { _currentLocationControl.Visible = false; _currentLocationControl.Interactive = false; }
             if (_activeBuffsPanel != null) { _activeBuffsPanel.Visible = false; _activeBuffsPanel.Interactive = false; }
+            if (_equipmentDurabilityHud != null) { _equipmentDurabilityHud.Visible = false; _equipmentDurabilityHud.Interactive = false; }
             if (_fpsLabel != null) _fpsLabel.Visible = false;
             if (_pingLabel != null) _pingLabel.Visible = false;
 
@@ -351,7 +352,7 @@ namespace Client.Main.Scenes
             int cw = Math.Max(1, _chatLog.ViewSize.X);
             int ch = Math.Max(1, _chatLog.ViewSize.Y);
             int targetX = Math.Max(0, (vs.X - cw) / 2);
-            int targetY = Math.Max(0, vs.Y - ch - 38);
+            int targetY = Math.Max(0, vs.Y - ch - 42);
             if (_chatLog.X != targetX) _chatLog.X = targetX;
             if (_chatLog.Y != targetY) _chatLog.Y = targetY;
             if (!_chatLog.IsFrameVisible) _chatLog.ShowFrame(true);

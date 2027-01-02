@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -73,17 +74,11 @@ namespace Client.Main.Graphics
             ColorSourceBlend = Blend.SourceAlpha,
             ColorDestinationBlend = Blend.InverseSourceAlpha,
             ColorBlendFunction = BlendFunction.Add,
-#if ANDROID
-            // MonoGame's Android (GLES) backend has no Min/Max blend equations: applying Max throws, and every
-            // shadow draw was silently dropped. Keep the destination alpha instead (opaque scene: same result).
-            AlphaSourceBlend = Blend.Zero,
+            // MonoGame's GLES backends (Android/iOS) lack reliable Min/Max blend equations;
+            // keep destination alpha instead (same result on opaque scenes).
+            AlphaSourceBlend = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() ? Blend.Zero : Blend.One,
             AlphaDestinationBlend = Blend.One,
-            AlphaBlendFunction = BlendFunction.Add
-#else
-            AlphaSourceBlend = Blend.One,
-            AlphaDestinationBlend = Blend.One,
-            AlphaBlendFunction = BlendFunction.Max
-#endif
+            AlphaBlendFunction = OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() ? BlendFunction.Add : BlendFunction.Max
         };
 
         public static readonly BlendState ColorState = new()

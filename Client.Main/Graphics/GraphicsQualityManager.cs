@@ -108,7 +108,7 @@ namespace Client.Main.Graphics
             if (preset != GraphicsQualityPreset.Auto)
                 return preset;
 
-            if (OperatingSystem.IsAndroid())
+            if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
                 return GraphicsQualityPreset.Low;
 
             LastAdapterInfo = GetAdapterInfo(adapter);
@@ -139,6 +139,22 @@ namespace Client.Main.Graphics
         {
             switch (preset)
             {
+                case GraphicsQualityPreset.VeryLow:
+                    Constants.RENDER_SCALE = 0.65f;
+                    Constants.MSAA_SAMPLES = 0;
+                    Constants.ENABLE_DYNAMIC_LIGHTS = false;
+                    Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = false;
+                    Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
+                    Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                    Constants.HIGH_QUALITY_TEXTURES = false;
+                    Constants.DRAW_GRASS = false;
+                    Constants.ENABLE_ITEM_MATERIAL_SHADER = false;
+                    Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
+                    Constants.ENABLE_WEAPON_TRAIL = false;
+                    Constants.ENABLE_WORLD_BLOOM = false;
+                    Constants.ENABLE_SSAO = false;
+                    break;
+
                 case GraphicsQualityPreset.Low:
                     Constants.RENDER_SCALE = 0.75f;
                     Constants.MSAA_SAMPLES = 0;
@@ -187,6 +203,30 @@ namespace Client.Main.Graphics
                     Constants.ENABLE_WORLD_BLOOM = true;
                     Constants.ENABLE_SSAO = true;
                     break;
+            }
+
+            if (OperatingSystem.IsIOS())
+            {
+                // On iOS GLES 3.0, DynamicLighting/ItemMaterial/MonsterMaterial render opaque models dark,
+                // and SceneBloom/SSAO/MSAA/instancing break or stall the scene pass.
+                Constants.MSAA_SAMPLES = 0;
+                Constants.ENABLE_DYNAMIC_LIGHTS = false;
+                Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = false;
+                Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
+                Constants.ENABLE_GPU_SKINNING = false;
+                Constants.ENABLE_ITEM_MATERIAL_SHADER = false;
+                Constants.ENABLE_MONSTER_MATERIAL_SHADER = false;
+                Constants.ENABLE_WEAPON_TRAIL = false;
+                Constants.ENABLE_WORLD_BLOOM = false;
+                Constants.ENABLE_SSAO = false;
+                Constants.ENABLE_MAP_OBJECT_INSTANCING = false;
+                Constants.ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
+                Constants.ENABLE_WALKER_CROWD_INSTANCING = false;
+                Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
+                Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                Constants.DRAW_GRASS = false;
+                MuGame.DiagnosticLog?.Invoke(
+                    $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} gpuSkin={Constants.ENABLE_GPU_SKINNING}");
             }
 
             // Keep terrain GPU lighting consistent with shader usage.
