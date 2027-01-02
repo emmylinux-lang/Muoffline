@@ -535,11 +535,32 @@ namespace Client.Main.Controllers
             }
         }
 
+        private bool _loggedItemUpgradeTextures;
+        private int _itemUpgradeTextureRetryFrame = int.MinValue;
+
+        internal void EnsureItemUpgradeTexturesLoaded()
+        {
+            if (HasItemUpgradeTextures)
+                return;
+            // Throttle retries to at most once every ~60 frames if Data files are missing.
+            if (MuGame.FrameIndex - _itemUpgradeTextureRetryFrame < 60 && _itemUpgradeTextureRetryFrame != int.MinValue)
+                return;
+            _itemUpgradeTextureRetryFrame = MuGame.FrameIndex;
+            InitializeItemUpgradeTextures();
+        }
+
         private void InitializeItemUpgradeTextures()
         {
-            ItemChrome02Texture = LoadRuntimeTexture("Effect/Chrome02.jpg");
-            ItemShiny01Texture = LoadRuntimeTexture("Effect/Shiny01.jpg");
-            ItemChrome01Texture = LoadRuntimeTexture("Effect/Chrome01.jpg");
+            ItemChrome02Texture ??= LoadRuntimeTexture("Effect/Chrome02.jpg");
+            ItemShiny01Texture ??= LoadRuntimeTexture("Effect/Shiny01.jpg");
+            ItemChrome01Texture ??= LoadRuntimeTexture("Effect/Chrome01.jpg");
+
+            if (OperatingSystem.IsIOS() && (HasItemUpgradeTextures || !_loggedItemUpgradeTextures))
+            {
+                _loggedItemUpgradeTextures = true;
+                MuGame.DiagnosticLog?.Invoke(
+                    $"[ItemMaterial] Textures chrome01={ItemChrome01Texture != null} chrome02={ItemChrome02Texture != null} shiny01={ItemShiny01Texture != null}");
+            }
         }
 
         private static Texture2D LoadRuntimeTexture(string path)

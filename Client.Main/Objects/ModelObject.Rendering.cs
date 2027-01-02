@@ -1,4 +1,4 @@
-﻿using Client.Main.Content;
+using Client.Main.Content;
 using Client.Main.Controllers;
 using Client.Main.Controls;
 using Client.Main.Graphics;
@@ -1176,6 +1176,8 @@ namespace Client.Main.Objects
                 return;
 
             GraphicsManager graphics = GraphicsManager.Instance;
+            if (!graphics.HasItemUpgradeTextures)
+                graphics.EnsureItemUpgradeTexturesLoaded();
             Texture2D fallback = graphics.BlackPixel ?? graphics.Pixel;
 
             bindings.Chrome02Texture?.SetValue(graphics.ItemChrome02Texture ?? fallback);

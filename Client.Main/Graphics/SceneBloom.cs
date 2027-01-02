@@ -189,6 +189,28 @@ namespace Client.Main.Graphics
             sprite.End();
         }
 
+        private bool _loggedReady;
+
+        private static RenderTarget2D CreateSceneTarget(GraphicsDevice device, int width, int height, int samples)
+        {
+            DepthFormat[] formats = OperatingSystem.IsIOS()
+                ? [DepthFormat.Depth24, DepthFormat.Depth24Stencil8, DepthFormat.Depth16]
+                : [DepthFormat.Depth24Stencil8, DepthFormat.Depth24];
+            Exception lastError = null;
+            foreach (DepthFormat depthFormat in formats)
+            {
+                try
+                {
+                    return new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, depthFormat, samples, RenderTargetUsage.PreserveContents);
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
+            }
+            throw lastError ?? new InvalidOperationException("Could not create SceneBloom render target.");
+        }
+
         private void EnsureTargets(GraphicsDevice device, int width, int height, int samples)
         {
             if (_scene != null && !_scene.IsDisposed && _scene.Width == width && _scene.Height == height &&
@@ -198,10 +220,15 @@ namespace Client.Main.Graphics
             DisposeTargets();
             // PreserveContents: gameplay worlds switch to other targets mid-frame (ground shadow mask, part atlas)
             // and come back; a DiscardContents target is cleared on rebind, which wiped the terrain and objects.
-            _scene = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, DepthFormat.Depth24Stencil8, samples, RenderTargetUsage.PreserveContents);
+            _scene = CreateSceneTarget(device, width, height, samples);
             _quarterA = new RenderTarget2D(device, Math.Max(1, width / 4), Math.Max(1, height / 4), false, SurfaceFormat.Color, DepthFormat.None);
             _quarterB = new RenderTarget2D(device, Math.Max(1, width / 4), Math.Max(1, height / 4), false, SurfaceFormat.Color, DepthFormat.None);
             _requestedSampleCount = samples;
+            if (OperatingSystem.IsIOS() && !_loggedReady)
+            {
+                _loggedReady = true;
+                MuGame.DiagnosticLog?.Invoke($"[WorldGlow] Ready {width}x{height} depth={_scene.DepthStencilFormat} samples={samples}");
+            }
         }
 
         private void DisposeTargets()

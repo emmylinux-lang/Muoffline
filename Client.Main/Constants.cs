@@ -390,8 +390,11 @@ namespace Client.Main
                 ENABLE_WEAPON_TRAIL = true;
                 ENABLE_WORLD_BLOOM = true;
                 ENABLE_SHADOW_MAPPING = true;
-                SHADOW_MAP_SIZE = 1024;
+                ApplyShadowQualityPreset(ShadowQuality.High);
                 SHADOW_DISTANCE = 2500f;
+                SHADOW_FAR_PLANE = 4500f;
+                SHADOW_BIAS = 0.0018f;
+                SHADOW_NORMAL_BIAS = 0.0025f;
                 ENABLE_SSAO = false;
                 ENABLE_MAP_OBJECT_INSTANCING = false;
                 ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;

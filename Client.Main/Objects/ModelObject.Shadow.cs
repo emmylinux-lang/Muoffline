@@ -62,7 +62,7 @@ namespace Client.Main.Objects
 
         private bool UsesRenderedShadowMapForCurrentObject()
         {
-            if (!Constants.ENABLE_DYNAMIC_LIGHTING_SHADER)
+            if (!Constants.ENABLE_DYNAMIC_LIGHTING_SHADER || !Constants.ENABLE_TERRAIN_GPU_LIGHTING)
                 return false;
 
             var renderer = GraphicsManager.Instance.ShadowMapRenderer;

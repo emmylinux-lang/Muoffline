@@ -224,17 +224,24 @@ namespace Client.Main.Graphics
 
                 if (preset == GraphicsQualityPreset.High || preset == GraphicsQualityPreset.Medium)
                 {
-                    Constants.ENABLE_SHADOW_MAPPING = true;
+                    Constants.ApplyShadowQualityPreset(preset == GraphicsQualityPreset.High
+                        ? Constants.ShadowQuality.High
+                        : Constants.ShadowQuality.Medium);
+                    Constants.ENABLE_TERRAIN_GPU_LIGHTING = true;
                     Constants.SHADOW_MAP_SIZE = preset == GraphicsQualityPreset.High ? 1024 : 512;
-                    Constants.SHADOW_DISTANCE = 2500f;
+                    Constants.SHADOW_DISTANCE = preset == GraphicsQualityPreset.High ? 2500f : 2000f;
+                    Constants.SHADOW_MAX_CASTERS = preset == GraphicsQualityPreset.High ? 35 : 20;
+                    Constants.SHADOW_FAR_PLANE = 4500f;
+                    Constants.SHADOW_BIAS = preset == GraphicsQualityPreset.High ? 0.0018f : 0.0022f;
+                    Constants.SHADOW_NORMAL_BIAS = preset == GraphicsQualityPreset.High ? 0.0025f : 0.0032f;
                 }
                 else
                 {
-                    Constants.ENABLE_SHADOW_MAPPING = false;
+                    Constants.ApplyShadowQualityPreset(Constants.ShadowQuality.Off);
                 }
 
                 MuGame.DiagnosticLog?.Invoke(
-                    $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} monsterMat={Constants.ENABLE_MONSTER_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} grass={Constants.DRAW_GRASS}");
+                    $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} monsterMat={Constants.ENABLE_MONSTER_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} casters={Constants.SHADOW_MAX_CASTERS} grass={Constants.DRAW_GRASS}");
             }
 
             // Keep terrain GPU lighting consistent with shader usage.

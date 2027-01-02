@@ -344,7 +344,7 @@ namespace Client.Main.Controls
             {
                 _worldGlowActive = false;
                 Constants.ENABLE_WORLD_BLOOM = false;
-                MuGame.DiagnosticLog?.Invoke($"[WorldGlow] Disabled after failure: {ex.Message}");
+                MuGame.DiagnosticLog?.Invoke($"[WorldGlow] Disabled after failure: {ex.GetType().Name}: {ex.Message}");
             }
         }
 
