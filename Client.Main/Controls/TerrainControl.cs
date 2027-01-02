@@ -171,12 +171,13 @@ namespace Client.Main.Controls
         {
             if (WorldIndex != 3 || _renderer == null) return;
             _renderer.Snow?.Dispose();
-            _renderer.Snow = settings.Enabled
+            bool enableSnow = settings.Enabled && !OperatingSystem.IsIOS();
+            _renderer.Snow = enableSnow
                 ? new DeviasSnowRenderer(GraphicsDevice, _data, _physics, _visibility, settings)
                 : null;
             // Coarse base triangles must not cut through a deeply compressed snow mesh.
             for (int i = 0; i < _visibility.LodSteps.Length; i++)
-                _visibility.LodSteps[i] = settings.Enabled ? 1 : 1 << i;
+                _visibility.LodSteps[i] = enableSnow ? 1 : 1 << i;
         }
 
         public void UpdateDeviasSnow(GameTime time, WalkableWorldControl world)

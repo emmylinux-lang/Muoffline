@@ -719,10 +719,14 @@ namespace Client.Main.Controls.Terrain
                 _boundBase = _boundOverlay = int.MinValue;
                 if (bind != null)
                 {
-                    effect.CurrentTechnique = shadow ? bind.Shadow : bind.Snow;
+                    EffectTechnique initialTechnique = shadow ? bind.Shadow : bind.Snow;
+                    if (initialTechnique == null)
+                        return;
+                    effect.CurrentTechnique = initialTechnique;
                     bind.ProceduralUv?.SetValue(0f);
                     bind.IsWater?.SetValue(0f);
-                    bind.Diffuse?.SetValue(GraphicsManager.Instance.Pixel);
+                    if (GraphicsManager.Instance?.Pixel != null)
+                        bind.Diffuse?.SetValue(GraphicsManager.Instance.Pixel);
                     bind.Ambient?.SetValue(AmbientLight);
                     if (!shadow && bind.Material != null) bind.Material.SetValue(GetMaterialTexture());
                     // Snow has no alpha cut-outs in the caster pass: skip the texture fetch.
@@ -730,6 +734,8 @@ namespace Client.Main.Controls.Terrain
                 }
                 else
                 {
+                    if (Camera.Instance == null)
+                        return;
                     _fallback ??= new BasicEffect(_device) { VertexColorEnabled = true, LightingEnabled = true };
                     _fallback.World = Matrix.Identity;
                     _fallback.View = Camera.Instance.View;
@@ -741,6 +747,9 @@ namespace Client.Main.Controls.Terrain
                     effect = _fallback;
                 }
 
+                if (_visibility?.VisibleBlocks == null || Camera.Instance == null)
+                    return;
+
                 _drawBlocks.Clear();
                 _drawBlocks.AddRange(_visibility.VisibleBlocks);
                 _drawFocus = new Vector2(Camera.Instance.Target.X, Camera.Instance.Target.Y);
@@ -750,28 +759,31 @@ namespace Client.Main.Controls.Terrain
                 // per-frame sort: only the nearest missing patches are picked below.
                 foreach (var block in _drawBlocks)
                 {
-                    if (!block.IsVisible) continue;
+                    if (block == null || !block.IsVisible) continue;
                     var key = (block.Xi / 4, block.Yi / 4);
-                    if (!_patches.TryGetValue(key, out var patch))
+                    if (!_patches.TryGetValue(key, out var patch) || patch == null)
                     {
                         if (!_pendingPatches.ContainsKey(key))
                             _missing.Add(new Missing(key.Item1, key.Item2, DistanceSquared(block)));
                         continue;
                     }
                     patch.Seen = _now;
-                    if (patch.Triangles == 0) continue;
+                    if (patch.Triangles == 0 || patch.Vertices == null || patch.Indices == null) continue;
                     RefreshPatch(patch, key.Item1, key.Item2);
                     _device.SetVertexBuffer(patch.Vertices);
                     _device.Indices = patch.Indices;
                     if (!shadow)
                     {
+                        if (patch.Materials == null) continue;
                         foreach (var batch in patch.Materials)
                         {
                             if (opaqueOnly && !batch.Opaque) continue;
                             if (!opaqueOnly && batch.Opaque && patch.OpaqueDrawnFrame == MuGame.FrameIndex) continue;
                             _device.BlendState = batch.Opaque ? BlendState.Opaque : BlendState.NonPremultiplied;
                             if (bind != null) BindMaterial(bind, batch, batch.Opaque);
-                            foreach (var pass in effect.CurrentTechnique.Passes)
+                            var tech = effect.CurrentTechnique;
+                            if (tech?.Passes == null) continue;
+                            foreach (var pass in tech.Passes)
                             {
                                 pass.Apply();
                                 _device.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, batch.StartIndex, batch.Triangles);
@@ -781,7 +793,9 @@ namespace Client.Main.Controls.Terrain
                     }
                     else
                     {
-                        foreach (var pass in effect.CurrentTechnique.Passes)
+                        var tech = effect.CurrentTechnique;
+                        if (tech?.Passes == null) continue;
+                        foreach (var pass in tech.Passes)
                         {
                             pass.Apply();
                             _device.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, 0, patch.Triangles);
@@ -793,11 +807,11 @@ namespace Client.Main.Controls.Terrain
             }
             finally
             {
-                if (previousTechnique != null)
+                if (previousTechnique != null && effect != null)
                 {
                     effect.CurrentTechnique = previousTechnique;
-                    bind.ProceduralUv?.SetValue(proceduralUv);
-                    if (shadow) bind.OpaqueCaster?.SetValue(opaqueCaster);
+                    bind?.ProceduralUv?.SetValue(proceduralUv);
+                    if (shadow) bind?.OpaqueCaster?.SetValue(opaqueCaster);
                 }
                 _device.SetVertexBuffer(null);
                 _device.Indices = null;

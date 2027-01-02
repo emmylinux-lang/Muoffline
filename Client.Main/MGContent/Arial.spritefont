@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <!--
 This file contains an xml description of a font, and will be read by the XNA
 Framework Content Pipeline. Follow the comments to customize the appearance
@@ -54,6 +54,16 @@ with.
       <CharacterRegion>
         <Start>Ā</Start> <!-- Ā (U+0100) -->
         <End>ſ</End>   <!-- ſ (U+017F) -->
+      </CharacterRegion>
+      <!-- Vietnamese O/U with horn (Latin Extended-B) -->
+      <CharacterRegion>
+        <Start>&#x01A0;</Start> <!-- Ơ (U+01A0) -->
+        <End>&#x01B0;</End>   <!-- ư (U+01B0) -->
+      </CharacterRegion>
+      <!-- Vietnamese precomposed vowels (Latin Extended Additional) -->
+      <CharacterRegion>
+        <Start>&#x1EA0;</Start> <!-- Ạ (U+1EA0) -->
+        <End>&#x1EF9;</End>   <!-- ỹ (U+1EF9) -->
       </CharacterRegion>
       <!-- Combining Diacritical Marks -->
       <CharacterRegion>

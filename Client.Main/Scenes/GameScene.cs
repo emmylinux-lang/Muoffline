@@ -856,7 +856,10 @@ namespace Client.Main.Scenes
                     EnsureWorldReady(worldInstance);
                     _hero.SnapToTerrainHeight();
                     worldInstance.Visible = true;
-                    _modernHud.Visible = true;
+                    if (!IsMobileHudActive)
+                        _modernHud.Visible = true;
+                    else
+                        ApplyMobileHudVisibility();
                     _mapController?.UpdateLoadProgress("Game ready!", 1.0f);
                     ScheduleMapNameUpdateNextFrame("GameScene.UpdateInitialMapName");
                     _ = RefreshMiniMapAsync();

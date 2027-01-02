@@ -324,6 +324,7 @@ namespace Client.Main.Scenes
             if (_classicSkillImprint != null) { _classicSkillImprint.Visible = false; _classicSkillImprint.Interactive = false; }
             if (_classicPotionImprint != null) { _classicPotionImprint.Visible = false; _classicPotionImprint.Interactive = false; }
             if (_currentLocationControl != null) { _currentLocationControl.Visible = false; _currentLocationControl.Interactive = false; }
+            if (_activeBuffsPanel != null) { _activeBuffsPanel.Visible = false; _activeBuffsPanel.Interactive = false; }
             if (_fpsLabel != null) _fpsLabel.Visible = false;
             if (_pingLabel != null) _pingLabel.Visible = false;
 
@@ -337,7 +338,20 @@ namespace Client.Main.Scenes
             if (_mobileTopMenu != null) { _mobileTopMenu.Visible = true; _mobileTopMenu.Interactive = true; }
             if (_mobileHud != null) { _mobileHud.Visible = _mobileHudShown; _mobileHud.Interactive = _mobileHudShown; }
             if (_mobileExpBar != null) { _mobileExpBar.Visible = _mobileHudShown; _mobileExpBar.Interactive = _mobileHudShown; }
+            PositionMobileChatLog();
             return true;
+        }
+
+        private void PositionMobileChatLog()
+        {
+            if (_chatLog == null)
+                return;
+
+            var vs = Client.Main.Controllers.UiScaler.VirtualSize;
+            int cw = Math.Max(1, _chatLog.ViewSize.X);
+            int ch = Math.Max(1, _chatLog.ViewSize.Y);
+            _chatLog.X = Math.Max(0, (vs.X - cw) / 2);
+            _chatLog.Y = Math.Max(0, vs.Y - ch - 36);
         }
 
         private void OnOfflineWorldSystemMessageMobile(string message)
