@@ -51,6 +51,8 @@ namespace Client.Main.Controls.UI
 
         // --- State ---
         private readonly Dictionary<MessageType, List<ChatMessage>> _messages;
+        private readonly List<ChatMessage> _rawMessages = new List<ChatMessage>();
+        public event Action<ChatMessage> MessageAdded;
         // private readonly List<string> _filters; // Omitted filters for now
         private SpriteFont _font;
         private SpriteFont _fontBold;
@@ -188,6 +190,33 @@ namespace Client.Main.Controls.UI
                 UpdateScrollbar();
             }
 
+            var rawMsg = new ChatMessage(senderId, text, type);
+            _rawMessages.Add(rawMsg);
+            while (_rawMessages.Count > MAX_TOTAL_MESSAGES)
+                _rawMessages.RemoveAt(0);
+            MessageAdded?.Invoke(rawMsg);
+        }
+
+        public static bool MatchesChannelFilter(MessageType channel, MessageType messageType)
+        {
+            return channel switch
+            {
+                MessageType.All => true,
+                MessageType.System => messageType is MessageType.System or MessageType.Error or MessageType.Info or MessageType.GM,
+                _ => messageType == channel
+            };
+        }
+
+        public List<ChatMessage> GetMessagesForChannel(MessageType channel)
+        {
+            var result = new List<ChatMessage>(_rawMessages.Count);
+            for (int i = 0; i < _rawMessages.Count; i++)
+            {
+                var msg = _rawMessages[i];
+                if (MatchesChannelFilter(channel, msg.Type))
+                    result.Add(msg);
+            }
+            return result;
         }
 
         // Add methods to control visibility state if needed (called by ChatInputBoxControl)
@@ -787,6 +816,7 @@ namespace Client.Main.Controls.UI
                 case MessageType.Gens: return Color.Black;
                 case MessageType.GM: return new Color(250, 200, 50);
                 case MessageType.Info: return Color.Goldenrod; // For GoldenCenter etc.
+                case MessageType.GlobalPost: return new Color(255, 209, 102);
                 default: return Color.White;
             }
         }
@@ -806,6 +836,7 @@ namespace Client.Main.Controls.UI
                 case MessageType.Union: return new Color(200, 200, 0, 200);
                 case MessageType.Gens: return new Color(150, 200, 100, 200);
                 case MessageType.GM: return new Color(30, 30, 30, 200);
+                case MessageType.GlobalPost: return new Color(40, 30, 10, 180);
                 case MessageType.Info: return Color.Transparent; // Info usually has no background
                 default: return Color.Transparent;
             }

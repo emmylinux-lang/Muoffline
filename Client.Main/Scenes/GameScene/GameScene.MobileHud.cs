@@ -161,7 +161,10 @@ namespace Client.Main.Scenes
             _mobileHud.ChatPressed += () =>
             {
                 if (_chatInput != null)
-                    _chatInput.Visible = !_chatInput.Visible;
+                {
+                    if (!_chatInput.TryOpenMobileChatOverlay())
+                        _chatInput.Visible = !_chatInput.Visible;
+                }
             };
             _mobileHud.LeftQuickSlotPressed += slotIdx =>
             {

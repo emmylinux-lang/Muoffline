@@ -100,6 +100,16 @@ namespace Client.Main.Controls.UI
         // Event for sending messages
         public event EventHandler<ChatMessageEventArgs> MessageSendRequested;
 
+        // Optional platform-native chat overlay hooks (e.g., iOS UIKit chat panel)
+        public static Action<MobileChatOverlaySession> PlatformChatOverlayHandler { get; set; }
+        public static Action ClosePlatformChatOverlayHandler { get; set; }
+        private bool _isChatOverlayOpen;
+        private MessageType _mobileActiveChannel = MessageType.All;
+        private string _mobileDraftText = string.Empty;
+        private const int MaxChatMessageChars = 60;
+        private const int MaxChatMessageUtf8Bytes = 60;
+        private const int MaxWhisperNameLength = 10;
+
         // Constructors
         public ChatInputBoxControl(ChatLogWindow chatLogWindow, ILoggerFactory loggerFactory)
         {
@@ -374,6 +384,117 @@ namespace Client.Main.Controls.UI
                 Name = name,
                 Visible = false // Start hidden, shown based on parent's state.
             };
+        }
+
+        public bool TryOpenMobileChatOverlay(
+            MessageType? overrideChannel = null,
+            string whisperTarget = null,
+            bool focusWhisperTarget = false)
+        {
+            var handler = PlatformChatOverlayHandler;
+            if (handler == null || _chatLogWindowRef == null)
+                return false;
+
+            if (overrideChannel.HasValue)
+                _mobileActiveChannel = overrideChannel.Value;
+
+            if (!string.IsNullOrWhiteSpace(whisperTarget))
+            {
+                string trimmedTarget = whisperTarget.Trim();
+                if (trimmedTarget.Length > MaxWhisperNameLength)
+                    trimmedTarget = trimmedTarget.Substring(0, MaxWhisperNameLength);
+                if (_whisperIdInput != null)
+                    _whisperIdInput.Value = trimmedTarget;
+                _isWhisperSendMode = true;
+            }
+
+            Visible = false;
+            if (_chatInput != null) _chatInput.Visible = false;
+            if (_whisperIdInput != null) _whisperIdInput.Visible = false;
+            foreach (var btn in GetAllButtons()) btn.Visible = false;
+
+            if (!_isChatOverlayOpen)
+            {
+                _isChatOverlayOpen = true;
+                TextFieldControl.SetExternalMobileKeyboardOpen(true);
+            }
+
+            string selfName = MuGame.Network?.GetCharacterState()?.Name ?? string.Empty;
+            var session = new MobileChatOverlaySession(
+                chatLog: _chatLogWindowRef,
+                initialChannel: _mobileActiveChannel,
+                initialDraftText: _mobileDraftText,
+                initialWhisperTarget: _whisperIdInput?.Value ?? string.Empty,
+                selfCharacterName: selfName,
+                focusWhisperTargetOnOpen: focusWhisperTarget,
+                maxMessageChars: MaxChatMessageChars,
+                maxMessageUtf8Bytes: MaxChatMessageUtf8Bytes,
+                maxWhisperNameLength: MaxWhisperNameLength,
+                sendRequested: SendFromOverlay,
+                channelChanged: ch => _mobileActiveChannel = ch,
+                draftChanged: draft => _mobileDraftText = draft ?? string.Empty,
+                whisperTargetChanged: target =>
+                {
+                    if (_whisperIdInput != null)
+                        _whisperIdInput.Value = target ?? string.Empty;
+                },
+                closed: HandleOverlayClosed);
+
+            SoundController.Instance?.PlayBuffer("Sound/iButtonClick.wav");
+            handler(session);
+            return true;
+        }
+
+        public void CloseMobileChatOverlay()
+        {
+            if (!_isChatOverlayOpen)
+                return;
+
+            ClosePlatformChatOverlayHandler?.Invoke();
+            HandleOverlayClosed();
+        }
+
+        private void HandleOverlayClosed()
+        {
+            if (!_isChatOverlayOpen)
+                return;
+
+            _isChatOverlayOpen = false;
+            TextFieldControl.SetExternalMobileKeyboardOpen(false);
+        }
+
+        private ChatSendResult SendFromOverlay(MessageType channel, string messageText, string whisperTarget)
+        {
+            if (string.IsNullOrWhiteSpace(messageText))
+                return ChatSendResult.Fail("Nhập nội dung tin nhắn.");
+
+            string trimmed = messageText.Trim();
+            if (channel == MessageType.Whisper)
+            {
+                string target = (whisperTarget ?? _whisperIdInput?.Value ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(target))
+                    return ChatSendResult.Fail("Nhập tên người nhận.", focusWhisperTarget: true);
+
+                AddWhisperIdHistory(target);
+                MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(trimmed, MessageType.Whisper, target));
+            }
+            else
+            {
+                MessageType sendType = channel == MessageType.All ? MessageType.Chat : channel;
+                string payload = sendType switch
+                {
+                    MessageType.Party when !trimmed.StartsWith("~") => "~" + trimmed,
+                    MessageType.Guild when !trimmed.StartsWith("@") => "@" + trimmed,
+                    MessageType.Gens when !trimmed.StartsWith("$") => "$" + trimmed,
+                    MessageType.GlobalPost when !trimmed.StartsWith("/post ", StringComparison.OrdinalIgnoreCase) => "/post " + trimmed,
+                    _ => trimmed
+                };
+                MessageSendRequested?.Invoke(this, new ChatMessageEventArgs(payload, sendType));
+            }
+
+            AddChatHistory(trimmed);
+            _mobileDraftText = string.Empty;
+            return ChatSendResult.Ok();
         }
 
         public void Show()
