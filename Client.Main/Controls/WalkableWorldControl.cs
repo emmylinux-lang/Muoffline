@@ -114,7 +114,14 @@ namespace Client.Main.Controls
             CalculateMouseTilePos();
 
             // Handle click‐to‐move with a simple cooldown
-            if (!Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
+            bool blockedByUiGuard = Client.Main.Controls.UI.Mobile.MobileInputGuard.IsFrameConsumed ||
+                                    Client.Main.Controls.UI.Mobile.MobileInputGuard.IsMouseBlocked;
+            bool blockedByJoystick = Scene is Client.Main.Scenes.GameScene gs &&
+                                     gs.ShouldBlockWorldTouchForJoystick(
+                                         new Vector2(MuGame.Instance.Mouse.X, MuGame.Instance.Mouse.Y));
+            if (!blockedByUiGuard &&
+                !blockedByJoystick &&
+                !Scene.IsMouseInputConsumedThisFrame && // check if UI already handled the click
                 (Scene.MouseControl == this || Scene.MouseControl == World) && // ensure this world or its base is the target
                 MuGame.Instance.Mouse.LeftButton == ButtonState.Pressed &&
                 _cursorNextMoveTime <= 0f)

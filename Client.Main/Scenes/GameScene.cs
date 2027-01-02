@@ -1011,6 +1011,11 @@ namespace Client.Main.Scenes
 
         public override void Update(GameTime gameTime)
         {
+            var touchStateForGuard = MuGame.Instance != null ? MuGame.Instance.Touch : default;
+            bool mouseLeftDownForGuard = Mouse.GetState().LeftButton == ButtonState.Pressed;
+            Client.Main.Controls.UI.Mobile.MobileInputGuard.BeginFrame(touchStateForGuard, mouseLeftDownForGuard);
+            Client.Main.Controls.UI.TextFieldControl.UpdateMobileTouchGuard(touchStateForGuard.Count > 0 || mouseLeftDownForGuard);
+
             if (WorldLoadFailed)
             {
                 var game = MuGame.Instance;
@@ -1024,6 +1029,7 @@ namespace Client.Main.Scenes
 
             if (Status != GameControlStatus.Ready)
             {
+                ResetMobileJoystick();
                 _mapController?.UpdateLoading(gameTime);
                 return;
             }
@@ -1037,6 +1043,7 @@ namespace Client.Main.Scenes
                 !World.Visible ||
                 World.Status != GameControlStatus.Ready)
             {
+                ResetMobileJoystick();
                 _mapController?.UpdateLoading(gameTime);
                 return;
             }

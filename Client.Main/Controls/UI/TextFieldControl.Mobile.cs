@@ -81,5 +81,46 @@ namespace Client.Main.Controls.UI
                 Volatile.Write(ref _isMobileKeyboardOpen, 0);
             }
         }
+
+        public int MaxLength { get; set; }
+        public bool SubmitOnKeyboardConfirm { get; set; }
+        public event EventHandler MobileKeyboardDismissed;
+
+        public bool OpenMobileKeyboard()
+        {
+            if (!OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid())
+                return false;
+            if (PlatformKeyboardHandler == null || IsMobileKeyboardOpen)
+                return false;
+
+            var req = new MobileKeyboardRequest(
+                title: Label ?? string.Empty,
+                placeholder: Placeholder ?? string.Empty,
+                defaultText: Value ?? string.Empty,
+                isPassword: MaskValue,
+                submitOnConfirm: SubmitOnKeyboardConfirm,
+                maxLength: MaxLength);
+
+            _ = Task.Run(async () =>
+            {
+                string result = await ShowMobileKeyboardAsync(req).ConfigureAwait(false);
+                MuGame.ScheduleOnMainThread(() =>
+                {
+                    if (result != null)
+                    {
+                        Value = MaxLength > 0 && result.Length > MaxLength
+                            ? result.Substring(0, MaxLength)
+                            : result;
+                        if (req.SubmitOnConfirm)
+                            OnEnterKeyPressed();
+                    }
+                    else
+                    {
+                        MobileKeyboardDismissed?.Invoke(this, EventArgs.Empty);
+                    }
+                });
+            });
+            return true;
+        }
     }
 }

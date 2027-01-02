@@ -234,14 +234,7 @@ namespace Client.Main.Scenes
                 RefreshMobileSkillSlotLabels();
             };
             _mobileHud.SkillSlotPressed += OnMobileSkillSlotAction;
-            _mobileHud.ChatPressed += () =>
-            {
-                if (_chatInput != null)
-                {
-                    if (!_chatInput.TryOpenMobileChatOverlay())
-                        _chatInput.Visible = !_chatInput.Visible;
-                }
-            };
+            _mobileHud.ChatPressed += OnMobileChatPressed;
             _mobileHud.LeftQuickSlotPressed += slotIdx =>
             {
                 if (_inventoryControl != null)
@@ -250,6 +243,15 @@ namespace Client.Main.Scenes
                     _inventoryControl.ConsumeInventorySlot(invSlot, null);
                 }
             };
+
+            if (_chatLog != null)
+            {
+                var mobileChat = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
+                _chatLog.ConfigureMobileLayout(mobileChat.X, mobileChat.Width, mobileChat.BottomY, startCollapsed: false, targetHeight: mobileChat.Height);
+                _chatLog.InputBlocked = IsMobileModalOpen;
+                _chatLog.ChatBodyPressed += OnMobileChatBodyPressed;
+                _chatLog.WhisperTargetRequested += StartWhisperToPlayer;
+            }
 
             Controls.Add(_mobileVirtualJoystick);
             Controls.Add(_mobilePlayerStatusHud);
@@ -263,6 +265,8 @@ namespace Client.Main.Scenes
             Controls.Add(_mobileHelperSettingsModal);
             Controls.Add(_mobileGameplaySettingsModal);
 
+            _chatLog?.BringToFront();
+            _chatInput?.BringToFront();
             _mobileVirtualJoystick.BringToFront();
             _mobilePlayerStatusHud.BringToFront();
             _mobileExpBar.BringToFront();
@@ -474,6 +478,8 @@ namespace Client.Main.Scenes
 
             SyncMobileInventoryVisibility();
             ApplyMobileHudVisibility();
+            _chatLog?.RefreshFontScale();
+            PositionMobileChatLog();
             if (_mobileTopMenu != null)
                 _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
         }
@@ -931,18 +937,120 @@ namespace Client.Main.Scenes
             return true;
         }
 
-        private void PositionMobileChatLog()
+        private void OnMobileChatPressed()
         {
-            if (_chatLog == null)
+            if (_chatInput == null)
                 return;
 
-            var vs = Client.Main.Controllers.UiScaler.VirtualSize;
-            int cw = Math.Max(1, _chatLog.ViewSize.X);
-            int ch = Math.Max(1, _chatLog.ViewSize.Y);
-            int targetX = Math.Max(0, (vs.X - cw) / 2);
-            int targetY = Math.Max(0, vs.Y - ch - 42);
-            if (_chatLog.X != targetX) _chatLog.X = targetX;
-            if (_chatLog.Y != targetY) _chatLog.Y = targetY;
+            if (Client.Main.Controls.UI.ChatInputBoxControl.PlatformChatOverlayHandler != null)
+            {
+                if (_chatInput.IsChatOverlayOpen)
+                    _chatInput.CloseMobileChatOverlay();
+                else
+                    _chatInput.TryOpenMobileChatOverlay();
+                PositionMobileChatLog();
+                return;
+            }
+
+            if (_chatInput.Visible)
+            {
+                _chatInput.Hide();
+            }
+            else
+            {
+                _chatInput.Show();
+                _chatInput.OpenChatKeyboard();
+            }
+            PositionMobileChatLog();
+        }
+
+        private void OnMobileChatBodyPressed()
+        {
+            if (_chatInput == null)
+                return;
+
+            if (Client.Main.Controls.UI.ChatInputBoxControl.PlatformChatOverlayHandler != null)
+            {
+                _chatInput.TryOpenMobileChatOverlay();
+                PositionMobileChatLog();
+                return;
+            }
+
+            if (!_chatInput.Visible)
+                _chatInput.Show();
+
+            _chatInput.OpenChatKeyboard();
+            PositionMobileChatLog();
+        }
+
+        internal bool ShouldBlockWorldTouchForJoystick(Vector2 screenPoint)
+        {
+            if (!_useMobileHud)
+                return false;
+
+            if (MobileInputGuard.IsFrameConsumed || MobileInputGuard.IsMouseBlocked)
+                return true;
+
+            if (IsMobileModalOpen() || _pauseMenu?.Visible == true)
+                return true;
+
+            if (_mobileInventoryPanel != null && _mobileInventoryPanel.Visible && _mobileInventoryPanel.ContainsScreenPoint(screenPoint))
+                return true;
+            if (_mobileVirtualJoystick != null && _mobileVirtualJoystick.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+            if (_mobileHud != null && _mobileHud.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+            if (_mobileTopMenu != null && _mobileTopMenu.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+            if (_mobileMapHeader != null && _mobileMapHeader.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+            if (_mobilePlayerStatusHud != null && _mobilePlayerStatusHud.ShouldConsumeScreenPoint(screenPoint))
+                return true;
+            if (_chatLog != null && _chatLog.Visible && _chatLog.MobileLayoutEnabled && _chatLog.ContainsScreenPoint(screenPoint))
+                return true;
+
+            if (_chatInput != null && _chatInput.Visible)
+            {
+                Vector2 vPos = Client.Main.Controls.UI.Mobile.VirtualJoystickControl.ScreenToVirtual(screenPoint);
+                if (_chatInput.DisplayRectangle.Contains((int)MathF.Round(vPos.X), (int)MathF.Round(vPos.Y)))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void PositionMobileChatLog()
+        {
+            if (_chatLog == null || _mobileHud == null)
+                return;
+
+            var layout = MobileHudControl.ComputeMobileChatLayout(UiScaler.VirtualSize.ToVector2());
+            bool overlayOpen = _chatInput?.IsChatOverlayOpen == true;
+            bool inputVisible = _chatInput?.Visible == true;
+            _mobileHud.ChatActive = inputVisible || overlayOpen;
+            _chatLog.SuppressVisualsForOverlay = overlayOpen;
+            if (_chatLog.Visible != _mobileHudShown)
+                _chatLog.Visible = _mobileHudShown;
+
+            if (_chatInput != null)
+            {
+                int inputX = layout.X + (layout.Width - Client.Main.Controls.UI.ChatInputBoxControl.CHATBOX_WIDTH) / 2;
+                int inputY = layout.BottomY - Client.Main.Controls.UI.ChatInputBoxControl.CHATBOX_HEIGHT;
+                if (_chatInput.X != inputX) _chatInput.X = inputX;
+                if (_chatInput.Y != inputY) _chatInput.Y = inputY;
+            }
+
+            int logBottomY = inputVisible
+                ? layout.BottomY - Client.Main.Controls.UI.ChatInputBoxControl.CHATBOX_HEIGHT - 4
+                : layout.BottomY;
+            int logTargetHeight = inputVisible
+                ? Math.Max(Client.Main.Controls.UI.ChatLogWindow.MOBILE_HEADER_HEIGHT + 16, layout.Height - Client.Main.Controls.UI.ChatInputBoxControl.CHATBOX_HEIGHT - 4)
+                : layout.Height;
+
+            if (_chatLog.X != layout.X) _chatLog.X = layout.X;
+            _chatLog.SetWidth(layout.Width);
+            _chatLog.SetMobileTargetHeight(logTargetHeight);
+            _chatLog.SetBottomAnchor(logBottomY);
             if (!_chatLog.IsFrameVisible) _chatLog.ShowFrame(true);
         }
 

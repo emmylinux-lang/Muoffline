@@ -202,7 +202,8 @@ namespace Client.Main.Objects
         }
 
         public float MoveSpeed { get; set; } = Constants.MOVE_SPEED;
-        public bool IsMoving => _isJoystickControlled || Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.0001f;
+        public bool IsMoving => (_isJoystickControlled && _movementIntent) ||
+                                (!_isJoystickControlled && Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.0001f);
 
         protected internal override bool AnimateEveryFrame => IsMainWalker || base.AnimateEveryFrame;
 
@@ -1072,6 +1073,13 @@ namespace Client.Main.Objects
         /// Hook for derived walkers to run logic after input but before position/rotation updates.
         /// </summary>
         protected virtual void BeforeUpdatePosition(GameTime gameTime)
+        {
+        }
+
+        /// <summary>
+        /// Updates movement speed and run-timer state before continuous joystick stepping.
+        /// </summary>
+        protected virtual void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
         {
         }
 

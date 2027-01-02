@@ -55,6 +55,8 @@ namespace Client.Main.Objects
             _isJoystickControlled = true;
             _walkDirection = Vector2.Zero;
 
+            PrepareSpeedForMovement(world, deltaTime);
+
             if (this is PlayerObject player)
                 player.OnPlayerMoved();
 

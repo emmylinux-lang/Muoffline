@@ -122,6 +122,9 @@ namespace Client.Main.Objects.Player
         private bool _footstepDustLoading;
 
         // Movement speed/run state (mirrors SourceMain 5.2 behavior)
+        private float _continuousMoveSeconds;
+        private bool _isCurrentlyRunning;
+        private int _lastSpeedUpdateFrame = -1;
         private float _runFrames;
         private const float RunActivationFrames = 40f;
         private const float FenrirRunDelayFrames = 20f;
@@ -2315,89 +2318,128 @@ namespace Client.Main.Objects.Player
             return IsFenrirExcellentVehicle(_currentVehicleIndex) ? FenrirSpeedExcellent : FenrirSpeedNormal;
         }
 
-        private bool UpdateMovementSpeedAndRunState(WalkableWorldControl world, TWFlags flags, bool isAboutToMove)
+        private bool UpdateMovementSpeedAndRunState(WalkableWorldControl world, TWFlags flags, bool isAboutToMove, float deltaSeconds)
         {
             bool isInSafeZone = flags.HasFlag(TWFlags.SafeZone);
             bool hasFenrir = _isRiding && IsFenrirVehicle(_currentVehicleIndex);
             bool hasDarkHorse = _isRiding && _currentVehicleIndex == 0;
             bool hasUniriaOrDino = _isRiding && (_currentVehicleIndex == 7 || _currentVehicleIndex == 8);
             bool hasWings = HasEquippedWings && !isInSafeZone;
+            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
 
             GetEquipmentLevels(out int bootsLevel, out int glovesLevel);
             bool useGlovesForRun = IsUnderwaterRunMap(world.WorldIndex);
-            bool hasRunItem = useGlovesForRun ? glovesLevel >= 5 : bootsLevel >= 5;
+            bool hasRunItem = useGlovesForRun
+                ? glovesLevel >= MovementSpeedConfig.RunningGearMinLevel
+                : bootsLevel >= MovementSpeedConfig.RunningGearMinLevel;
 
-            bool canRun =
+            bool isOfflineMode = MuGame.AppSettings?.OfflineMode != false;
+            bool hasOnlineRunAccess =
                 IsDarkKnightClass(CharacterClass) ||
                 IsDarkLordClass(CharacterClass) ||
                 IsRageFighterClass(CharacterClass) ||
                 hasRunItem ||
                 hasFenrir;
+            bool allowFieldRun = (isOfflineMode && MovementSpeedConfig.OfflineAllowRunWithoutGear) || hasOnlineRunAccess;
 
-            if (!isAboutToMove || isInSafeZone)
+            float dtClamped = MathF.Min(MathF.Max(deltaSeconds, 0f), 0.1f);
+            bool shouldAdvance = _lastSpeedUpdateFrame != MuGame.FrameIndex;
+            _lastSpeedUpdateFrame = MuGame.FrameIndex;
+
+            bool canAccumulateMove = isAboutToMove && !IsOneShotPlaying && this.IsAlive();
+            if (!canAccumulateMove)
+            {
+                _continuousMoveSeconds = 0f;
+                _runFrames = 0f;
+            }
+            else if (shouldAdvance)
+            {
+                _continuousMoveSeconds += dtClamped;
+                if (isInSafeZone)
+                {
+                    _runFrames = 0f;
+                }
+                else if (allowFieldRun || hasFenrir)
+                {
+                    _runFrames = MathF.Min(_runFrames + dtClamped * MovementSpeedConfig.ReferenceFps, RunActivationFrames);
+                }
+                else
+                {
+                    _runFrames = 0f;
+                }
+            }
+            else if (isInSafeZone)
             {
                 _runFrames = 0f;
             }
-            else if (_runFrames < RunActivationFrames && canRun)
-            {
-                _runFrames += FPSCounter.Instance.FPS_ANIMATION_FACTOR;
-                if (_runFrames > RunActivationFrames)
-                    _runFrames = RunActivationFrames;
-            }
 
-            bool inChaosCastle = IsChaosCastleMap(world.WorldIndex);
-            if (!isInSafeZone && (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle))
+            bool instantRun = !isInSafeZone && canAccumulateMove &&
+                (hasDarkHorse || hasWings || hasUniriaOrDino || inChaosCastle || HasActiveBuff(BuffCursedTempleQuickness));
+            if (instantRun)
             {
                 _runFrames = RunActivationFrames;
             }
 
-            if (HasActiveBuff(BuffCursedTempleQuickness))
-            {
-                _runFrames = RunActivationFrames;
-            }
-
+            bool isRunning;
             float speedUnits;
             if (isInSafeZone)
             {
-                speedUnits = BaseWalkSpeedUnits;
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: true, allowFieldRun: false, runFrames: 0f, out isRunning);
             }
             else if (inChaosCastle)
             {
                 speedUnits = BaseRunSpeedUnits;
+                isRunning = canAccumulateMove;
             }
             else if (hasFenrir)
             {
                 speedUnits = GetFenrirSpeedUnits();
+                isRunning = canAccumulateMove && _runFrames >= FenrirRunDelayFrames;
             }
             else if (hasDarkHorse)
             {
                 speedUnits = DarkHorseSpeedUnits;
+                isRunning = canAccumulateMove;
             }
             else if (hasWings || hasUniriaOrDino)
             {
                 speedUnits = HasFastWingEquipped() ? WingFastSpeedUnits : BaseRunSpeedUnits;
+                isRunning = canAccumulateMove;
             }
             else
             {
-                speedUnits = _runFrames >= RunActivationFrames ? BaseRunSpeedUnits : BaseWalkSpeedUnits;
+                speedUnits = MovementSpeedConfig.ResolveBaseGroundSpeedUnits(isInSafeZone: false, allowFieldRun, _runFrames, out isRunning);
             }
 
             if (HasActiveBuff(DebuffFreeze))
             {
-                speedUnits *= 0.5f;
+                speedUnits *= MovementSpeedConfig.FreezeSpeedFactor;
             }
             else if (HasActiveBuff(DebuffBlowOfDestruction))
             {
-                speedUnits *= 0.33f;
+                speedUnits *= MovementSpeedConfig.BlowOfDestructionSpeedFactor;
             }
 
             if (HasActiveBuff(BuffCursedTempleQuickness))
             {
                 speedUnits = CursedTempleQuicknessSpeedUnits;
+                isRunning = !isInSafeZone && canAccumulateMove;
             }
 
-            MoveSpeed = Constants.MOVE_SPEED * (speedUnits / BaseWalkSpeedUnits);
-            return _runFrames >= RunActivationFrames;
+            _isCurrentlyRunning = isRunning;
+            float userSpeedMultiplier = IsMainWalker ? Constants.MOVE_SPEED_MULTIPLIER : 1f;
+            MoveSpeed = MovementSpeedConfig.UnitsToWorldSpeed(speedUnits, userSpeedMultiplier);
+
+            return isRunning;
+        }
+
+        protected override void PrepareSpeedForMovement(WorldControl world, float deltaSeconds)
+        {
+            if (!IsMainWalker || world is not WalkableWorldControl walkableWorld || walkableWorld.Terrain == null)
+                return;
+
+            var flags = walkableWorld.Terrain.RequestTerrainFlag((int)Location.X, (int)Location.Y);
+            UpdateMovementSpeedAndRunState(walkableWorld, flags, isAboutToMove: true, deltaSeconds);
         }
 
         private static bool IsTwoHandedWeaponKind(WeaponKind kind) =>
@@ -3229,7 +3271,7 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove);
+            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 
             if (isAboutToMove)
             {
@@ -3309,7 +3351,7 @@ namespace Client.Main.Objects.Player
                 mode = MovementMode.Swim;
             }
 
-            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove);
+            bool isRunning = UpdateMovementSpeedAndRunState(world, flags, isAboutToMove, (float)gameTime.ElapsedGameTime.TotalSeconds);
 
             if (isAboutToMove)
             {
