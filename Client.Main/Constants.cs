@@ -374,7 +374,34 @@ namespace Client.Main
             SHADOW_BIAS = 0.005f;
             SHADOW_NORMAL_BIAS = 0.008f;
 
-            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            if (OperatingSystem.IsIOS())
+            {
+                DISABLE_VSYNC = false;
+                UNLIMITED_FPS = false;
+                RENDER_SCALE = 0.85f;
+                MSAA_SAMPLES = 0;
+                DRAW_GRASS = true;
+                ENABLE_DYNAMIC_LIGHTS = true;
+                ENABLE_DYNAMIC_LIGHTING_SHADER = true;
+                ENABLE_TERRAIN_GPU_LIGHTING = true;
+                ENABLE_GPU_SKINNING = false;
+                ENABLE_ITEM_MATERIAL_SHADER = true;
+                ENABLE_MONSTER_MATERIAL_SHADER = true;
+                ENABLE_WEAPON_TRAIL = true;
+                ENABLE_WORLD_BLOOM = true;
+                ENABLE_SHADOW_MAPPING = true;
+                SHADOW_MAP_SIZE = 1024;
+                SHADOW_DISTANCE = 2500f;
+                ENABLE_SSAO = false;
+                ENABLE_MAP_OBJECT_INSTANCING = false;
+                ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
+                ENABLE_WALKER_CROWD_INSTANCING = false;
+                ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
+                OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                HIGH_QUALITY_TEXTURES = false;
+                DYNAMIC_LIGHT_UPDATE_FPS = 30;
+            }
+            else if (OperatingSystem.IsAndroid())
             {
                 DISABLE_VSYNC = false;
                 UNLIMITED_FPS = false;

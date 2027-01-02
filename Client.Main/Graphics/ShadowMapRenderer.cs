@@ -146,16 +146,26 @@ namespace Client.Main.Graphics
             }
             catch
             {
-                desiredFormat = SurfaceFormat.Single;
-                _shadowMap = new RenderTarget2D(
-                    _graphicsDevice,
-                    targetSize,
-                    targetSize,
-                    false,
-                    desiredFormat,
-                    DepthFormat.Depth24Stencil8,
-                    0,
-                    RenderTargetUsage.DiscardContents);
+                try
+                {
+                    desiredFormat = SurfaceFormat.Single;
+                    _shadowMap = new RenderTarget2D(
+                        _graphicsDevice,
+                        targetSize,
+                        targetSize,
+                        false,
+                        desiredFormat,
+                        DepthFormat.Depth24Stencil8,
+                        0,
+                        RenderTargetUsage.DiscardContents);
+                }
+                catch (Exception ex)
+                {
+                    _shadowMap = null;
+                    Constants.ENABLE_SHADOW_MAPPING = false;
+                    MuGame.DiagnosticLog?.Invoke($"[ShadowMap] Disabled on this device: {ex.Message}");
+                    return;
+                }
             }
             unchecked { _shadowParameterVersion++; }
             _renderedCasters.Clear();

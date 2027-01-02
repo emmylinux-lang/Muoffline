@@ -515,15 +515,20 @@ namespace Client.Main.Controllers
         {
             try
             {
-#if ANDROID
-                if (effectName is "DynamicLighting" or "ItemMaterial" or "MonsterMaterial")
-                    return AndroidEffectLoader.Load(_contentManager, effectName);
-#endif
+                if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
+                {
+                    var loaded = AndroidEffectLoader.Load(_contentManager, effectName);
+                    if (OperatingSystem.IsIOS())
+                        MuGame.DiagnosticLog?.Invoke($"[ShaderLoad] iOS loaded {effectName} with highp float promotion.");
+                    return loaded;
+                }
                 return _contentManager.Load<Effect>(effectName);
             }
             catch (Exception ex)
             {
                 EffectLoadErrors[effectName] = ex.GetBaseException().Message;
+                if (OperatingSystem.IsIOS())
+                    MuGame.DiagnosticLog?.Invoke($"[ShaderLoad] FAILED {effectName}: {ex.GetBaseException().Message}");
                 MuGame.AppLoggerFactory?.CreateLogger<GraphicsManager>().LogWarning(
                     ex, "Could not load effect {EffectName}", effectName);
                 return null;

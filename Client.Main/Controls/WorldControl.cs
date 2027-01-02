@@ -220,7 +220,7 @@ namespace Client.Main.Controls
         /// <summary>False for worlds that apply their own scene grade (menu scenes).</summary>
         protected virtual bool UsesWorldGlow => true;
         private static float CinematicStrength => Constants.ENABLE_CINEMATIC ? Constants.CINEMATIC_STRENGTH : 0f;
-        internal bool WorldGlowEnabled => !OperatingSystem.IsIOS() && UsesWorldGlow &&
+        internal bool WorldGlowEnabled => UsesWorldGlow &&
                                           (Constants.ENABLE_WORLD_BLOOM || CinematicStrength > 0f) &&
                                           Graphics.SceneBloom.IsAvailable;
 
@@ -331,12 +331,21 @@ namespace Client.Main.Controls
             if (!WorldGlowEnabled)
                 return;
 
-            var glow = WorldGlow;
-            glow.CinematicStrength = CinematicStrength;
-            glow.Intensity = Constants.ENABLE_WORLD_BLOOM ? 0.55f : 0f;
-            ApplyWorldGrade(glow);
-            PrepareSceneDepth(glow);
-            _worldGlowActive = glow.Begin(GraphicsDevice, SceneClearColor, Constants.MSAA_SAMPLES);
+            try
+            {
+                var glow = WorldGlow;
+                glow.CinematicStrength = CinematicStrength;
+                glow.Intensity = Constants.ENABLE_WORLD_BLOOM ? 0.55f : 0f;
+                ApplyWorldGrade(glow);
+                PrepareSceneDepth(glow);
+                _worldGlowActive = glow.Begin(GraphicsDevice, SceneClearColor, Constants.MSAA_SAMPLES);
+            }
+            catch (Exception ex)
+            {
+                _worldGlowActive = false;
+                Constants.ENABLE_WORLD_BLOOM = false;
+                MuGame.DiagnosticLog?.Invoke($"[WorldGlow] Disabled after failure: {ex.Message}");
+            }
         }
 
         /// <summary>Writes the glowing, graded world back to the scene target. Overlays (damage numbers, names) follow.</summary>
