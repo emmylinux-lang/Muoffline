@@ -13,6 +13,8 @@
     <PublishAot>false</PublishAot>
     <RunAOTCompilation>false</RunAOTCompilation>
     <MtouchUseLlvm>false</MtouchUseLlvm>
+    <!-- Override Directory.Build.props (Release desktop profile sets PublishTrimmed=false, which iOS rejects) -->
+    <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>copyused</TrimMode>
     <!-- Keep AOT for all assemblies except those crashing mono-aot-cross on .NET 10 / Xcode 27.2 -->
     <MtouchInterpreter>-all,Client.Data,System.Net.Requests,System.Net.Ping</MtouchInterpreter>
