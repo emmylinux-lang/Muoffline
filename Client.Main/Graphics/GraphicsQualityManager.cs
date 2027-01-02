@@ -210,9 +210,9 @@ namespace Client.Main.Graphics
 
             if (OperatingSystem.IsIOS())
             {
-                // Keep only DX-only / unsupported GLES features locked off on iOS.
-                // Let the selected preset (VeryLow/Low/Medium/High) and user overrides control
-                // dynamic lights, material shaders, weapon trails, shadows, render scale, etc.
+                // Keep only DX11-only / EAGL-incompatible features locked off on iOS.
+                // Full DynamicLighting, ItemMaterial, MonsterMaterial, Terrain GPU lighting,
+                // SceneBloom, GrassShadow, and ShadowMapRenderer all run on iOS OpenGL ES 3.0.
                 Constants.MSAA_SAMPLES = 0;
                 Constants.ENABLE_GPU_SKINNING = false;
                 Constants.ENABLE_SSAO = false;
@@ -220,9 +220,6 @@ namespace Client.Main.Graphics
                 Constants.ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
                 Constants.ENABLE_WALKER_CROWD_INSTANCING = false;
                 Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
-                Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
-                Constants.ENABLE_WORLD_BLOOM = false;
-                Constants.DRAW_GRASS = false;
                 Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
 
                 if (preset == GraphicsQualityPreset.High || preset == GraphicsQualityPreset.Medium)
@@ -237,7 +234,7 @@ namespace Client.Main.Graphics
                 }
 
                 MuGame.DiagnosticLog?.Invoke(
-                    $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} grass={Constants.DRAW_GRASS}");
+                    $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} monsterMat={Constants.ENABLE_MONSTER_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} grass={Constants.DRAW_GRASS}");
             }
 
             // Keep terrain GPU lighting consistent with shader usage.

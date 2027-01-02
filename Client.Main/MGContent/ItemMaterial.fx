@@ -168,8 +168,13 @@ Texture2D ShadowMap;
 sampler ShadowSampler = sampler_state
 {
     Texture = <ShadowMap>;
+#if OPENGL
+    MinFilter = Point;
+    MagFilter = Point;
+#else
     MinFilter = Linear;
     MagFilter = Linear;
+#endif
     MipFilter = Point;
     AddressU = Clamp;
     AddressV = Clamp;

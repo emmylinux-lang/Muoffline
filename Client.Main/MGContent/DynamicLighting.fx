@@ -243,8 +243,13 @@ sampler ShadowSampler = sampler_state
     Texture = <ShadowMap>;
     AddressU = Clamp;
     AddressV = Clamp;
+#if OPENGL
+    MinFilter = Point;
+    MagFilter = Point;
+#else
     MinFilter = Linear;
     MagFilter = Linear;
+#endif
     MipFilter = Point;
 };
 #endif

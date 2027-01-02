@@ -187,20 +187,20 @@
 /processor:TextureProcessor
 /build:WaterSplashParticle.png;WaterSplashParticle
 
-#begin Android/ItemMaterial.fx
+#begin ItemMaterial.fx
 /importer:EffectImporter
 /processor:EffectProcessor
 /processorParam:DebugMode=Optimize
-/build:Android/ItemMaterial.fx;ItemMaterial.fx
+/build:ItemMaterial.fx
 
-#begin Android/MonsterMaterial.fx
+#begin MonsterMaterial.fx
 /importer:EffectImporter
 /processor:EffectProcessor
 /processorParam:DebugMode=Optimize
-/build:Android/MonsterMaterial.fx;MonsterMaterial.fx
+/build:MonsterMaterial.fx
 
-#begin Android/DynamicLighting.fx
+#begin DynamicLighting.fx
 /importer:EffectImporter
 /processor:EffectProcessor
 /processorParam:DebugMode=Optimize
-/build:Android/DynamicLighting.fx;DynamicLighting.fx
+/build:DynamicLighting.fx

@@ -170,6 +170,8 @@ namespace Client.Main.Graphics
             unchecked { _shadowParameterVersion++; }
             _renderedCasters.Clear();
             _forceRender = true; // make sure the new target is populated before reuse
+            if (OperatingSystem.IsIOS())
+                MuGame.DiagnosticLog?.Invoke($"[ShadowMap] Ready {targetSize}x{targetSize} format={desiredFormat}");
         }
 
         public void RenderShadowMap(WorldControl world)

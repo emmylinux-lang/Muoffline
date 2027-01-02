@@ -42,15 +42,26 @@ namespace Client.Main.Content
             // shaders. MU uses world-space distances: even 500 squared exceeds
             // float16's range. Desktop GL ignores these precision declarations.
             // Replace only the generated declaration, keeping all MGFX lengths intact.
-            ReadOnlySpan<byte> original = "precision mediump float;"u8;
-            ReadOnlySpan<byte> replacement = "precision highp   float;"u8;
+            ReadOnlySpan<byte> originalFloat = "precision mediump float;"u8;
+            ReadOnlySpan<byte> replacementFloat = "precision highp   float;"u8;
+            ReadOnlySpan<byte> originalInt = "precision mediump int;"u8;
+            ReadOnlySpan<byte> replacementInt = "precision highp   int;"u8;
             bool changed = false;
+
             Span<byte> remaining = code;
             int index;
-            while ((index = remaining.IndexOf(original)) >= 0)
+            while ((index = remaining.IndexOf(originalFloat)) >= 0)
             {
-                replacement.CopyTo(remaining[index..]);
-                remaining = remaining[(index + original.Length)..];
+                replacementFloat.CopyTo(remaining[index..]);
+                remaining = remaining[(index + originalFloat.Length)..];
+                changed = true;
+            }
+
+            remaining = code;
+            while ((index = remaining.IndexOf(originalInt)) >= 0)
+            {
+                replacementInt.CopyTo(remaining[index..]);
+                remaining = remaining[(index + originalInt.Length)..];
                 changed = true;
             }
 
