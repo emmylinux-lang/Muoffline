@@ -210,10 +210,9 @@ namespace Client.Main.Graphics
 
             if (OperatingSystem.IsIOS())
             {
-                // All iOS GLES effect XNBs are promoted from mediump to highp float at load time
-                // (AndroidEffectLoader), so DynamicLighting, ItemMaterial, MonsterMaterial, and
-                // SceneBloom run cleanly. Keep only DX-only features (GPU skinning, instancing,
-                // SSAO) and MSAA off for iOS OpenGL ES compatibility.
+                // Keep only DX-only / unsupported GLES features locked off on iOS.
+                // Let the selected preset (VeryLow/Low/Medium/High) and user overrides control
+                // dynamic lights, material shaders, weapon trails, shadows, render scale, etc.
                 Constants.MSAA_SAMPLES = 0;
                 Constants.ENABLE_GPU_SKINNING = false;
                 Constants.ENABLE_SSAO = false;
@@ -221,18 +220,22 @@ namespace Client.Main.Graphics
                 Constants.ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
                 Constants.ENABLE_WALKER_CROWD_INSTANCING = false;
                 Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
-                Constants.ENABLE_DYNAMIC_LIGHTS = true;
-                Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = true;
                 Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
-                Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
-                Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
-                Constants.ENABLE_WEAPON_TRAIL = true;
                 Constants.ENABLE_WORLD_BLOOM = false;
-                Constants.ENABLE_SHADOW_MAPPING = true;
-                Constants.SHADOW_MAP_SIZE = 1024;
-                Constants.SHADOW_DISTANCE = 2500f;
                 Constants.DRAW_GRASS = false;
                 Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
+
+                if (preset == GraphicsQualityPreset.High || preset == GraphicsQualityPreset.Medium)
+                {
+                    Constants.ENABLE_SHADOW_MAPPING = true;
+                    Constants.SHADOW_MAP_SIZE = preset == GraphicsQualityPreset.High ? 1024 : 512;
+                    Constants.SHADOW_DISTANCE = 2500f;
+                }
+                else
+                {
+                    Constants.ENABLE_SHADOW_MAPPING = false;
+                }
+
                 MuGame.DiagnosticLog?.Invoke(
                     $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} grass={Constants.DRAW_GRASS}");
             }

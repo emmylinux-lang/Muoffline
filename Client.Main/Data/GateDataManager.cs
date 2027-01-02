@@ -63,5 +63,17 @@ namespace Client.Main.Data
                 Target = targetGate
             };
         }
+
+        public bool TryGetGateByIndex(int index, out BMDGate gate)
+        {
+            if (_gates != null && index >= 0 && index < _gates.Length)
+            {
+                gate = _gates[index];
+                return true;
+            }
+
+            gate = default;
+            return false;
+        }
     }
 }

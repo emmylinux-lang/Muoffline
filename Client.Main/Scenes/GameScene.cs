@@ -1041,7 +1041,7 @@ namespace Client.Main.Scenes
                 return;
             }
 
-            UpdateMobileHud();
+            UpdateMobileHud(gameTime);
 
             var currentKeyboardState = MuGame.Instance.Keyboard;
             var previousKeyboardState = MuGame.Instance.PrevKeyboard;

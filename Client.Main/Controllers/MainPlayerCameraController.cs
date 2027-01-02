@@ -1,4 +1,4 @@
-﻿using Client.Main.Graphics;
+using Client.Main.Graphics;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using System;
@@ -160,7 +160,14 @@ internal sealed class MainPlayerCameraController
 
         // Smoothstep so the move starts and ends gently.
         float blend = _showcase * _showcase * (3f - 2f * _showcase);
-        float distance = MathHelper.Lerp(_currentCameraDistance, ShowcaseDistance, blend);
+        float baseDistance = _currentCameraDistance;
+        if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+        {
+            float zoomPct = Math.Clamp(Configuration.GameSettingsStore.Current.CameraZoomPercent, Configuration.GameSettings.MinCameraZoomPercent, Configuration.GameSettings.MaxCameraZoomPercent);
+            // Higher zoom % means closer view (smaller distance), matching mobile slider semantics.
+            baseDistance *= 100f / zoomPct;
+        }
+        float distance = MathHelper.Lerp(baseDistance, ShowcaseDistance, blend);
         float pitch = MathHelper.Lerp(_cameraPitch, ShowcasePitch, blend);
 
         float x = distance * MathF.Cos(pitch) * MathF.Sin(_cameraYaw);

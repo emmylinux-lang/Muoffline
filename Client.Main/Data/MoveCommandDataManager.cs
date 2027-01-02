@@ -180,7 +180,8 @@ namespace Client.Main.Data
                     DisplayName = displayName,
                     RequiredLevel = record.RequiredLevel,
                     RequiredZen = record.RequiredZen,
-                    IsEventMap = IsEventMap(record.Index)
+                    IsEventMap = IsEventMap(record.Index),
+                    Gate = record.Gate
                 });
             }
 

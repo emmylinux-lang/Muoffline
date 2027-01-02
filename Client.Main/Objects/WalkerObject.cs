@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 
 namespace Client.Main.Objects
 {
-    public abstract class WalkerObject : ModelObject
+    public abstract partial class WalkerObject : ModelObject
     {
         protected override bool RequiresPerFrameAnimation => true;
 
@@ -202,7 +202,7 @@ namespace Client.Main.Objects
         }
 
         public float MoveSpeed { get; set; } = Constants.MOVE_SPEED;
-        public bool IsMoving => Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.0001f;
+        public bool IsMoving => _isJoystickControlled || Vector3.DistanceSquared(MoveTargetPosition, TargetPosition) > 0.0001f;
 
         protected internal override bool AnimateEveryFrame => IsMainWalker || base.AnimateEveryFrame;
 
@@ -310,9 +310,9 @@ namespace Client.Main.Objects
         {
             if (World is WalkableWorldControl)
             {
-                // While walking the facing follows the actual walking direction; the tile direction (one of 8) would
-                // pull it a few degrees aside at every tile.
-                if (_walkDirection != Vector2.Zero && Constants.SMOOTH_PATH_CORNERS)
+                // While walking a click-to-move path the facing follows _walkDirection;
+                // joystick movement is excluded so turning stays instant and responsive.
+                if (!_isJoystickControlled && _walkDirection != Vector2.Zero && Constants.SMOOTH_PATH_CORNERS)
                     return;
                 _targetAngle = _direction.ToAngle();
             }
@@ -609,6 +609,7 @@ namespace Client.Main.Objects
             _remainingPath = null;
             _awaitingPath = false;
             _movementIntent = false;
+            _isJoystickControlled = false;
             var previous = Interlocked.Exchange(ref _pathRequestCancellation, null);
             if (previous == null)
                 return;
@@ -851,6 +852,12 @@ namespace Client.Main.Objects
 
         private void UpdateMoveTargetPosition(GameTime time)
         {
+            if (_isJoystickControlled)
+            {
+                UpdateCameraPosition(MoveTargetPosition);
+                return;
+            }
+
             Vector3 targetPosition = TargetPosition;
 
             if (MoveTargetPosition == Vector3.Zero)

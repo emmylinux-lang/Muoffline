@@ -624,6 +624,11 @@ namespace Client.Main
             // Values chosen in the settings window (sound, frame rate, quality toggles, lighting...).
             if (!Client.Main.Diagnostics.StressHarness.Enabled || Environment.GetEnvironmentVariable("MU_STRESS_RESTORE") == "1")
                 Client.Main.Controls.UI.Game.PauseMenu.Settings.SettingsPersistence.Restore();
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                var persistedSettings = Configuration.GameSettingsStore.Load(_logger);
+                ApplyGameSettings(persistedSettings, saveAfterApply: false);
+            }
             ApplyGraphicsOptions();
             // Build UI transforms once, after the quality preset and saved render scale are known.
             ApplyGraphicsConfiguration(AppSettings.Graphics);
@@ -1559,6 +1564,7 @@ namespace Client.Main
             // --- PHYSICAL DEVICES ---
             // Always update keyboard and touch state
             Keyboard = Microsoft.Xna.Framework.Input.Keyboard.GetState();
+            RawTouch = touchState;
             Touch = touchState;
 
             // Get back buffer and window dimensions
