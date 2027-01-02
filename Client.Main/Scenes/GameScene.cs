@@ -1038,6 +1038,8 @@ namespace Client.Main.Scenes
                 return;
             }
 
+            UpdateMobileHud();
+
             var currentKeyboardState = MuGame.Instance.Keyboard;
             var previousKeyboardState = MuGame.Instance.PrevKeyboard;
 

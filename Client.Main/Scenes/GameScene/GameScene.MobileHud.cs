@@ -1,10 +1,10 @@
 using System;
-using Client.Main.Configuration;
-using Client.Main.Controls.UI;
+using System.Collections.Generic;
 using Client.Main.Controls.UI.Game.Hud;
 using Client.Main.Controls.UI.Mobile;
 using Client.Main.Core.Client;
 using Client.Main.Models;
+using Client.Main.Objects;
 using Microsoft.Xna.Framework;
 
 namespace Client.Main.Scenes
@@ -19,7 +19,12 @@ namespace Client.Main.Scenes
     {
         private bool _useMobileHud;
         private bool _mobileHelperEnabled;
+        private bool _mobileTargetLocked;
+        private bool _mobileHudShown = true;
+        private int _mobileSkillPage;
+        private MonsterObject _mobileLockedTarget;
         private MobileHelperConfig _mobileHelperConfig = new();
+        private Client.Main.Controls.UI.Mobile.VirtualJoystickControl _mobileVirtualJoystick;
         private PlayerStatusHudControl _mobilePlayerStatusHud;
         private MobileTopMenuControl _mobileTopMenu;
         private MobileMapWarpDropdown _mobileMapWarpDropdown;
@@ -32,6 +37,13 @@ namespace Client.Main.Scenes
 
         private bool IsMobileHudActive => _useMobileHud;
 
+        private bool IsMobileModalOpen()
+            => _mobileCharacterWindow?.Visible == true
+               || _mobileInventoryPanel?.Visible == true
+               || _mobileHelperSettingsModal?.Visible == true
+               || _mobileGameplaySettingsModal?.Visible == true
+               || _mobileMapWarpDropdown?.Visible == true;
+
         private void InitializeMobileHud()
         {
             _useMobileHud = OperatingSystem.IsIOS() || OperatingSystem.IsAndroid();
@@ -41,10 +53,28 @@ namespace Client.Main.Scenes
             var charState = MuGame.Network?.GetCharacterState();
             _mobileHelperConfig = MobileHelperConfigStore.Load(charState?.Name, _logger);
 
-            _mobilePlayerStatusHud = new PlayerStatusHudControl(charState);
-            _mobileTopMenu = new MobileTopMenuControl();
+            _mobileVirtualJoystick = new Client.Main.Controls.UI.Mobile.VirtualJoystickControl
+            {
+                InputBlocked = IsMobileModalOpen
+            };
+            _mobilePlayerStatusHud = new PlayerStatusHudControl(charState)
+            {
+                Joystick = _mobileVirtualJoystick,
+                AvatarInputBlocked = IsMobileModalOpen
+            };
+            _mobileTopMenu = new MobileTopMenuControl
+            {
+                InputBlocked = IsMobileModalOpen,
+                TopToggleOn = true,
+                BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false,
+                HelperUnlockLevel = 20
+            };
             _mobileMapWarpDropdown = new MobileMapWarpDropdown();
-            _mobileHud = new MobileHudControl();
+            _mobileHud = new MobileHudControl
+            {
+                Joystick = _mobileVirtualJoystick,
+                InputBlocked = IsMobileModalOpen
+            };
             _mobileExpBar = new ExperienceBarControl(charState);
             _mobileInventoryPanel = new MobileInventoryPanel(_inventoryControl);
             _mobileCharacterWindow = new MobileCharacterWindow(_inventoryControl);
@@ -73,6 +103,11 @@ namespace Client.Main.Scenes
             _mobileTopMenu.CalendarPressed += () => ShowMobileSystemMessage("Sự kiện chỉ hoạt động ở chế độ Online.");
             _mobileTopMenu.ShopPressed += () => ShowMobileSystemMessage("Cửa hàng CashShop chỉ hoạt động ở chế độ Online.");
             _mobileTopMenu.ChestPressed += () => _inventoryControl?.TryToggleEquipItem(0, 12, out _);
+            _mobileTopMenu.TopToggleChanged += on =>
+            {
+                _mobileHudShown = on;
+                ApplyMobileHudVisibility();
+            };
 
             _mobileHelperSettingsModal.SaveRequested += cfg =>
             {
@@ -114,6 +149,15 @@ namespace Client.Main.Scenes
             };
             _mobileMapWarpDropdown.MapBlocked += msg => ShowMobileSystemMessage(msg);
 
+            _mobileHud.AtkPressed += OnMobileAttackAction;
+            _mobileHud.SwordPressed += OnMobileAttackAction;
+            _mobileHud.TargetLockPressed += OnMobileTargetLockToggle;
+            _mobileHud.PageTogglePressed += () =>
+            {
+                _mobileSkillPage = _mobileSkillPage == 0 ? 1 : 0;
+                RefreshMobileSkillSlotLabels();
+            };
+            _mobileHud.SkillSlotPressed += OnMobileSkillSlotAction;
             _mobileHud.ChatPressed += () =>
             {
                 if (_chatInput != null)
@@ -128,6 +172,7 @@ namespace Client.Main.Scenes
                 }
             };
 
+            Controls.Add(_mobileVirtualJoystick);
             Controls.Add(_mobilePlayerStatusHud);
             Controls.Add(_mobileExpBar);
             Controls.Add(_mobileHud);
@@ -138,6 +183,7 @@ namespace Client.Main.Scenes
             Controls.Add(_mobileHelperSettingsModal);
             Controls.Add(_mobileGameplaySettingsModal);
 
+            _mobileVirtualJoystick.BringToFront();
             _mobilePlayerStatusHud.BringToFront();
             _mobileExpBar.BringToFront();
             _mobileHud.BringToFront();
@@ -157,10 +203,109 @@ namespace Client.Main.Scenes
                     MuGame.OfflineWorldService.Start();
             }
 
+            RefreshMobileSkillSlotLabels();
             ApplyMobileHudVisibility();
         }
 
         private const int InventorySlotOffsetFallback = 12;
+
+        private void RefreshMobileSkillSlotLabels()
+        {
+            if (_mobileHud == null)
+                return;
+
+            for (int i = 0; i < 4; i++)
+                _mobileHud.SetSkillSlotLabel(i, string.Empty);
+
+            var st = MuGame.Network?.GetCharacterState();
+            var skills = st?.GetSkills();
+            if (skills == null)
+                return;
+
+            int offset = _mobileSkillPage * 4;
+            int idx = 0;
+            foreach (var skill in skills)
+            {
+                if (idx >= offset && idx < offset + 4)
+                    _mobileHud.SetSkillSlotLabel(idx - offset, $"S{skill.SkillId}");
+                if (++idx >= offset + 4)
+                    break;
+            }
+        }
+
+        private MonsterObject FindNearestMobileMonster()
+        {
+            if (_hero == null || World == null)
+                return null;
+
+            MonsterObject best = null;
+            float bestDistSq = 12f * 12f;
+            var heroTile = _hero.Location;
+            foreach (var obj in World.Objects)
+            {
+                if (obj is not MonsterObject m || m.Hidden || !m.Visible || m.IsDead)
+                    continue;
+                float dx = m.Location.X - heroTile.X;
+                float dy = m.Location.Y - heroTile.Y;
+                float dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        private void OnMobileAttackAction()
+        {
+            var target = _mobileTargetLocked && _mobileLockedTarget != null && !_mobileLockedTarget.IsDead
+                ? _mobileLockedTarget
+                : FindNearestMobileMonster();
+            if (target != null)
+            {
+                _mobileLockedTarget = target;
+                _hero?.Attack(target);
+            }
+        }
+
+        private void OnMobileTargetLockToggle()
+        {
+            _mobileTargetLocked = !_mobileTargetLocked;
+            _mobileLockedTarget = _mobileTargetLocked ? FindNearestMobileMonster() : null;
+            _mobileHud?.SetTargetLockActive(_mobileTargetLocked);
+        }
+
+        private void OnMobileSkillSlotAction(int slotIndex)
+        {
+            var st = MuGame.Network?.GetCharacterState();
+            var skills = st?.GetSkills();
+            if (skills == null)
+                return;
+
+            int targetIdx = _mobileSkillPage * 4 + slotIndex;
+            if (targetIdx < 0)
+                return;
+
+            SkillEntryState selected = null;
+            int idx = 0;
+            foreach (var skill in skills)
+            {
+                if (idx++ == targetIdx)
+                {
+                    selected = skill;
+                    break;
+                }
+            }
+            if (selected == null)
+                return;
+
+            var target = _mobileTargetLocked && _mobileLockedTarget != null && !_mobileLockedTarget.IsDead
+                ? _mobileLockedTarget
+                : FindNearestMobileMonster();
+            if (target != null)
+                _skillController?.CastSkillFromHotbar(selected, target);
+        }
 
         private bool ApplyMobileHudVisibility()
         {
@@ -179,10 +324,16 @@ namespace Client.Main.Scenes
             if (_fpsLabel != null) _fpsLabel.Visible = false;
             if (_pingLabel != null) _pingLabel.Visible = false;
 
-            if (_mobilePlayerStatusHud != null) { _mobilePlayerStatusHud.Visible = true; _mobilePlayerStatusHud.Interactive = true; }
+            if (_mobileVirtualJoystick != null)
+            {
+                _mobileVirtualJoystick.Visible = _mobileHudShown;
+                _mobileVirtualJoystick.Interactive = _mobileHudShown;
+                if (!_mobileHudShown) _mobileVirtualJoystick.Reset();
+            }
+            if (_mobilePlayerStatusHud != null) { _mobilePlayerStatusHud.Visible = _mobileHudShown; _mobilePlayerStatusHud.Interactive = _mobileHudShown; }
             if (_mobileTopMenu != null) { _mobileTopMenu.Visible = true; _mobileTopMenu.Interactive = true; }
-            if (_mobileHud != null) { _mobileHud.Visible = true; _mobileHud.Interactive = true; }
-            if (_mobileExpBar != null) { _mobileExpBar.Visible = true; _mobileExpBar.Interactive = true; }
+            if (_mobileHud != null) { _mobileHud.Visible = _mobileHudShown; _mobileHud.Interactive = _mobileHudShown; }
+            if (_mobileExpBar != null) { _mobileExpBar.Visible = _mobileHudShown; _mobileExpBar.Interactive = _mobileHudShown; }
             return true;
         }
 
@@ -195,6 +346,14 @@ namespace Client.Main.Scenes
         {
             if (!string.IsNullOrWhiteSpace(message))
                 _chatLog?.AddMessage("Hệ thống", message, MessageType.System);
+        }
+
+        private void UpdateMobileHud()
+        {
+            if (!_useMobileHud)
+                return;
+
+            _mobileVirtualJoystick?.ProcessTouchInput();
         }
 
         private void DisposeMobileHud()

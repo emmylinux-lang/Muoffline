@@ -1,4 +1,3 @@
-
 name: Build iOS IPA (Offline Mode)
 
 on:
@@ -33,6 +32,10 @@ jobs:
       - name: Install iOS workload
         run: dotnet workload install ios
 
+      - name: Verify prebuilt iOS MGCB content
+        run: |
+          test -n "$(find MuIos/PrebuiltContent/iOS/Content -name '*.xnb' -print -quit 2>/dev/null)" || { echo "Run 'Build MGCB iOS' workflow first!"; exit 1; }
+
       - name: Restore & Build MuIos (Unsigned)
         run: |
           dotnet publish ./MuIos/MuIos.csproj \
@@ -40,6 +43,13 @@ jobs:
             -r ios-arm64 \
             -c Release \
             -p:PublishAot=false \
+            -p:RunAOTCompilation=false \
+            -p:MtouchUseLlvm=false \
+            -p:MtouchLink=SdkOnly \
+            -p:MtouchFloat32=true \
+            -p:TrimMode=copyused \
+            -p:SatelliteResourceLanguages=en \
+            -p:UsePrebuiltContent=true \
             -p:BuildIpa=false \
             -p:ArchiveOnBuild=false \
             -p:CodesignKey="" \

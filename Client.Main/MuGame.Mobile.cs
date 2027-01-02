@@ -16,12 +16,23 @@ namespace Client.Main
         public static Action<string> DiagnosticLog { get; set; }
         public static Action<string, Exception> DiagnosticException { get; set; }
         public static Func<int?> PlatformBatteryLevelProvider { get; set; }
+        public static Func<int> PlatformMaxRefreshRateProvider { get; set; }
+        public static Action<int> PlatformPreferredFpsSetter { get; set; }
         public static Action PlatformGmStudioHandler { get; set; }
 
         public static void OpenGmStudio() => PlatformGmStudioHandler?.Invoke();
 
         public TouchCollection RawTouch { get; private set; }
-        public int MaxSupportedFrameRate { get; set; } = 60;
+        private int _maxSupportedFrameRate = 60;
+        public int MaxSupportedFrameRate
+        {
+            get
+            {
+                int? probed = PlatformMaxRefreshRateProvider?.Invoke();
+                return probed.HasValue && probed.Value > 0 ? probed.Value : _maxSupportedFrameRate;
+            }
+            set => _maxSupportedFrameRate = Math.Max(30, value);
+        }
         public int EffectiveTargetFrameRate { get; private set; } = 60;
         public bool IsBatterySaverEnabled { get; private set; }
 
@@ -79,6 +90,7 @@ namespace Client.Main
             };
             IsBatterySaverEnabled = false;
             EffectiveTargetFrameRate = Math.Clamp(cap, 30, Math.Max(30, MaxSupportedFrameRate));
+            PlatformPreferredFpsSetter?.Invoke(EffectiveTargetFrameRate);
 
             if (saveAfterApply)
                 GameSettingsStore.Save(settings);
