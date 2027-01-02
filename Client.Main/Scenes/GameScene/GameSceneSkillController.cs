@@ -829,6 +829,79 @@ namespace Client.Main.Scenes
             return target != null && UseSkillOnTarget(skill, target);
         }
 
+        internal float GetRemainingCooldownSeconds(ushort skillId)
+            => Core.Client.SkillCooldownTracker.GetRemainingMs(skillId, GetNowMs()) / 1000f;
+
+        internal float GetTotalCooldownSeconds(ushort skillId)
+            => SkillDatabase.GetSkillCooldown(skillId) / 1000f;
+
+        /// <summary>
+        /// Full eligibility-checked cast path for the mobile skill arc, keeping muonline's upgraded
+        /// CastSkillFromHotbar / SpawnLocalSkillVisual pipeline and deducting Mana/AG in offline mode.
+        /// </summary>
+        internal bool TryCastSkillForMobile(
+            Core.Client.SkillEntryState skill,
+            MonsterObject target,
+            out Core.Utilities.SkillEligibilityResult failureReason)
+        {
+            failureReason = Core.Utilities.SkillEligibilityResult.Ok;
+            var hero = _scene.Hero;
+            if (skill == null || hero == null)
+            {
+                failureReason = Core.Utilities.SkillEligibilityResult.NotLearned;
+                return false;
+            }
+
+            bool isInSafeZone = false;
+            if (_scene.World is WalkableWorldControl walkableWorld && walkableWorld.Terrain != null)
+            {
+                var flags = walkableWorld.Terrain.RequestTerrainFlag((int)hero.Location.X, (int)hero.Location.Y);
+                isInSafeZone = flags.HasFlag(TWFlags.SafeZone);
+            }
+
+            var charState = MuGame.Network?.GetCharacterState();
+            bool hasParty = MuGame.Network?.GetPartyManager()?.IsPartyActive() == true;
+            float remainCd = GetRemainingCooldownSeconds(skill.SkillId);
+            failureReason = Core.Utilities.SkillEligibilityService.CanUseSkillNow(
+                charState,
+                skill.SkillId,
+                isInSafeZone: isInSafeZone,
+                isHeroDead: hero.IsDead,
+                isOnCooldown: remainCd > 0.01f,
+                hasParty: hasParty,
+                checkResources: true);
+            if (failureReason != Core.Utilities.SkillEligibilityResult.Ok)
+                return false;
+
+            bool isSelfOrArea = SkillDatabase.IsSelfSkill(skill.SkillId) ||
+                                skill.SkillId == SoulBarrierSkillId ||
+                                IsElfSupportSkill(skill.SkillId) ||
+                                SkillDatabase.IsAreaSkill(skill.SkillId);
+            if (!isSelfOrArea && target == null)
+            {
+                failureReason = Core.Utilities.SkillEligibilityResult.Ok;
+                return false;
+            }
+
+            if (!CastSkillFromHotbar(skill, target))
+                return false;
+
+            if (MuGame.AppSettings?.OfflineMode == true && charState != null)
+            {
+                ushort manaCost = SkillDatabase.GetSkillManaCost(skill.SkillId);
+                ushort agCost = SkillDatabase.GetSkillAGCost(skill.SkillId);
+                if (manaCost > 0 || agCost > 0)
+                {
+                    uint newMana = charState.CurrentMana > manaCost ? charState.CurrentMana - manaCost : 0u;
+                    uint newAg = charState.CurrentAbility > agCost ? charState.CurrentAbility - agCost : 0u;
+                    charState.UpdateCurrentManaAbility(newMana, newAg);
+                    MuGame.OfflineSaveService?.RequestAutoSave(charState);
+                }
+            }
+
+            return true;
+        }
+
         internal void TryCastIllusionTempleSkill(ushort skill)
         {
             var bar = IllusionTempleSkillBar.Instance;

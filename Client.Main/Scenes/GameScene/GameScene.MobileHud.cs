@@ -30,6 +30,10 @@ namespace Client.Main.Scenes
         private bool _mobileTargetLocked;
         private bool _mobileHudShown = true;
         private int _mobileSkillPage;
+        private int _pendingMobileSkillSlotIndex = -1;
+        private double _mobileSkillRefreshElapsed;
+        private readonly SkillEntryState[] _mobileSkillSlots = new SkillEntryState[SkillSlotConfigStore.TotalSlots];
+        private CharacterState _mobileSubscribedCharState;
         private MonsterObject _mobileLockedTarget;
         private MobileHelperConfig _mobileHelperConfig = new();
         private Client.Main.Controls.UI.Mobile.VirtualJoystickControl _mobileVirtualJoystick;
@@ -44,7 +48,7 @@ namespace Client.Main.Scenes
         private MobileHelperSettingsModal _mobileHelperSettingsModal;
         private MobileGameplaySettingsModal _mobileGameplaySettingsModal;
 
-        // Canonical Season 6 Gate.bmd destination rectangles (used when Gate.bmd is unavailable or mismatched).
+        // Canonical Season 6 Gate.bmd destination rectangles (preferred for offline warps so S20 Gate.bmd never mismatches).
         private static readonly Dictionary<int, (byte MapId, byte X1, byte Y1, byte X2, byte Y2)> s_fallbackWarpGates = new()
         {
             [2] = (1, 107, 247, 110, 248),     // Dungeon 1 entrance (outside/field)
@@ -84,14 +88,14 @@ namespace Client.Main.Scenes
             [294] = (63, 120, 128, 126, 134),  // Vulcanus town (SafeZone)
             [334] = (37, 70, 102, 75, 107),    // Kanturu Ruins 3 (outside/field)
             [335] = (80, 124, 123, 128, 127),  // Karutan 1 town (SafeZone)
-            [344] = (80, 164, 14, 168, 18),    // Karutan 2 (outside/field)
+            [344] = (81, 164, 14, 168, 18),    // Karutan 2 (outside/field) — WorldInfo(81)
             [401] = (34, 225, 41, 231, 46),    // Crywolf fortress (SafeZone)
             [402] = (41, 27, 74, 31, 78),      // Barracks of Balgass (outside/field)
             [403] = (42, 95, 168, 99, 172),    // Balgass Refuge (outside/field)
             [404] = (36, 15, 76, 20, 81),      // Kalima 7 (outside/field)
             [405] = (31, 60, 10, 66, 16),      // Land of Trials (outside/field)
             [406] = (57, 222, 210, 226, 214),  // Raklion (SafeZone)
-            [407] = (79, 122, 128, 128, 134),  // Loren Market (SafeZone)
+            [407] = (114, 122, 128, 128, 134), // Loren Market (SafeZone) — WorldInfo(114)
         };
 
         // Gates whose canonical Webzen Season 6 destination is inside a SafeZone (town).
@@ -107,7 +111,8 @@ namespace Client.Main.Scenes
                || _mobileInventoryPanel?.Visible == true
                || _mobileHelperSettingsModal?.Visible == true
                || _mobileGameplaySettingsModal?.Visible == true
-               || _mobileMapWarpDropdown?.Visible == true;
+               || _mobileMapWarpDropdown?.Visible == true
+               || _skillSelectionPanel?.Visible == true;
 
         private void ResetMobileJoystick()
         {
@@ -230,11 +235,23 @@ namespace Client.Main.Scenes
             _mobileHud.TargetLockPressed += OnMobileTargetLockToggle;
             _mobileHud.PageTogglePressed += () =>
             {
-                _mobileSkillPage = _mobileSkillPage == 0 ? 1 : 0;
+                _mobileSkillPage = _mobileHud.SkillPageIndex;
                 RefreshMobileSkillSlotLabels();
             };
             _mobileHud.SkillSlotPressed += OnMobileSkillSlotAction;
+            _mobileHud.SkillSlotEditRequested += OnMobileSkillSlotEditRequested;
             _mobileHud.ChatPressed += OnMobileChatPressed;
+            if (_skillSelectionPanel != null)
+            {
+                _skillSelectionPanel.SkillSelected += OnMobileSkillSelectedFromPanel;
+                _skillSelectionPanel.HotbarKeyOf = GetMobileSkillHotbarKey;
+            }
+            if (charState != null)
+            {
+                _mobileSubscribedCharState = charState;
+                charState.EquipmentChanged += OnMobileEquipmentChanged;
+            }
+            LoadMobileSkillSlots();
             _mobileHud.LeftQuickSlotPressed += slotIdx =>
             {
                 if (_inventoryControl != null)
@@ -484,28 +501,206 @@ namespace Client.Main.Scenes
                 _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
         }
 
+        private void LoadMobileSkillSlots()
+        {
+            var charState = MuGame.Network?.GetCharacterState();
+            var cls = charState?.Class ?? _characterInfo.Class;
+            string charKey = !string.IsNullOrWhiteSpace(charState?.Name) && charState.Name != "???"
+                ? charState.Name
+                : _characterInfo.Name;
+            var savedIds = SkillSlotConfigStore.Load(charKey, cls, charState, _logger);
+
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+            {
+                ushort sid = i < savedIds.Length ? savedIds[i] : (ushort)0;
+                _mobileSkillSlots[i] = sid != 0 && charState != null ? charState.FindSkill(sid) : null;
+            }
+        }
+
+        private void SaveMobileSkillSlots()
+        {
+            var charState = MuGame.Network?.GetCharacterState();
+            var cls = charState?.Class ?? _characterInfo.Class;
+            string charKey = !string.IsNullOrWhiteSpace(charState?.Name) && charState.Name != "???"
+                ? charState.Name
+                : _characterInfo.Name;
+            var ids = new ushort[_mobileSkillSlots.Length];
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+                ids[i] = _mobileSkillSlots[i]?.SkillId ?? 0;
+
+            SkillSlotConfigStore.Save(charKey, cls, ids, _logger);
+        }
+
+        private void OnMobileEquipmentChanged()
+        {
+            MuGame.ScheduleOnMainThread(() =>
+            {
+                var charState = MuGame.Network?.GetCharacterState();
+                if (charState != null)
+                {
+                    bool changed = false;
+                    for (int i = 0; i < _mobileSkillSlots.Length; i++)
+                    {
+                        var slot = _mobileSkillSlots[i];
+                        if (slot == null)
+                            continue;
+                        var latest = charState.FindSkill(slot.SkillId);
+                        if (latest == null || SkillEligibilityService.CheckAssignable(charState, slot.SkillId) != SkillEligibilityResult.Ok)
+                        {
+                            _mobileSkillSlots[i] = null;
+                            changed = true;
+                        }
+                        else
+                        {
+                            _mobileSkillSlots[i] = latest;
+                        }
+                    }
+                    if (changed)
+                        SaveMobileSkillSlots();
+                }
+                RefreshMobileSkillSlotLabels();
+            });
+        }
+
+        private string GetMobileSkillHotbarKey(ushort skillId)
+        {
+            if (!_useMobileHud)
+                return null;
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+            {
+                if (_mobileSkillSlots[i]?.SkillId == skillId)
+                    return $"T{(i / 4) + 1}-{(i % 4) + 1}";
+            }
+            return null;
+        }
+
+        private bool IsHeroInSafeZoneForMobile()
+        {
+            if (_hero == null || World is not WalkableWorldControl walkable || walkable.Terrain == null)
+                return false;
+            var flags = walkable.Terrain.RequestTerrainFlag((int)_hero.Location.X, (int)_hero.Location.Y);
+            return flags.HasFlag(Client.Data.ATT.TWFlags.SafeZone);
+        }
+
         private void RefreshMobileSkillSlotLabels()
         {
             if (_mobileHud == null)
                 return;
 
-            for (int i = 0; i < 4; i++)
-                _mobileHud.SetSkillSlotLabel(i, string.Empty);
+            var charState = MuGame.Network?.GetCharacterState();
+            bool isInSafeZone = IsHeroInSafeZoneForMobile();
+            bool isHeroDead = _hero?.IsDead == true;
+            bool hasParty = MuGame.Network?.GetPartyManager()?.IsPartyActive() == true;
 
-            var st = MuGame.Network?.GetCharacterState();
-            var skills = st?.GetSkills();
-            if (skills == null)
+            _mobileSkillPage = _mobileHud.SkillPageIndex;
+            int offset = _mobileSkillPage * 4;
+            for (int i = 0; i < 4; i++)
+            {
+                int globalIdx = offset + i;
+                var skill = _mobileSkillSlots[globalIdx];
+                if (skill == null || skill.SkillId == 0)
+                {
+                    _mobileHud.SetSkillSlot(i, 0, 0, 0, isUsable: false, 0f, 0f, null);
+                    continue;
+                }
+
+                var def = SkillDatabase.GetSkillDefinition(skill.SkillId);
+                float remainCd = _skillController != null ? _skillController.GetRemainingCooldownSeconds(skill.SkillId) : 0f;
+                float totalCd = _skillController != null ? _skillController.GetTotalCooldownSeconds(skill.SkillId) : 0f;
+                bool isUsable = SkillEligibilityService.CanUseSkillNow(
+                    charState,
+                    skill.SkillId,
+                    isInSafeZone: isInSafeZone,
+                    isHeroDead: isHeroDead,
+                    isOnCooldown: remainCd > 0.01f,
+                    hasParty: hasParty,
+                    checkResources: true) == SkillEligibilityResult.Ok;
+
+                string fallback = SkillDatabase.GetSkillName(skill.SkillId);
+                if (string.IsNullOrWhiteSpace(fallback))
+                    fallback = $"S{skill.SkillId}";
+                else if (fallback.Length > 4)
+                    fallback = fallback[..4];
+
+                _mobileHud.SetSkillSlot(
+                    i,
+                    skill.SkillId,
+                    def?.MagicIcon ?? 0,
+                    def?.SkillUseType ?? 0,
+                    isUsable,
+                    remainCd,
+                    totalCd,
+                    fallback);
+            }
+        }
+
+        private void OnMobileSkillSlotEditRequested(int slotIndex)
+        {
+            if ((uint)slotIndex >= 4 || _mobileHud == null || _skillSelectionPanel == null)
                 return;
 
-            int offset = _mobileSkillPage * 4;
-            int idx = 0;
-            foreach (var skill in skills)
+            var charState = MuGame.Network?.GetCharacterState();
+            if (charState == null)
+                return;
+
+            _mobileSkillPage = _mobileHud.SkillPageIndex;
+            int globalIndex = _mobileSkillPage * 4 + slotIndex;
+            if (_skillSelectionPanel.Visible && _pendingMobileSkillSlotIndex == globalIndex)
             {
-                if (idx >= offset && idx < offset + 4)
-                    _mobileHud.SetSkillSlotLabel(idx - offset, $"S{skill.SkillId}");
-                if (++idx >= offset + 4)
-                    break;
+                _skillSelectionPanel.Close();
+                _pendingMobileSkillSlotIndex = -1;
+                return;
             }
+
+            if (_chatInput?.Visible == true)
+                _chatInput.Hide();
+
+            bool hasAnySkill = false;
+            foreach (var _ in charState.GetSkills())
+            {
+                hasAnySkill = true;
+                break;
+            }
+            if (!hasAnySkill)
+            {
+                ShowMobileSystemMessage("Nhân vật chưa học kỹ năng nào (hãy trang bị vũ khí có skill hoặc dùng sách kỹ năng).");
+                return;
+            }
+
+            _pendingMobileSkillSlotIndex = globalIndex;
+            _skillSelectionPanel.TargetSlotLabel = $"Trang {_mobileSkillPage + 1} - Ô {slotIndex + 1}";
+            _skillSelectionPanel.Open(charState);
+            _skillSelectionPanel.BringToFront();
+        }
+
+        private void OnMobileSkillSelectedFromPanel(SkillEntryState skill)
+        {
+            if (!_useMobileHud || _pendingMobileSkillSlotIndex < 0 || _pendingMobileSkillSlotIndex >= _mobileSkillSlots.Length || skill == null)
+                return;
+
+            int targetIdx = _pendingMobileSkillSlotIndex;
+            _pendingMobileSkillSlotIndex = -1;
+            _skillSelectionPanel?.Close();
+
+            var charState = MuGame.Network?.GetCharacterState();
+            var check = SkillEligibilityService.CheckAssignable(charState, skill.SkillId);
+            if (check != SkillEligibilityResult.Ok)
+            {
+                ShowMobileSystemMessage(SkillEligibilityService.FormatFailureMessage(check, skill.SkillId));
+                return;
+            }
+
+            var ids = new ushort[_mobileSkillSlots.Length];
+            for (int i = 0; i < _mobileSkillSlots.Length; i++)
+                ids[i] = _mobileSkillSlots[i]?.SkillId ?? 0;
+
+            int movedFrom = SkillSlotConfigStore.AssignSlotUnique(ids, targetIdx, skill.SkillId);
+            if (movedFrom >= 0)
+                _mobileSkillSlots[movedFrom] = null;
+
+            _mobileSkillSlots[targetIdx] = skill;
+            SaveMobileSkillSlots();
+            RefreshMobileSkillSlotLabels();
         }
 
         private MonsterObject FindNearestMobileMonster()
@@ -553,33 +748,44 @@ namespace Client.Main.Scenes
 
         private void OnMobileSkillSlotAction(int slotIndex)
         {
-            var st = MuGame.Network?.GetCharacterState();
-            var skills = st?.GetSkills();
-            if (skills == null)
+            if ((uint)slotIndex >= 4 || _mobileHud == null || _hero == null || _hero.IsDead)
                 return;
 
-            int targetIdx = _mobileSkillPage * 4 + slotIndex;
-            if (targetIdx < 0)
-                return;
-
-            SkillEntryState selected = null;
-            int idx = 0;
-            foreach (var skill in skills)
+            _mobileSkillPage = _mobileHud.SkillPageIndex;
+            int globalIndex = _mobileSkillPage * 4 + slotIndex;
+            var assignedSkill = _mobileSkillSlots[globalIndex];
+            if (assignedSkill == null)
             {
-                if (idx++ == targetIdx)
-                {
-                    selected = skill;
-                    break;
-                }
-            }
-            if (selected == null)
+                OnMobileSkillSlotEditRequested(slotIndex);
                 return;
+            }
+
+            var charState = MuGame.Network?.GetCharacterState();
+            var assignCheck = SkillEligibilityService.CheckAssignable(charState, assignedSkill.SkillId);
+            if (assignCheck != SkillEligibilityResult.Ok)
+            {
+                _mobileSkillSlots[globalIndex] = null;
+                SaveMobileSkillSlots();
+                RefreshMobileSkillSlotLabels();
+                ShowMobileSystemMessage(SkillEligibilityService.FormatFailureMessage(assignCheck, assignedSkill.SkillId));
+                return;
+            }
 
             var target = _mobileTargetLocked && _mobileLockedTarget != null && !_mobileLockedTarget.IsDead
                 ? _mobileLockedTarget
                 : FindNearestMobileMonster();
-            if (target != null)
-                _skillController?.CastSkillFromHotbar(selected, target);
+
+            if (_skillController != null &&
+                !_skillController.TryCastSkillForMobile(assignedSkill, target, out var failureReason))
+            {
+                float remainCd = _skillController.GetRemainingCooldownSeconds(assignedSkill.SkillId);
+                string msg = failureReason != SkillEligibilityResult.Ok
+                    ? SkillEligibilityService.FormatFailureMessage(failureReason, assignedSkill.SkillId, remainCd)
+                    : (target == null ? "Không có quái vật trong tầm đánh." : null);
+                if (!string.IsNullOrEmpty(msg))
+                    ShowMobileSystemMessage(msg);
+            }
+            RefreshMobileSkillSlotLabels();
         }
 
         private async void OnMobileMapWarpSelected(MoveCommandInfo info)
@@ -660,17 +866,19 @@ namespace Client.Main.Scenes
             int ty = (int)Math.Clamp(_hero.Location.Y, 0, Constants.TERRAIN_SIZE - 1);
             bool found = false;
 
-            // 1. Authoritative Gate.bmd destination rectangle for this movereq entry.
-            if (GateDataManager.Instance.TryGetGateByIndex(info.Gate, out var bmdGate) &&
+            // 1. Canonical Season 6 destination rectangles (matches original Webzen S6 town vs outside-town spawns
+            //    even when the client reads Season 20 Gate.bmd whose gate indices can differ).
+            if (s_fallbackWarpGates.TryGetValue(info.Gate, out var fg) && fg.MapId == world.MapId)
+            {
+                found = TryPickGateSpawnTile(terrain, fg.X1, fg.Y1, fg.X2, fg.Y2, out tx, out ty);
+            }
+
+            // 2. Fallback to Gate.bmd when a warp gate is not in the canonical S6 table.
+            if (!found &&
+                GateDataManager.Instance.TryGetGateByIndex(info.Gate, out var bmdGate) &&
                 bmdGate.Map == world.MapId)
             {
                 found = TryPickGateSpawnTile(terrain, bmdGate.X1, bmdGate.Y1, bmdGate.X2, bmdGate.Y2, out tx, out ty);
-            }
-
-            // 2. Canonical Season 6 fallback gate table (exact town vs outside-town gates).
-            if (!found && s_fallbackWarpGates.TryGetValue(info.Gate, out var fg) && fg.MapId == world.MapId)
-            {
-                found = TryPickGateSpawnTile(terrain, fg.X1, fg.Y1, fg.X2, fg.Y2, out tx, out ty);
             }
 
             // 3. Respect town vs outside-town intent if gate metadata is missing:
@@ -1137,6 +1345,13 @@ namespace Client.Main.Scenes
             UpdateMobileMapHeaderText();
             PositionMobileChatLog();
 
+            _mobileSkillRefreshElapsed += gameTime.ElapsedGameTime.TotalSeconds;
+            if (_mobileSkillRefreshElapsed >= 0.1)
+            {
+                _mobileSkillRefreshElapsed = 0;
+                RefreshMobileSkillSlotLabels();
+            }
+
             if (_mobileTopMenu != null)
             {
                 _mobileTopMenu.BatterySaverActive = MuGame.Instance?.IsBatterySaverEnabled ?? false;
@@ -1158,6 +1373,13 @@ namespace Client.Main.Scenes
 
         private void DisposeMobileHud()
         {
+            if (_mobileSubscribedCharState != null)
+            {
+                _mobileSubscribedCharState.EquipmentChanged -= OnMobileEquipmentChanged;
+                _mobileSubscribedCharState = null;
+            }
+            if (_skillSelectionPanel != null)
+                _skillSelectionPanel.SkillSelected -= OnMobileSkillSelectedFromPanel;
             if (MuGame.OfflineWorldService != null)
             {
                 MuGame.OfflineWorldService.HelperEnabledProvider = null;
