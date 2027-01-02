@@ -223,15 +223,15 @@ namespace Client.Main.Graphics
                 Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
                 Constants.ENABLE_DYNAMIC_LIGHTS = true;
                 Constants.ENABLE_DYNAMIC_LIGHTING_SHADER = true;
-                Constants.ENABLE_TERRAIN_GPU_LIGHTING = true;
+                Constants.ENABLE_TERRAIN_GPU_LIGHTING = false;
                 Constants.ENABLE_ITEM_MATERIAL_SHADER = true;
                 Constants.ENABLE_MONSTER_MATERIAL_SHADER = true;
                 Constants.ENABLE_WEAPON_TRAIL = true;
-                Constants.ENABLE_WORLD_BLOOM = true;
+                Constants.ENABLE_WORLD_BLOOM = false;
                 Constants.ENABLE_SHADOW_MAPPING = true;
                 Constants.SHADOW_MAP_SIZE = 1024;
                 Constants.SHADOW_DISTANCE = 2500f;
-                Constants.DRAW_GRASS = true;
+                Constants.DRAW_GRASS = false;
                 Constants.OPTIMIZE_FOR_INTEGRATED_GPU = true;
                 MuGame.DiagnosticLog?.Invoke(
                     $"[GraphicsQuality] iOS preset={preset} renderScale={Constants.RENDER_SCALE:F2} dynLight={Constants.ENABLE_DYNAMIC_LIGHTING_SHADER} terrainGpu={Constants.ENABLE_TERRAIN_GPU_LIGHTING} itemMat={Constants.ENABLE_ITEM_MATERIAL_SHADER} bloom={Constants.ENABLE_WORLD_BLOOM} shadow={Constants.ENABLE_SHADOW_MAPPING} grass={Constants.DRAW_GRASS}");

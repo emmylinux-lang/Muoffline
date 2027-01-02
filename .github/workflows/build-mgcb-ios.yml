@@ -25,7 +25,7 @@ jobs:
       - name: Build MGCB iOS (MonoGame 3.8.6.1)
         shell: bash
         run: |
-          MSYS_NO_PATHCONV=1 dotnet mgcb /@:Client.Main/MGContent/Content.mgcb /platform:iOS /outputDir:MuIos/PrebuiltContent/iOS/Content /intermediateDir:obj/mgcb_ios /workingDir:Client.Main/MGContent
+          MSYS_NO_PATHCONV=1 dotnet mgcb /@:Client.Main/MGContent/Content.iOS.mgcb /platform:iOS /outputDir:MuIos/PrebuiltContent/iOS/Content /intermediateDir:obj/mgcb_ios /workingDir:Client.Main/MGContent
 
       - name: Verify XNB files exist
         shell: bash

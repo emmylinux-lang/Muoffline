@@ -2585,6 +2585,9 @@ namespace Client.Main.Controls
             // retried with backoff instead of flooding the log or blacking out the frame.
             if (failureCount == 1 || (failureCount & (failureCount - 1)) == 0)
             {
+                MuGame.DiagnosticLog?.Invoke(
+                    $"[RenderFailure] phase={phase} type={obj?.GetType().Name ?? "batch"} name={objectName ?? "<unnamed>"} count={failureCount} retry={retryDelay} {exception.GetType().Name}: {exception.Message}");
+
                 _logger?.LogError(
                     exception,
                     "Contained render failure in {Phase} for {ObjectType} '{ObjectName}' ({NetworkId:X4}); retry in {RetryFrames} frames.",
