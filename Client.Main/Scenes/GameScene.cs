@@ -1,4 +1,4 @@
-﻿// GameScene.cs
+// GameScene.cs
 using Client.Main.Controls;
 using Client.Main.Controls.UI;
 using Client.Main.Controls.UI.Game;
@@ -42,7 +42,7 @@ using Client.Main.Content;
 
 namespace Client.Main.Scenes
 {
-    public class GameScene : BaseScene
+    public partial class GameScene : BaseScene
     {
         // ──────────────────────────── Fields ────────────────────────────
         private readonly HeroObject _hero;
@@ -644,6 +644,7 @@ namespace Client.Main.Scenes
             _activeBuffsPanel.BringToFront();
             duelHud.BringToFront();
             DevilSquareCountdownControl.Instance.BringToFront();
+            InitializeMobileHud();
             DebugPanel.BringToFront();
             Cursor.BringToFront();
 
@@ -1445,6 +1446,9 @@ namespace Client.Main.Scenes
 
         private void ApplyUiThemeVisibility()
         {
+            if (ApplyMobileHudVisibility())
+                return;
+
             UiThemeId currentTheme = UiThemeManager.CurrentId;
             bool classic = currentTheme == UiThemeId.Classic;
             bool enteringTheme = !_uiThemeVisibilityInitialized || _lastAppliedUiTheme != currentTheme;
@@ -1670,6 +1674,7 @@ namespace Client.Main.Scenes
 
         public override void Dispose()
         {
+            DisposeMobileHud();
             if (MuGame.Network != null && _pauseMenu != null)
                 MuGame.Network.LogoutResponseReceived -= _pauseMenu.HandleServerLogout;
 

@@ -374,7 +374,19 @@ namespace Client.Main
             SHADOW_BIAS = 0.005f;
             SHADOW_NORMAL_BIAS = 0.008f;
 
-            DataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+            if (OperatingSystem.IsIOS())
+            {
+                var documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (string.IsNullOrEmpty(documentsPath))
+                    documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.Personal);
+                if (string.IsNullOrEmpty(documentsPath))
+                    documentsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
+                DataPath = Path.Combine(documentsPath, "Data");
+            }
+            else
+            {
+                DataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+            }
         }
 
 #if DEBUG

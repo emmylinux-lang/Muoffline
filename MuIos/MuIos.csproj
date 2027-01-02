@@ -2,15 +2,33 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0-ios</TargetFramework>
-    <RuntimeIdentifier>iossimulator-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">ios-arm64</RuntimeIdentifier>
     <OutputType>Exe</OutputType>
-    <SupportedOSPlatformVersion>11.2</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <CodesignKey>iPhone Developer</CodesignKey>
     <SkipXcodeVersionCheck>true</SkipXcodeVersionCheck>
     <EnableCodeSigning>false</EnableCodeSigning>
     <ClientMainTargetFramework>net10.0-ios</ClientMainTargetFramework>
     <UseSourceGenerators>true</UseSourceGenerators>
+    <PublishAot>false</PublishAot>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <MtouchUseLlvm>false</MtouchUseLlvm>
+    <TrimMode>copyused</TrimMode>
+    <!-- Keep AOT for all assemblies except those crashing mono-aot-cross on .NET 10 / Xcode 27.2 -->
+    <MtouchInterpreter>-all,Client.Data,System.Net.Requests,System.Net.Ping</MtouchInterpreter>
+    <MtouchLink>SdkOnly</MtouchLink>
+    <MtouchFloat32>true</MtouchFloat32>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Explicit: bundle Info.plist (it declares UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace) -->
+    <AppManifest>Info.plist</AppManifest>
   </PropertyGroup>
+
+  <ItemGroup>
+    <TrimmerRootAssembly Include="MuIos" />
+    <TrimmerRootAssembly Include="Client.Main" />
+    <TrimmerRootAssembly Include="Client.Data" />
+    <TrimmerRootAssembly Include="System.ComponentModel.EventBasedAsync" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="MonoGame.Content.Builder.Task" Version="3.8.6.1" />
@@ -22,14 +40,37 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <MonoGameContentReference Include="..\Client.Main\MGContent\Content.mgcb">
+    <MonoGameContentReference Include="..\Client.Main\MGContent\Content.mgcb" Condition="'$(UsePrebuiltContent)' != 'true'">
       <Link>Content\Content.mgcb</Link>
     </MonoGameContentReference>
+  </ItemGroup>
+
+  <Target Name="SkipMgcbWhenPrebuilt" BeforeTargets="RunContentBuilder" Condition="'$(UsePrebuiltContent)' == 'true'">
+    <ItemGroup>
+      <MonoGameContentReference Remove="@(MonoGameContentReference)" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup Condition="'$(UsePrebuiltContent)' == 'true'">
+    <BundleResource Include="PrebuiltContent/iOS/Content/**/*" Link="Content/%(RecursiveDir)%(Filename)%(Extension)" LogicalName="Content/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <BundleResource Include="..\Client.Main\appsettings.json" Link="appsettings.json" LogicalName="appsettings.json" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Client.Main\Client.Main.csproj" />
   </ItemGroup>
+
+  <!-- Exclude heavy compile-time Roslyn assemblies pulled transitively by MUnique.OpenMU.PlugIns from the iOS bundle -->
+  <Target Name="ExcludeCodeAnalysisFromIos" AfterTargets="ResolvePackageAssets;ResolveAssemblyReferences;ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis'))" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis'))" />
+    </ItemGroup>
+  </Target>
 
   <Target Name="RestoreDotnetTools" BeforeTargets="CollectPackageReferences">
     <Message Text="Restoring dotnet tools" Importance="High" />
