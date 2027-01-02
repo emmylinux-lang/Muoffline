@@ -220,7 +220,8 @@ namespace Client.Main.Controls
         /// <summary>False for worlds that apply their own scene grade (menu scenes).</summary>
         protected virtual bool UsesWorldGlow => true;
         private static float CinematicStrength => Constants.ENABLE_CINEMATIC ? Constants.CINEMATIC_STRENGTH : 0f;
-        internal bool WorldGlowEnabled => UsesWorldGlow && (Constants.ENABLE_WORLD_BLOOM || CinematicStrength > 0f) &&
+        internal bool WorldGlowEnabled => !OperatingSystem.IsIOS() && UsesWorldGlow &&
+                                          (Constants.ENABLE_WORLD_BLOOM || CinematicStrength > 0f) &&
                                           Graphics.SceneBloom.IsAvailable;
 
         /// <summary>Glow and grade used for this world (gameplay preset; worlds may tune it in <see cref="ConfigureWorldGlow"/>).</summary>

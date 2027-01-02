@@ -1,4 +1,4 @@
-﻿using Client.Main.Controllers;
+using Client.Main.Controllers;
 using Client.Main.Graphics;
 using Client.Main.Models;
 using Client.Main.Objects;
@@ -150,6 +150,9 @@ namespace Client.Main.Controls
                         }
                     }
                 }
+
+                if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+                    return;
 
                 _cursorNextMoveTime = 250f;
                 var newTile = new Vector2(MouseTileX, MouseTileY);

@@ -350,8 +350,11 @@ namespace Client.Main.Scenes
             var vs = Client.Main.Controllers.UiScaler.VirtualSize;
             int cw = Math.Max(1, _chatLog.ViewSize.X);
             int ch = Math.Max(1, _chatLog.ViewSize.Y);
-            _chatLog.X = Math.Max(0, (vs.X - cw) / 2);
-            _chatLog.Y = Math.Max(0, vs.Y - ch - 36);
+            int targetX = Math.Max(0, (vs.X - cw) / 2);
+            int targetY = Math.Max(0, vs.Y - ch - 38);
+            if (_chatLog.X != targetX) _chatLog.X = targetX;
+            if (_chatLog.Y != targetY) _chatLog.Y = targetY;
+            if (!_chatLog.IsFrameVisible) _chatLog.ShowFrame(true);
         }
 
         private void OnOfflineWorldSystemMessageMobile(string message)
@@ -371,6 +374,7 @@ namespace Client.Main.Scenes
                 return;
 
             _mobileVirtualJoystick?.ProcessTouchInput();
+            PositionMobileChatLog();
         }
 
         private void DisposeMobileHud()

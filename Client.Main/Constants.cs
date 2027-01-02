@@ -374,6 +374,29 @@ namespace Client.Main
             SHADOW_BIAS = 0.005f;
             SHADOW_NORMAL_BIAS = 0.008f;
 
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsAndroid())
+            {
+                DISABLE_VSYNC = false;
+                UNLIMITED_FPS = false;
+                RENDER_SCALE = 0.75f;
+                DRAW_GRASS = false;
+                ENABLE_DYNAMIC_LIGHTS = false;
+                ENABLE_DYNAMIC_LIGHTING_SHADER = false;
+                ENABLE_GPU_SKINNING = false;
+                ENABLE_TERRAIN_GPU_LIGHTING = false;
+                ENABLE_ITEM_MATERIAL_SHADER = false;
+                ENABLE_MONSTER_MATERIAL_SHADER = false;
+                ENABLE_WEAPON_TRAIL = false;
+                ENABLE_WORLD_BLOOM = false;
+                ENABLE_MAP_OBJECT_INSTANCING = false;
+                ENABLE_STATIC_MAP_SHADOW_INSTANCING = false;
+                ENABLE_WALKER_CROWD_INSTANCING = false;
+                ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = false;
+                OPTIMIZE_FOR_INTEGRATED_GPU = true;
+                HIGH_QUALITY_TEXTURES = false;
+                DYNAMIC_LIGHT_UPDATE_FPS = 20;
+            }
+
             if (OperatingSystem.IsIOS())
             {
                 var documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);

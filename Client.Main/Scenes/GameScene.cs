@@ -1441,6 +1441,12 @@ namespace Client.Main.Scenes
             if (_chatLog == null || _chatInput == null)
                 return;
 
+            if (IsMobileHudActive)
+            {
+                PositionMobileChatLog();
+                return;
+            }
+
             bool classic = !ChatUiTheme.UseModernLayout;
             int height = classic ? UiThemeManager.Current.Metrics.ChatInputSize.Y : ChatInputBoxControl.CHATBOX_HEIGHT;
             int bottomGap = UiThemeManager.CurrentId == UiThemeId.Classic ? 238 : 170;

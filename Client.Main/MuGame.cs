@@ -410,8 +410,8 @@ namespace Client.Main
             Constants.ANIMATION_UPDATE_FPS = animationUpdateFps;
             Constants.ENABLE_CROWD_SPATIAL_CULLING = graphics.EnableCrowdSpatialCulling;
             Constants.REMASTERED_TEXTURES = graphics.RemasteredTextures;
-            Constants.ENABLE_WALKER_CROWD_INSTANCING = graphics.EnableWalkerCrowdInstancing;
-            Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = graphics.EnableWalkerCrowdInstancingWithChildren;
+            Constants.ENABLE_WALKER_CROWD_INSTANCING = !OperatingSystem.IsIOS() && graphics.EnableWalkerCrowdInstancing;
+            Constants.ENABLE_WALKER_CROWD_INSTANCING_WITH_CHILDREN = !OperatingSystem.IsIOS() && graphics.EnableWalkerCrowdInstancingWithChildren;
             Constants.ENABLE_ANIMATION_THROTTLING = graphics.EnableAnimationThrottling;
             Constants.ENABLE_SHARED_ANIMATION_PALETTES = graphics.EnableSharedAnimationPalettes;
             Constants.ENABLE_BMD_MESH_BATCHING = graphics.EnableBmdMeshBatching;
@@ -969,6 +969,7 @@ namespace Client.Main
                 FrameIndex - _lastRecoveryFallbackLog >= 600)
             {
                 _lastRecoveryFallbackLog = FrameIndex;
+                DiagnosticLog?.Invoke($"[BlackFrameProbe] Recovery frame after contained render failure on frame {FrameIndex}.");
                 _logger?.LogWarning(
                     "Black-frame probe: presenting recovery frame after contained render failure on frame {FrameIndex}.",
                     FrameIndex);
@@ -988,6 +989,7 @@ namespace Client.Main
             {
                 _lastEmptyWorldFrameLog = FrameIndex;
                 Vector3 cameraPos = Camera.Instance.Position;
+                DiagnosticLog?.Invoke($"[BlackFrameProbe] Zero visible objects on frame {FrameIndex} (candidates={world.FrameMetrics.CullCandidates}, cam={cameraPos.X:F0},{cameraPos.Y:F0},{cameraPos.Z:F0}).");
                 _logger?.LogWarning(
                     "Black-frame probe: zero visible objects with world Ready on frame {FrameIndex} (cull candidates {CullCandidates}, camera {CameraX:F0},{CameraY:F0},{CameraZ:F0}).",
                     FrameIndex,
@@ -995,6 +997,8 @@ namespace Client.Main
                     cameraPos.X, cameraPos.Y, cameraPos.Z);
             }
         }
+
+        private long _lastDrawExceptionDiagFrame = -1000;
 
         private void RecordDrawException(Exception exception, string phase)
         {
@@ -1006,6 +1010,12 @@ namespace Client.Main
                 phase ?? "Unknown",
                 exception.GetType().FullName ?? exception.GetType().Name,
                 exception.Message);
+
+            if (FrameIndex - _lastDrawExceptionDiagFrame >= 300)
+            {
+                _lastDrawExceptionDiagFrame = FrameIndex;
+                DiagnosticLog?.Invoke($"[DrawException] phase={phase} frame={FrameIndex} {exception}");
+            }
 
             _logger?.LogError(
                 exception,
