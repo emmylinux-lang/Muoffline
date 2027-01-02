@@ -292,18 +292,32 @@ namespace Client.Main.Graphics
             }
         }
 
+        private static RenderTarget2D CreateDepthTarget(GraphicsDevice device, int width, int height)
+        {
+            SurfaceFormat preferred = OperatingSystem.IsIOS() ? SurfaceFormat.HalfSingle : SurfaceFormat.Single;
+            SurfaceFormat fallback = preferred == SurfaceFormat.HalfSingle ? SurfaceFormat.Single : SurfaceFormat.HalfSingle;
+            try
+            {
+                return new RenderTarget2D(device, width, height, false, preferred, DepthFormat.Depth24, 0, RenderTargetUsage.DiscardContents);
+            }
+            catch
+            {
+                return new RenderTarget2D(device, width, height, false, fallback, DepthFormat.Depth24, 0, RenderTargetUsage.DiscardContents);
+            }
+        }
+
         private void EnsureTargets(GraphicsDevice device, int width, int height, bool occlusion)
         {
             if (_depth == null || _depth.IsDisposed || _depth.Width != width || _depth.Height != height)
             {
                 DisposeTargets();
-                _depth = new RenderTarget2D(device, width, height, false, SurfaceFormat.Single, DepthFormat.Depth24, 0, RenderTargetUsage.DiscardContents);
+                _depth = CreateDepthTarget(device, width, height);
             }
             if (!occlusion || _prevDepth != null)
                 return;
 
             _rotations ??= CreateRotations(device);
-            _prevDepth = new RenderTarget2D(device, width, height, false, SurfaceFormat.Single, DepthFormat.Depth24, 0, RenderTargetUsage.DiscardContents);
+            _prevDepth = CreateDepthTarget(device, width, height);
             _ao = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, DepthFormat.None);
             _history = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, DepthFormat.None);
             _historyNext = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color, DepthFormat.None);

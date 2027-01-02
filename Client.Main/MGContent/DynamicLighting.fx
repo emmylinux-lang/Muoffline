@@ -260,6 +260,8 @@ float4 SampleSnowOverlaySampler(float2 uv) { return SnowOverlayTexture.Sample(Sn
 float4 SampleSnowMaterialSampler(float2 uv) { return SnowMaterialTexture.Sample(SnowMaterialSampler, uv); }
 #define tex2D(s, uv) Sample##s(uv)
 #define TERRAIN_SAMPLE_GRAD(uv, dx, dy) DiffuseTexture.SampleGrad(SamplerState0, (uv), (dx), (dy))
+#elif OPENGL
+#define TERRAIN_SAMPLE_GRAD(uv, dx, dy) tex2D(SamplerState0, (uv))
 #else
 #define TERRAIN_SAMPLE_GRAD(uv, dx, dy) tex2Dgrad(SamplerState0, (uv), (dx), (dy))
 #endif
@@ -269,6 +271,8 @@ float4 SampleSnowMaterialSampler(float2 uv) { return SnowMaterialTexture.Sample(
 // If tex2Dlod ever gives trouble on a target, replace with: tex2D(ShadowSampler, uv).r
 #if SM6
     #define SHADOW_FETCH(uv) ShadowMap.SampleLevel(ShadowSampler, (uv), 0).r
+#elif OPENGL
+    #define SHADOW_FETCH(uv) tex2D(ShadowSampler, (uv)).r
 #else
     #define SHADOW_FETCH(uv) tex2Dlod(ShadowSampler, float4((uv), 0.0, 0.0)).r
 #endif
@@ -865,7 +869,11 @@ float4 TerrainOffsetPair(float index)
 float4 PS_Terrain(PixelInput input) : SV_Target
 {
     float2 uv = input.TexCoord;
+#if OPENGL
+    float2 dx = float2(0.0, 0.0), dy = float2(0.0, 0.0);
+#else
     float2 dx = ddx(uv), dy = ddy(uv);
+#endif
     float4 texColor = 1.0;
     [branch] if (TerrainAntiTiling < 1.5)
         texColor = TERRAIN_SAMPLE_GRAD(uv, dx, dy);

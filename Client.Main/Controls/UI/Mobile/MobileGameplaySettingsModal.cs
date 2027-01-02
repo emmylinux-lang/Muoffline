@@ -1076,9 +1076,14 @@ namespace Client.Main.Controls.UI.Mobile
                     changedGameSettings = true;
                     break;
                 case "TerrainGpuLighting":
-                    gs.TerrainGpuLightingEnabled = !Constants.ENABLE_TERRAIN_GPU_LIGHTING;
+                {
+                    bool nextTerrainGpu = !Constants.ENABLE_TERRAIN_GPU_LIGHTING;
+                    gs.TerrainGpuLightingEnabled = nextTerrainGpu;
+                    if (nextTerrainGpu && !Constants.ENABLE_DYNAMIC_LIGHTING_SHADER)
+                        gs.DynamicLightingShaderEnabled = true;
                     changedGameSettings = true;
                     break;
+                }
                 case "ItemMaterialShader":
                     gs.ItemMaterialShaderEnabled = !Constants.ENABLE_ITEM_MATERIAL_SHADER;
                     changedGameSettings = true;

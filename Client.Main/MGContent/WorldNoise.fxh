@@ -27,6 +27,8 @@ float WorldNoise(float2 p)
     float2 uv = (floor(p) + f * f * (3.0 - 2.0 * f) + 0.5) * (1.0 / 512.0);
 #if SM6
     float2 value = WorldNoiseTexture.SampleLevel(WorldNoiseSampler, uv, 0).rg;
+#elif OPENGL
+    float2 value = tex2D(WorldNoiseSampler, uv).rg;
 #else
     float2 value = tex2Dlod(WorldNoiseSampler, float4(uv, 0.0, 0.0)).rg;
 #endif
